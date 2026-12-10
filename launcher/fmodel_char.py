@@ -51,6 +51,17 @@ KNOWN_FMODEL_NAMES: Dict[str, Tuple[str, str]] = {
     "katixiya": ("katixiya", "卡提希亞"),
     "lili": ("lili", "莉莉"),
     "jinxi": ("jinxi", "今汐"),
+    "aimisi": ("aimisi", "愛彌斯"),
+    "fuluoluo": ("fuluoluo", "弗洛洛"),
+    "jianxin": ("jianxin", "鑒心"),
+    "linnaea": ("linnai", "琳奈"),
+    "lupa": ("lupa", "露帕"),
+    "qianxia": ("qianxia", "千咲"),
+    "xiakong": ("xiakong", "夏空"),
+    "younuo": ("younuo", "尤諾"),
+    "buling": ("buling", "卜靈"),
+    "dengdeng": ("dengdeng", "燈燈"),
+    "feibi": ("feibi", "菲比"),
     "jinhsi": ("jinxi", "今汐"),
     "yinlin": ("yinlin", "吟霖"),
     "zhezhi": ("zhezhi", "折枝"),
@@ -854,9 +865,15 @@ def discover_fmodel_exports(exports_root: Path, existing_chars: Optional[List[di
     for glb in sorted(scan_dir.rglob("R2T1*Md*.glb")):
         if "lod" in glb.stem.lower() or "lod" in glb.parent.name.lower():
             continue
-        m = re.search(r"R2T1([A-Za-z0-9]+?)Md", glb.stem)
-        raw_key = (m.group(1) if m else glb.stem).lower()
+        # 只收完整的主模型 R2T1<名稱>Md<編號>；帶 _Body、_Up1、_Hair1、_SMM 之類後綴的是拆開的部件或特殊用途模型
+        m = re.fullmatch(r"R2T1([A-Za-z0-9]+?)Md(\d+)", glb.stem)
+        if not m:
+            continue
+        raw_key = m.group(1).lower()
         char_id, display_name = KNOWN_FMODEL_NAMES.get(raw_key, (re.sub(r"[^a-z0-9_]+", "_", raw_key), raw_key.capitalize()))
+        if m.group(2) != "10011":                    # 同一角色的其他外觀
+            skin = m.group(2)[0]
+            char_id, display_name = f"{char_id}_skin{skin}", f"{display_name}（外觀 {skin}）"
         resolved_lower = str(glb.resolve()).lower()
         already = (char_id in existing_by_id and existing_by_id[char_id].get("custom_mesh")) or (resolved_lower in existing_glbs)
         results.append({

@@ -67,6 +67,454 @@
    "mod_name": "WuWaBodyAnim_rover_male_fmodel",
    "custom_mesh": true,
    "host": "yangyang"
+  },
+  {
+   "id": "jinxi",
+   "name": "今汐",
+   "bone_map": "jinxi_bone_map.json",
+   "mod_name": "WuWaBodyAnim_jinxi",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "aimisi",
+   "name": "愛彌斯",
+   "bone_map": "aimisi_bone_map.json",
+   "mod_name": "WuWaBodyAnim_aimisi",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "fuluoluo",
+   "name": "弗洛洛",
+   "bone_map": "fuluoluo_bone_map.json",
+   "mod_name": "WuWaBodyAnim_fuluoluo",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "jianxin",
+   "name": "鑒心",
+   "bone_map": "jianxin_bone_map.json",
+   "mod_name": "WuWaBodyAnim_jianxin",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "jinxi_skin2",
+   "name": "今汐（外觀 2）",
+   "bone_map": "jinxi_skin2_bone_map.json",
+   "mod_name": "WuWaBodyAnim_jinxi_skin2",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "linnai_skin2",
+   "name": "琳奈（外觀 2）",
+   "bone_map": "linnai_skin2_bone_map.json",
+   "mod_name": "WuWaBodyAnim_linnai_skin2",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "linnai",
+   "name": "琳奈",
+   "bone_map": "linnai_bone_map.json",
+   "mod_name": "WuWaBodyAnim_linnai",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "lucy",
+   "name": "Lucy",
+   "bone_map": "lucy_bone_map.json",
+   "mod_name": "WuWaBodyAnim_lucy",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "lupa",
+   "name": "露帕",
+   "bone_map": "lupa_bone_map.json",
+   "mod_name": "WuWaBodyAnim_lupa",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "maxiaofang",
+   "name": "Maxiaofang",
+   "bone_map": "maxiaofang_bone_map.json",
+   "mod_name": "WuWaBodyAnim_maxiaofang",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "micai",
+   "name": "Micai",
+   "bone_map": "micai_bone_map.json",
+   "mod_name": "WuWaBodyAnim_micai",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "rover_female",
+   "name": "漂泊者（女）",
+   "bone_map": "rover_female_bone_map.json",
+   "mod_name": "WuWaBodyAnim_rover_female",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "rover_female_skin2",
+   "name": "漂泊者（女）（外觀 2）",
+   "bone_map": "rover_female_skin2_bone_map.json",
+   "mod_name": "WuWaBodyAnim_rover_female_skin2",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "qianxia",
+   "name": "千咲",
+   "bone_map": "qianxia_bone_map.json",
+   "mod_name": "WuWaBodyAnim_qianxia",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "qianxia_skin2",
+   "name": "千咲（外觀 2）",
+   "bone_map": "qianxia_skin2_bone_map.json",
+   "mod_name": "WuWaBodyAnim_qianxia_skin2",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "sanhua",
+   "name": "散華",
+   "bone_map": "sanhua_bone_map.json",
+   "mod_name": "WuWaBodyAnim_sanhua",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "sanhua_skin2",
+   "name": "散華（外觀 2）",
+   "bone_map": "sanhua_skin2_bone_map.json",
+   "mod_name": "WuWaBodyAnim_sanhua_skin2",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "suisui",
+   "name": "Suisui",
+   "bone_map": "suisui_bone_map.json",
+   "mod_name": "WuWaBodyAnim_suisui",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "taohua",
+   "name": "Taohua",
+   "bone_map": "taohua_bone_map.json",
+   "mod_name": "WuWaBodyAnim_taohua",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "xiakong",
+   "name": "夏空",
+   "bone_map": "xiakong_bone_map.json",
+   "mod_name": "WuWaBodyAnim_xiakong",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "xuanling",
+   "name": "Xuanling",
+   "bone_map": "xuanling_bone_map.json",
+   "mod_name": "WuWaBodyAnim_xuanling",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "yangyangwumao",
+   "name": "Yangyangwumao",
+   "bone_map": "yangyangwumao_bone_map.json",
+   "mod_name": "WuWaBodyAnim_yangyangwumao",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "yinlin",
+   "name": "吟霖",
+   "bone_map": "yinlin_bone_map.json",
+   "mod_name": "WuWaBodyAnim_yinlin",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "younuo",
+   "name": "尤諾",
+   "bone_map": "younuo_bone_map.json",
+   "mod_name": "WuWaBodyAnim_younuo",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "zhezhi",
+   "name": "折枝",
+   "bone_map": "zhezhi_bone_map.json",
+   "mod_name": "WuWaBodyAnim_zhezhi",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "buling",
+   "name": "卜靈",
+   "bone_map": "buling_bone_map.json",
+   "mod_name": "WuWaBodyAnim_buling",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "daniya",
+   "name": "Daniya",
+   "bone_map": "daniya_bone_map.json",
+   "mod_name": "WuWaBodyAnim_daniya",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "dengdeng",
+   "name": "燈燈",
+   "bone_map": "dengdeng_bone_map.json",
+   "mod_name": "WuWaBodyAnim_dengdeng",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "feibi",
+   "name": "菲比",
+   "bone_map": "feibi_bone_map.json",
+   "mod_name": "WuWaBodyAnim_feibi",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "kamola",
+   "name": "Kamola",
+   "bone_map": "kamola_bone_map.json",
+   "mod_name": "WuWaBodyAnim_kamola",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "kamola_skin2",
+   "name": "Kamola（外觀 2）",
+   "bone_map": "kamola_skin2_bone_map.json",
+   "mod_name": "WuWaBodyAnim_kamola_skin2",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "mone",
+   "name": "Mone",
+   "bone_map": "mone_bone_map.json",
+   "mod_name": "WuWaBodyAnim_mone",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "mone_skin2",
+   "name": "Mone（外觀 2）",
+   "bone_map": "mone_skin2_bone_map.json",
+   "mod_name": "WuWaBodyAnim_mone_skin2",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "rebecca",
+   "name": "Rebecca",
+   "bone_map": "rebecca_bone_map.json",
+   "mod_name": "WuWaBodyAnim_rebecca",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "xigelika",
+   "name": "Xigelika",
+   "bone_map": "xigelika_bone_map.json",
+   "mod_name": "WuWaBodyAnim_xigelika",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "anke",
+   "name": "安可",
+   "bone_map": "anke_bone_map.json",
+   "mod_name": "WuWaBodyAnim_anke",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "jueyuan",
+   "name": "Jueyuan",
+   "bone_map": "jueyuan_bone_map.json",
+   "mod_name": "WuWaBodyAnim_jueyuan",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "luokeke",
+   "name": "洛可可",
+   "bone_map": "luokeke_bone_map.json",
+   "mod_name": "WuWaBodyAnim_luokeke",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "suoming",
+   "name": "Suoming",
+   "bone_map": "suoming_bone_map.json",
+   "mod_name": "WuWaBodyAnim_suoming",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "youhu",
+   "name": "Youhu",
+   "bone_map": "youhu_bone_map.json",
+   "mod_name": "WuWaBodyAnim_youhu",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "anna",
+   "name": "Anna",
+   "bone_map": "anna_bone_map.json",
+   "mod_name": "WuWaBodyAnim_anna",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "aogusita",
+   "name": "Aogusita",
+   "bone_map": "aogusita_bone_map.json",
+   "mod_name": "WuWaBodyAnim_aogusita",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "bailian",
+   "name": "Bailian",
+   "bone_map": "bailian_bone_map.json",
+   "mod_name": "WuWaBodyAnim_bailian",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "changli_skin2",
+   "name": "長離（外觀 2）",
+   "bone_map": "changli_skin2_bone_map.json",
+   "mod_name": "WuWaBodyAnim_changli_skin2",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "calbrena",
+   "name": "Calbrena",
+   "bone_map": "calbrena_bone_map.json",
+   "mod_name": "WuWaBodyAnim_calbrena",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "kanteleila",
+   "name": "Kanteleila",
+   "bone_map": "kanteleila_bone_map.json",
+   "mod_name": "WuWaBodyAnim_kanteleila",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "luosela",
+   "name": "Luosela",
+   "bone_map": "luosela_bone_map.json",
+   "mod_name": "WuWaBodyAnim_luosela",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "qingxiao",
+   "name": "Qingxiao",
+   "bone_map": "qingxiao_bone_map.json",
+   "mod_name": "WuWaBodyAnim_qingxiao",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "taidaonv",
+   "name": "Taidaonv",
+   "bone_map": "taidaonv_bone_map.json",
+   "mod_name": "WuWaBodyAnim_taidaonv",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "taidaonv_skin2",
+   "name": "Taidaonv（外觀 2）",
+   "bone_map": "taidaonv_skin2_bone_map.json",
+   "mod_name": "WuWaBodyAnim_taidaonv_skin2",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "xin",
+   "name": "Xin",
+   "bone_map": "xin_bone_map.json",
+   "mod_name": "WuWaBodyAnim_xin",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "shenxin",
+   "name": "Shenxin",
+   "bone_map": "shenxin_bone_map.json",
+   "mod_name": "WuWaBodyAnim_shenxin",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "zanni",
+   "name": "贊妮",
+   "bone_map": "zanni_bone_map.json",
+   "mod_name": "WuWaBodyAnim_zanni",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "zanni_skin2",
+   "name": "贊妮（外觀 2）",
+   "bone_map": "zanni_skin2_bone_map.json",
+   "mod_name": "WuWaBodyAnim_zanni_skin2",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "fuludelisi",
+   "name": "Fuludelisi",
+   "bone_map": "fuludelisi_bone_map.json",
+   "mod_name": "WuWaBodyAnim_fuludelisi",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "aimisigd",
+   "name": "Aimisigd",
+   "bone_map": "aimisigd_bone_map.json",
+   "mod_name": "WuWaBodyAnim_aimisigd",
+   "custom_mesh": true,
+   "host": "yangyang"
   }
  ]
 }

@@ -114,9 +114,9 @@ FMODEL_GUIDE = """
       <li>勾選匯出模型時一併儲存<b>材質與貼圖</b></li></ul></li>
 <li><b>找到角色</b>：<code>Client/Content/Aki/Character/Role/&lt;體型&gt;/&lt;角色&gt;/R2T1&lt;角色&gt;Md10011/Model</code><br>
     體型資料夾：FemaleM、FemaleMS、FemaleS、FemaleXL、MaleM、MaleS、MaleXL 等。</li>
-<li><b>匯出整個 Model 資料夾</b>：在 <code>Model</code> 資料夾上按右鍵，先選 <b>Save Folder's Packages Properties (.json)</b>，
-    再選 <b>Save Folder's Packages Textures</b> 與 <b>Save Folder's Packages Models</b>。<br>
-    三樣都要：<code>.glb</code> 模型、<code>.png</code> 貼圖、<code>MI_*.json</code> 材質。</li>
+<li><b>匯出</b>：在資料夾上按右鍵 → <b>Export Folder</b> → <b>Models</b>，等下方記錄出現「Queued … models」後，
+    點右下角的 <b>Queued Items</b> → <b>Export</b>。模型用到的材質（<code>MI_*.json</code>）與貼圖（<code>.png</code>）會一起輸出。<br>
+    可以對單一角色的資料夾做，也可以直接對整個體型資料夾（例如 FemaleM）做，一次匯出全部角色。</li>
 <li><b>回到本工具</b>：按「掃描 FModel 庫」一次匯入全部，或按「＋ FModel 角色…」挑單一個 <code>.glb</code>。</li>
 </ol>
 <p><b>匯入時會檢查</b>資料夾是否齊全，缺貼圖或材質檔會先告訴你缺什麼。</p>

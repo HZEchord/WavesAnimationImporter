@@ -645,20 +645,15 @@ class MainWindow(QMainWindow):
         if not new_items:
             self.say(f"已掃描 {exports_dir}：共發現 {len(found)} 位 FModel 角色模型，皆已在角色庫中！")
             return
-        def job(progress):
-            imported = []
-            for item in new_items:
-                progress(f"自動轉換未擁有角色：{item['name']} ({item['char_id']})…")
-                host_id = "rover_male" if item["char_id"] == "yangyang_fmodel" else "yangyang"
-                imported.append(self.lib.import_fmodel_character(
-                    Path(item["glb_path"]), item["char_id"], item["name"], host_id=host_id, progress=progress
-                ))
-            return imported
-        def done(results):
+        def done(result):
+            imported, failed = result
             self.populate_characters()
             self.refresh_table()
-            self.say("已一鍵匯入 FModel 角色：" + "、".join(r["character"]["name"] for r in results))
-        self.run_job(job, done)
+            text = f"已匯入 {len(imported)} 位 FModel 角色：" + "、".join(r["character"]["name"] for r in imported)
+            if failed:
+                text += f"\n{len(failed)} 位失敗：" + "；".join(f"{name}（{why}）" for name, why in failed)
+            self.say(text)
+        self.run_job(lambda progress: self.lib.import_fmodel_batch(new_items, progress), done)
 
     def confirm_export_ok(self, items) -> bool:
         """匯入前檢查 FModel 匯出資料夾；有問題就列出來，讓使用者決定要不要繼續。回傳是否繼續。"""

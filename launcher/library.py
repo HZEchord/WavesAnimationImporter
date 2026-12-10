@@ -134,6 +134,23 @@ class Library:
         self.reload_characters()
         return updated
 
+    def import_fmodel_batch(self, items: List[dict], progress: Progress = print) -> Tuple[List[dict], List[Tuple[str, str]]]:
+        """一次轉換多位 FModel 角色（items 來自 fmodel_char.discover_fmodel_exports）。
+        單一角色失敗不影響其他人；回傳（成功的結果, [(名稱, 失敗原因)]）。"""
+        done, failed = [], []
+        current = self.settings["character"]
+        for index, item in enumerate(items, 1):
+            progress(f"轉換 {index}/{len(items)}：{item['name']}…")
+            host_id = "rover_male" if item["char_id"] == "yangyang_fmodel" else "yangyang"
+            try:
+                done.append(self.import_fmodel_character(Path(item["glb_path"]), item["char_id"], item["name"],
+                                                         host_id=host_id, progress=lambda _: None))
+            except Exception as error:
+                failed.append((item["name"], str(error) or type(error).__name__))
+        self.settings["character"] = current            # 批次匯入不改變目前選的角色
+        self.save()
+        return done, failed
+
     # ---- 部位分配（自動判斷錯的時候讓使用者改）--------------------------------------------------
     def _bone_map_path(self, character_id: str) -> Path:
         c = self.character(character_id)
