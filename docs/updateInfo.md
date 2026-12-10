@@ -1,3 +1,15 @@
+## 0.8.0（2026-12-10）
+
+- **首次設定精靈**（`launcher/setup_dialog.py`、`launcher/deps.py`）：第一次開啟且找不到載入器時自動跳出，之後可從頂部的「首次設定…」再開。
+  - 一鍵從官方發布頁下載 XXMI Launcher 可攜版到 `tools\XXMI-Launcher`，核對官方公布的 SHA-256 後解壓，並自動填好路徑。
+  - 檢查 WWMI 是否裝好。可攜版不含 WWMI，這一步必須由使用者在 XXMI 視窗裡按安裝，精靈提供「開啟 XXMI」與「重新檢查」。
+  - 顯示偵測到的遊戲位置（Steam 收藏庫與常見安裝路徑）。
+  - Blender 改為需要時才下載：第一次匯入 FBX 而找不到 Blender 時詢問，同意後從 Blender 官方下載 4.2 LTS 可攜版到 `tools`。
+- 只連到固定的官方位址（GitHub 的 SpectrumQT 發布、download.blender.org）；解壓時拒絕會寫到目標資料夾外的壓縮檔。
+- 不把第三方程式放進套件：WWMI 要跟著遊戲版本更新，內附舊版很快失效。
+- 移除寫死個人路徑的 `tools/download_xxmi.py` 與 XXMI 偵測清單裡的個人路徑。
+- 新增 `tests/test_deps.py`（不連網）。XXMI 下載與解壓實測成功；**「在全新的 XXMI 裡安裝 WWMI」與 Blender 的完整下載沒有實際跑過。**
+
 ## 0.7.0（2026-12-10）
 
 - **熱鍵全部改到遊戲不會用到的鍵**（`launcher/body_anim.py`、`launcher/group_bake.py`）。原本的 Alt+數字、Alt+字母會同時觸發遊戲自己的按鍵（切換角色、開選單）。槽位改為 Alt+數字鍵盤 1～9，另加 Alt+PgDn / PgUp 依序切換；生成角色的開關、切換、位置微調改用 Insert、Home、End、Delete 與 Ctrl+Alt+方向鍵。3DMigoto 的狩獵模式佔用不帶修飾鍵的數字鍵盤，所以一律搭配 Alt。

@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from PySide6.QtCore import Qt, QThread, Signal, QUrl
+from PySide6.QtCore import Qt, QThread, QTimer, Signal, QUrl
 from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
@@ -23,11 +23,12 @@ import library
 import wwmi_loader
 from partner_dialog import PartnerDialog
 from preview_dialog import PreviewDialog
+from setup_dialog import SetupDialog, download_blender
 from import_dialog import BoneMapDialog, FModelGuideDialog, ImportTargetsDialog, PartsDialog
 import retarget
 
 APP_TITLE = "鳴潮動畫匯入器"
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 STYLE = """
 QWidget { font-size: 10pt; }
@@ -119,6 +120,10 @@ class MainWindow(QMainWindow):
         self.refresh_loader_button.clicked.connect(self.refresh_loader_status)
         loader_row = QHBoxLayout()
         loader_row.addWidget(self.loader_status_label, 1)
+        self.setup_button = QPushButton("首次設定…")
+        self.setup_button.setToolTip("自動下載 XXMI Launcher、檢查 WWMI 是否裝好、選擇性下載 Blender。")
+        self.setup_button.clicked.connect(self.show_setup)
+        loader_row.addWidget(self.setup_button)
         loader_row.addWidget(self.refresh_loader_button)
         loader_row.addWidget(self.open_xxmi_button)
         loader_row.addWidget(self.launch_game_button)
@@ -518,6 +523,12 @@ class MainWindow(QMainWindow):
         paths, _ = QFileDialog.getOpenFileNames(self, "選擇動作檔", "", "動作檔 (*.vmd *.fbx *.json);;所有檔案 (*)")
         if not paths:
             return
+        if any(p.lower().endswith(".fbx") for p in paths) and library.find_blender(self.lib.settings["blender_path"]) is None:
+            if download_blender(self.lib, self) is None:
+                self.say("沒有 Blender 就無法讀 FBX。可以改匯入 VMD，或在「設定」指定 blender.exe 的位置。")
+                return
+            self.blender_edit.setText(self.lib.settings["blender_path"])
+            self.refresh_blender_hint()
         characters, slot = [self.lib.settings["character"]], 0
         if len(self.lib.characters) > 1:
             dialog = ImportTargetsDialog(len(paths), self.lib.characters, self.lib.settings["character"],
@@ -576,7 +587,7 @@ class MainWindow(QMainWindow):
         self.run_job(lambda progress: self.lib.apply(clip_id, progress), done)
 
     def refresh_loader_status(self) -> None:
-        st = wwmi_loader.inspect_wwmi_status(self.mods_edit.text().strip().strip('"'))
+        st = wwmi_loader.inspect_wwmi_status(self.mods_edit.text().strip().strip('"'), self.lib.settings.get("xxmi_root", ""))
         if st["ready"] and not self.mods_edit.text().strip() and st["mods_dir"]:
             self.mods_edit.setText(st["mods_dir"])
             self.lib.settings["wwmi_mods_dir"] = st["mods_dir"]
@@ -585,17 +596,33 @@ class MainWindow(QMainWindow):
         self.launch_game_button.setEnabled(bool(st["ready"]) and self.worker is None)
         self.open_xxmi_button.setEnabled(bool(st["launcher_exe"]))
 
+    def show_setup(self) -> None:
+        SetupDialog(self.lib, self).exec()
+        self.lib.settings["setup_done"] = True
+        self.lib.save()
+        if self.lib.settings["wwmi_mods_dir"] and not self.mods_edit.text().strip():
+            self.mods_edit.setText(self.lib.settings["wwmi_mods_dir"])
+        self.blender_edit.setText(self.lib.settings["blender_path"])
+        self.refresh_blender_hint()
+        self.refresh_loader_status()
+
+    def needs_setup(self) -> bool:
+        if self.lib.settings.get("setup_done"):
+            return False
+        st = wwmi_loader.inspect_wwmi_status(self.lib.settings["wwmi_mods_dir"], self.lib.settings.get("xxmi_root", ""))
+        return not st["ready"]
+
     def launch_game(self) -> None:
         self.save_settings()
         try:
-            msg = wwmi_loader.launch_game_with_wwmi(self.lib.settings["wwmi_mods_dir"])
+            msg = wwmi_loader.launch_game_with_wwmi(self.lib.settings["wwmi_mods_dir"], self.lib.settings.get("xxmi_root", ""))
             self.say(msg)
         except Exception as error:
             self.show_error(str(error))
 
     def open_xxmi(self) -> None:
         try:
-            self.say(wwmi_loader.open_xxmi_gui(self.lib.settings["wwmi_mods_dir"]))
+            self.say(wwmi_loader.open_xxmi_gui(self.lib.settings["wwmi_mods_dir"], self.lib.settings.get("xxmi_root", "")))
         except Exception as error:
             self.show_error(str(error))
 
@@ -810,9 +837,18 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=None)
     parser.add_argument("--smoke-test", type=Path, default=None, help="建立視窗、存一張截圖後結束")
+    parser.add_argument("--check-downloads", type=Path, default=None, help="查詢官方發布頁並把結果寫到這個檔案")
     parser.add_argument("--self-test", nargs=3, metavar=("動作檔", "MODS", "報告"), default=None,
                         help="不開視窗：匯入動作檔、套用到指定資料夾，把結果寫進報告檔")
     args = parser.parse_args()
+    if args.check_downloads:                    # 打包後確認執行檔連得上官方發布頁（不下載檔案）
+        try:
+            import deps
+            text = f"{deps.xxmi_latest()}\n{deps.blender_latest()}\nOK"
+        except Exception:
+            text = traceback.format_exc()
+        args.check_downloads.write_text(text, encoding="utf-8")
+        return 0 if text.endswith("OK") else 1
     if args.self_test:
         motion, mods, report = (Path(x) for x in args.self_test)
         lines = []
@@ -834,6 +870,8 @@ def main() -> int:
         window.grab().save(str(args.smoke_test))
         return 0
     window.show()
+    if window.needs_setup():
+        QTimer.singleShot(0, window.show_setup)
     return app.exec()
 
 

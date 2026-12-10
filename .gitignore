@@ -8,6 +8,10 @@ __pycache__/
 
 # 使用者資料：動畫庫、設定、烘焙快取、部署前的暫存模組
 /userdata/
+/tools/XXMI-Launcher/
+/tools/blender*/
+/tools/*.zip
+/tools/*.part
 
 # 動作檔由使用者自備，不隨倉庫散布
 /motions/

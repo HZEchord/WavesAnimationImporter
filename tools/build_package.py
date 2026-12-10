@@ -18,13 +18,13 @@ README = """鳴潮動畫匯入器（WavesAnimationImporter） {version}
 把 FBX / VMD 動作套到鳴潮的角色上，只在自己的畫面上看得到。
 
 需要
-  1. XXMI Launcher 與 WWMI（請自行安裝，遊戲以 DirectX 11 啟動）
-  2. 匯入 FBX 時需要 Blender 4.2 以上；只匯入 VMD 不需要
+  1. XXMI Launcher 與 WWMI（沒有的話，首次設定會從官方下載 XXMI；WWMI 要在 XXMI 視窗裡按安裝）
+  2. 匯入 FBX 時需要 Blender 4.2 以上；只匯入 VMD 不需要（沒有的話第一次匯入 FBX 時會詢問是否下載）
   3. 要顯示未擁有的角色時，需自行用 FModel 匯出該角色的模型與貼圖
 
 使用
   1. 解壓整個資料夾，開啟 {name}.exe
-  2. 在「設定」選擇 XXMI Launcher 底下的 WWMI/Mods 資料夾
+  2. 第一次開啟會跳出「首次設定」，照步驟做完（路徑也可以到「設定」手動填）
   3. 選角色，按「匯入 FBX / VMD…」選動作檔
   4. 選一支動畫，指定動作槽位，按「套用到遊戲」
   5. 回到遊戲按 F10 重新載入模組

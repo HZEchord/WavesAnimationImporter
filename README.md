@@ -4,20 +4,24 @@
 
 本工具只產生 [WWMI](https://github.com/SpectrumQT/WWMI) 模組檔案並複製到 `Mods` 資料夾，由顯示卡在繪圖時改寫骨骼。它不讀寫遊戲行程、不修改遊戲檔案、不送按鍵。
 
-目前版本：0.7.0。更新紀錄見 [docs/updateInfo.md](docs/updateInfo.md)。
+目前版本：0.8.0。更新紀錄見 [docs/updateInfo.md](docs/updateInfo.md)。
 
 ## 需要準備
 
 - Windows 10 或 11，64 位元。
-- [XXMI Launcher](https://github.com/SpectrumQT/XXMI-Launcher) 並安裝好 WWMI，遊戲以 DirectX 11 啟動。
+- [XXMI Launcher](https://github.com/SpectrumQT/XXMI-Launcher) 與它的 WWMI 套件，遊戲以 DirectX 11 啟動。沒有的話首次設定會幫你下載。
 - 從原始碼執行時需要 Python 3.13、PySide6、numpy。打包版不需要。
-- 匯入 FBX 需要 [Blender 4.2 以上](https://www.blender.org/download/)。只匯入 VMD 不需要。
+- 匯入 FBX 需要 [Blender 4.2 以上](https://www.blender.org/download/)。只匯入 VMD 不需要。沒有的話第一次匯入 FBX 時會詢問是否下載。
 - 要顯示未擁有的角色時，需要自己用 FModel 匯出該角色的模型與貼圖。本倉庫不含任何遊戲模型、貼圖或動作檔。
 
 ## 啟動
 
 1. 開啟 `WavesAnimationImporter.exe`；從原始碼執行則雙擊 `start_importer.bat`。
-2. 到「設定」選擇 XXMI Launcher 底下的 `WWMI\Mods` 資料夾。要匯入 FBX 再選 Blender 的位置。
+2. 第一次開啟會跳出「首次設定」：
+   - 按「自動下載」從官方發布頁取得 XXMI Launcher 可攜版（約 60 MB，放在 `tools\XXMI-Launcher`）。已經有的人按「我已經有了…」選資料夾。
+   - 按「開啟 XXMI」，在它的視窗選 WWMI 並安裝，回來按「重新檢查」。這一步必須自己操作。
+   - Windows 的管理員權限詢問與防毒警告要自己決定是否允許。
+   之後可以從視窗上方的「首次設定…」再打開。路徑也可以到「設定」手動填。
 3. 視窗上方的「▶ 啟動鳴潮（自動掛載 WWMI）」會透過 XXMI Launcher 啟動遊戲；也可以照平常的方式自己開。
 
 ## 匯入動作並套用

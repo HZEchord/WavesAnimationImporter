@@ -24,8 +24,9 @@ def candidate_xxmi_roots(mods_dir: str = "", configured_root: str = "") -> List[
         roots.extend([mp.parent.parent, mp.parent])
     env_appdata = os.environ.get("APPDATA", "")
     env_local = os.environ.get("LOCALAPPDATA", "")
+    app_root = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
+    roots.append(app_root / "tools" / "XXMI-Launcher")      # 首次設定精靈下載的位置
     for raw in (
-        r"D:\git\XXMI-Launcher",
         r"C:\XXMI Launcher",
         r"D:\XXMI Launcher",
         r"D:\Games\XXMI Launcher",
@@ -77,7 +78,7 @@ def inspect_wwmi_status(mods_dir: str = "", configured_root: str = "") -> dict:
             "unsafe_mode": False,
             "live_buffer_dll": False,
             "active_mods": [],
-            "summary": "尚未偵測到 XXMI Launcher（請指定 WWMI\\Mods 或安裝 XXMI Launcher）",
+            "summary": "還沒有 XXMI Launcher。按右邊的「首次設定…」可以自動下載。",
         }
 
     launcher_exe = root / "Resources" / "Bin" / "XXMI Launcher.exe"
@@ -111,7 +112,7 @@ def inspect_wwmi_status(mods_dir: str = "", configured_root: str = "") -> dict:
     ver_tag = f"XXMI {xxmi_ver or '?'} / WWMI {wwmi_ver or '?'}"
     live_tag = "｜支援免 F10 熱更新" if live_dll else ""
     mod_tag = f"｜啟用模組：{', '.join(active_mods)}" if active_mods else "｜尚無啟用動畫模組"
-    summary = f"載入器就緒（{ver_tag}{live_tag}{mod_tag}）" if ready else f"在 {root} 找到目錄，但缺少 WWMI 核心檔案（請先開 XXMI 安裝 WWMI）"
+    summary = f"載入器就緒（{ver_tag}{live_tag}{mod_tag}）" if ready else f"已找到 XXMI Launcher，但還沒安裝 WWMI。按「首次設定…」照步驟完成。"
 
     return {
         "ready": ready,

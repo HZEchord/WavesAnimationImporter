@@ -44,7 +44,7 @@ def find_blender(configured: str = "") -> Optional[Path]:
     found = shutil.which("blender")
     if found:
         candidates.append(Path(found))
-    for root in (Path(r"C:\Program Files\Blender Foundation"), Path(r"C:\Tools")):
+    for root in (APP_ROOT / "tools", Path(r"C:\Program Files\Blender Foundation"), Path(r"C:\Tools")):
         if root.is_dir():
             candidates += sorted(root.glob("*/blender.exe"), reverse=True)
     return next((c for c in candidates if c.is_file()), None)
@@ -61,6 +61,7 @@ class Library:
         self.characters = load_characters((self.user_skeleton_dir,))
         self._skeletons = {}
         self.settings = {"wwmi_mods_dir": "", "blender_path": "", "fmodel_exports_dir": r"C:\Tools\FModel\Output\Exports",
+                         "xxmi_root": "", "setup_done": False,
                          "hair_physics": True, "chest_physics": True, "compact_buffers": True, "spawn_enabled": True,
                          "applied": {}, "slots": {}, "partners": {}, "character": DEFAULT_CHARACTER}
         had_slots = False
