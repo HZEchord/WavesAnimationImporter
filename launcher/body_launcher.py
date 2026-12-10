@@ -22,11 +22,12 @@ import fmodel_char
 import library
 import wwmi_loader
 from partner_dialog import PartnerDialog
+from preview_dialog import PreviewDialog
 from import_dialog import BoneMapDialog, FModelGuideDialog, ImportTargetsDialog, PartsDialog
 import retarget
 
 APP_TITLE = "鳴潮動畫匯入器"
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 
 STYLE = """
 QWidget { font-size: 10pt; }
@@ -233,6 +234,9 @@ class MainWindow(QMainWindow):
         self.apply_button.setObjectName("primary")
         self.apply_button.setDefault(True)
         self.apply_button.clicked.connect(self.apply)
+        self.preview_button = QPushButton("預覽動作…")
+        self.preview_button.setToolTip("把骨架畫成線條人播放，不用進遊戲就能檢查動作方向、姿勢與裁切範圍。")
+        self.preview_button.clicked.connect(self.preview)
         self.rename_button = QPushButton("重新命名")
         self.rename_button.clicked.connect(self.rename)
         self.export_button = QPushButton("另存片段 JSON…")
@@ -240,7 +244,7 @@ class MainWindow(QMainWindow):
         self.delete_button = QPushButton("刪除")
         self.delete_button.clicked.connect(self.delete)
         manage_row = QHBoxLayout()
-        for button in (self.rename_button, self.export_button, self.delete_button):
+        for button in (self.preview_button, self.rename_button, self.export_button, self.delete_button):
             manage_row.addWidget(button)
         manage_row.addStretch(1)
         detail = QVBoxLayout()
@@ -386,7 +390,7 @@ class MainWindow(QMainWindow):
         self.live_place_button.setEnabled(self.worker is None and bool(partners))
         clip_id = self.selected_id()
         has = bool(clip_id)
-        for widget in (self.apply_button, self.rename_button, self.export_button, self.delete_button, self.loop_check, self.slot_box,
+        for widget in (self.apply_button, self.preview_button, self.rename_button, self.export_button, self.delete_button, self.loop_check, self.slot_box,
                        self.trim_start, self.trim_end):
             widget.setEnabled(has and self.worker is None)
         if not has:
@@ -644,6 +648,20 @@ class MainWindow(QMainWindow):
             return False
         answer = QMessageBox.question(self, APP_TITLE, text + "\n\n仍然要匯入嗎？（可以之後補齊再重新匯入）")
         return answer == QMessageBox.Yes
+
+    def preview(self) -> None:
+        clip_id = self.selected_id()
+        if not clip_id:
+            return
+        entry = self.lib.get(clip_id)
+        try:
+            skeleton = self.lib.skeleton_of(entry["character"])
+            clip = self.lib.clip_for_bake(clip_id, skeleton)
+            trim = self.lib.trim_of(clip_id) if entry.get("trim") else None
+            PreviewDialog(entry["name"], skeleton, clip, trim, self).exec()
+        except Exception as error:
+            traceback.print_exc()
+            self.show_error(f"無法預覽：{error}")
 
     def edit_parts(self) -> None:
         cid = self.lib.settings["character"]

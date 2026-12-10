@@ -31,9 +31,9 @@ README = """鳴潮動畫匯入器（WavesAnimationImporter） {version}
 
 遊戲內按鍵
   F7 開關動畫　F5 從頭播放
-  Alt+1～9 播放槽位（正在播的再按一次停止）
+  Alt+數字鍵盤 1～9 播放槽位（正在播的再按一次停止）　Alt+PgDn/PgUp 下一個/上一個槽位
   Alt+↑/↓ 調速　Alt+→/← 輪流顯示替換或生成的角色
-  Alt+G 顯示/隱藏生成角色　Alt+I/K/J/L 移動　Alt+U/O 旋轉　Alt+0 清除微調
+  Alt+Insert 顯示/隱藏生成角色　Ctrl+Alt+方向鍵 移動　Ctrl+Alt+PgUp/PgDn 旋轉　Alt+Delete 清除微調
 
 說明
   - 本工具只產生 WWMI 模組檔案並複製到 Mods 資料夾，不讀寫遊戲行程、不修改遊戲檔案、不送按鍵。

@@ -3,7 +3,7 @@
   "id": "local.wuwa.animation-importer",
   "name": "WavesAnimationImporter",
   "author": "Local Research",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "entry": "launcher/body_launcher.py",
   "loader": "XXMI Launcher + WWMI (DirectX 11)",
   "dependencies": ["Python 3.13", "PySide6", "numpy"],

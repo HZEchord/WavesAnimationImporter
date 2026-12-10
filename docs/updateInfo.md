@@ -1,3 +1,14 @@
+## 0.7.0（2026-12-10）
+
+- **熱鍵全部改到遊戲不會用到的鍵**（`launcher/body_anim.py`、`launcher/group_bake.py`）。原本的 Alt+數字、Alt+字母會同時觸發遊戲自己的按鍵（切換角色、開選單）。槽位改為 Alt+數字鍵盤 1～9，另加 Alt+PgDn / PgUp 依序切換；生成角色的開關、切換、位置微調改用 Insert、Home、End、Delete 與 Ctrl+Alt+方向鍵。3DMigoto 的狩獵模式佔用不帶修飾鍵的數字鍵盤，所以一律搭配 Alt。
+- **一次匯入給多位角色**（`Library.import_motion_multi`、`launcher/import_dialog.py`）：動作檔只讀一次，再對每位角色各自重新對應，可同時放進同一個槽位。
+- **骨頭對不上時的診斷與手動指定**（`retarget.diagnose`、`BoneMappingError`、`BoneMapDialog`）：列出缺的必要骨頭與來源裡沒用到的骨名，讓使用者挑選；選過的依來源骨架記住。
+- **FModel 匯出檢查與說明**（`fmodel_char.inspect_export`、`FModelGuideDialog`）：匯入前檢查模型、貼圖、材質檔是否齊全並列出問題；角色列的「?」說明要匯出什麼。
+- **部位分配可手動調整**（`Library.parts_of / set_part_kinds`、`PartsDialog`）：每一塊模型可改部位種類或隱藏。只影響繪製，不影響動作計算，烘焙快取繼續有效。
+- **啟動器內預覽**（`launcher/preview_dialog.py`）：把骨架畫成線條人播放，可拖曳旋轉；套用過的動作會顯示頭髮、衣襬、胸部的擺動。
+- 啟動器底部與夥伴視窗的說明文字更正：生成的角色會跟著宿主移動，無法走開環繞觀看。
+- 通過全部單元測試（新增 `tests/test_import_flow.py`）。各視窗以離線方式開啟並截圖確認。**新的熱鍵尚未在遊戲內驗證。**
+
 ## 0.6.1（2026-12-10）
 
 - 專案改名為 WavesAnimationImporter 並建立獨立倉庫；倉庫不含遊戲模型、貼圖、動作檔與使用者資料（`.gitignore`）。
