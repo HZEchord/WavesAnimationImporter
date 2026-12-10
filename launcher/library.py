@@ -249,20 +249,31 @@ class Library:
         return entry
 
     # ---- 匯入 -------------------------------------------------------------------------------
-    def import_motion(self, path: Path, in_place: bool = False, loop: bool = True, progress: Progress = print,
-                      character: str = "") -> dict:
+    @staticmethod
+    def source_signature(names: List[str]) -> str:
+        """來源骨架的指紋：同一種骨架（骨名集合相同）共用使用者手動指定過的對應。"""
+        return hashlib.sha1("|".join(sorted(str(n) for n in names)).encode("utf-8")).hexdigest()[:12]
+
+    def bone_overrides_for(self, names: List[str]) -> Dict[str, str]:
+        return dict(self.settings.get("bone_overrides", {}).get(self.source_signature(names), {}))
+
+    def set_bone_overrides(self, names: List[str], overrides: Dict[str, str]) -> None:
+        table = self.settings.setdefault("bone_overrides", {})
+        clean = {t: s for t, s in overrides.items() if s}
+        if clean:
+            table[self.source_signature(names)] = clean
+        else:
+            table.pop(self.source_signature(names), None)
+        self.save()
+
+    def read_motion_source(self, path: Path, progress: Progress = print) -> Tuple[dict, str, str]:
+        """把 VMD / FBX 讀成來源骨架動作（與目標角色無關，所以多位角色可以共用一次讀取）。回傳（來源, 種類, 說明）。"""
         path = Path(path)
-        character = character or self.settings["character"]
-        skeleton = self.skeleton_of(character)
         suffix = path.suffix.lower()
         if suffix == ".vmd":
             progress("讀取 VMD 並計算腳部 IK…")
             motion = vmd_motion.VmdMotion.load(path)
-            source = motion.sample()
-            progress("重定向到鳴潮骨架…")
-            clip, info = retarget.retarget(source, skeleton, name=path.stem, loop=loop, in_place=in_place)
-            detail = f"有動作的骨頭 {len(motion.tracks)} 根，尺寸換算 ×{info['height_scale']:.2f}"
-            return self._add(clip, path.stem, path, "VMD", in_place, detail, character)
+            return motion.sample(), "VMD", f"有動作的骨頭 {len(motion.tracks)} 根"
         if suffix == ".fbx":
             blender = find_blender(self.settings["blender_path"])
             if blender is None:
@@ -277,11 +288,40 @@ class Library:
                 if result.returncode != 0 or not out.is_file():
                     raise RuntimeError("Blender 讀取失敗：\n" + (result.stdout[-800:] + result.stderr[-800:]))
                 with np.load(out, allow_pickle=False) as data:
-                    source = {k: data[k] for k in data.files}
-            progress("重定向到鳴潮骨架…")
-            clip, info = retarget.retarget(source, skeleton, name=path.stem, loop=loop, in_place=in_place)
-            detail = f"對應 {len(info['mapped'])} 根骨頭，尺寸換算 ×{info['height_scale']:.2f}"
-            return self._add(clip, path.stem, path, "FBX", in_place, detail, character)
+                    return {k: data[k] for k in data.files}, "FBX", ""
+        raise ValueError(f"不支援的檔案類型：{suffix}（可匯入 .vmd、.fbx、.json）")
+
+    def import_motion_multi(self, path: Path, characters: List[str], in_place: bool = False, loop: bool = True,
+                            progress: Progress = print, slot: int = 0) -> List[dict]:
+        """同一個動作檔一次匯入給多位角色：檔案只讀一次，再對每位角色各自重新對應骨架。
+        slot > 0 時把每位角色的這支動作都放進同一個槽位（同框或替換時才會同步）。"""
+        path = Path(path)
+        characters = list(dict.fromkeys(characters)) or [self.settings["character"]]
+        if path.suffix.lower() == ".json":
+            entries = [self.import_motion(path, in_place, loop, progress, c) for c in characters]
+        else:
+            source, kind, note = self.read_motion_source(path, progress)
+            names = [str(n) for n in source["names"]]
+            overrides = self.bone_overrides_for(names)
+            entries = []
+            for c in characters:
+                progress(f"重新對應到 {self.character(c)['name']} 的骨架…")
+                clip, info = retarget.retarget(source, self.skeleton_of(c), name=path.stem, loop=loop, in_place=in_place, overrides=overrides)
+                detail = "，".join(x for x in (note, f"對應 {len(info['mapped'])} 根骨頭", f"尺寸換算 ×{info['height_scale']:.2f}") if x)
+                entries.append(self._add(clip, path.stem, path, kind, in_place, detail, c))
+        if slot:
+            for e in entries:
+                self.set_slot(e["id"], slot)
+        return entries
+
+    def import_motion(self, path: Path, in_place: bool = False, loop: bool = True, progress: Progress = print,
+                      character: str = "") -> dict:
+        path = Path(path)
+        character = character or self.settings["character"]
+        skeleton = self.skeleton_of(character)
+        suffix = path.suffix.lower()
+        if suffix in (".vmd", ".fbx"):
+            return self.import_motion_multi(path, [character], in_place, loop, progress)[0]
         if suffix == ".json":
             progress("讀取片段 JSON…")
             clip = body_anim.load_clip(path, skeleton)

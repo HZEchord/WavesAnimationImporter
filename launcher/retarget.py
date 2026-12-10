@@ -69,12 +69,28 @@ SEGMENT_CHILD = {f"Bip001{s}{a}": f"Bip001{s}{b}" for s in "LR" for a, b in
                   ("Thigh", "Calf"), ("Calf", "Foot"), ("Foot", "Toe0"))}
 
 
-def map_bones(source_names: List[str], skeleton: Skeleton) -> Dict[str, int]:
-    """回傳 {目標骨名: 來源骨索引}。"""
+class BoneMappingError(ValueError):
+    """來源骨架對不上必要的人形骨頭。帶著診斷資料，讓介面可以請使用者手動指定。"""
+
+    def __init__(self, report: dict):
+        self.report = report
+        super().__init__("來源骨架對不上這些必要的骨頭：" + "、".join(TARGET_LABELS.get(n, n) for n in report["missing"])
+                         + "。請手動指定對應的來源骨頭。")
+
+
+TARGET_LABELS = {"Bip001Pelvis": "骨盆", "Bip001Spine": "腰", "Bip001Spine1": "胸", "Bip001Spine2": "上胸", "Bip001Neck": "脖子", "Bip001Head": "頭"}
+for _s, _side in (("L", "左"), ("R", "右")):
+    for _n, _label in (("Clavicle", "鎖骨"), ("UpperArm", "上臂"), ("Forearm", "前臂"), ("Hand", "手"), ("Thigh", "大腿"),
+                       ("Calf", "小腿"), ("Foot", "腳"), ("Toe0", "腳尖")):
+        TARGET_LABELS[f"Bip001{_s}{_n}"] = _side + _label
+
+
+def diagnose(source_names: List[str], skeleton: Skeleton, overrides: Optional[Dict[str, str]] = None) -> dict:
+    """回傳 {mapping: {目標: 來源索引}, mapped: {目標: 來源骨名}, missing: [必要但沒對到的目標], unused: [沒用到的來源骨名]}。"""
     normalized: Dict[str, int] = {}
     for i, name in enumerate(source_names):
         normalized.setdefault(normalize_name(name), i)
-    mapping = {}
+    mapping: Dict[str, int] = {}
     for target, choices in alias_table().items():
         if target not in skeleton.index:
             continue
@@ -82,10 +98,21 @@ def map_bones(source_names: List[str], skeleton: Skeleton) -> Dict[str, int]:
             if normalize_name(choice) in normalized:
                 mapping[target] = normalized[normalize_name(choice)]
                 break
-    missing = [n for n in REQUIRED if n not in mapping]
-    if missing:
-        raise ValueError("來源骨架缺少必要的人形骨頭：" + ", ".join(missing))
-    return mapping
+    for target, source_name in (overrides or {}).items():                 # 使用者手動指定的優先
+        if target in skeleton.index and source_name in source_names:
+            mapping[target] = source_names.index(source_name)
+    used = set(mapping.values())
+    return {"mapping": mapping, "mapped": {t: source_names[i] for t, i in mapping.items()},
+            "missing": [n for n in REQUIRED if n not in mapping],
+            "unused": [n for i, n in enumerate(source_names) if i not in used]}
+
+
+def map_bones(source_names: List[str], skeleton: Skeleton, overrides: Optional[Dict[str, str]] = None) -> Dict[str, int]:
+    """回傳 {目標骨名: 來源骨索引}。對不上必要骨頭時丟出 BoneMappingError。"""
+    report = diagnose(source_names, skeleton, overrides)
+    if report["missing"]:
+        raise BoneMappingError(report)
+    return report["mapping"]
 
 
 def rotation_of(m: np.ndarray) -> np.ndarray:
@@ -133,11 +160,11 @@ def shortest_arc(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def retarget(source: dict, skeleton: Skeleton, name: str = "clip", loop: bool = True, in_place: bool = False,
-             align_directions: bool = True) -> dict:
+             align_directions: bool = True, overrides: Optional[Dict[str, str]] = None) -> dict:
     """source: {names, parents, rest (N,4,4), frames (F,N,4,4), fps}。回傳 clip dict 與診斷資訊。"""
     names = [str(n) for n in source["names"]]
     rest, frames = np.asarray(source["rest"], dtype=np.float64), np.asarray(source["frames"], dtype=np.float64)
-    mapping = map_bones(names, skeleton)
+    mapping = map_bones(names, skeleton, overrides)
     F = frames.shape[0]
     tidx = skeleton.index
     tbind_rot = rotation_of(skeleton.bind)

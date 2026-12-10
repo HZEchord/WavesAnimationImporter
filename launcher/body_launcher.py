@@ -22,6 +22,8 @@ import fmodel_char
 import library
 import wwmi_loader
 from partner_dialog import PartnerDialog
+from import_dialog import BoneMapDialog, ImportTargetsDialog
+import retarget
 
 APP_TITLE = "鳴潮動畫匯入器"
 VERSION = "0.6.1"
@@ -501,16 +503,48 @@ class MainWindow(QMainWindow):
         paths, _ = QFileDialog.getOpenFileNames(self, "選擇動作檔", "", "動作檔 (*.vmd *.fbx *.json);;所有檔案 (*)")
         if not paths:
             return
+        characters, slot = [self.lib.settings["character"]], 0
+        if len(self.lib.characters) > 1:
+            dialog = ImportTargetsDialog(len(paths), self.lib.characters, self.lib.settings["character"],
+                                         library.body_anim.MAX_SLOTS, self)
+            if dialog.exec() != QDialog.Accepted or not dialog.characters():
+                return
+            characters, slot = dialog.characters(), dialog.slot()
+        self.import_paths([Path(p) for p in paths], characters, slot, [])
+
+    def import_paths(self, paths, characters, slot, imported) -> None:
+        """依序匯入；遇到骨頭對不上的檔案就停下來請使用者指定，再從那個檔案接著做。"""
         in_place, loop = self.in_place.isChecked(), self.import_loop.isChecked()
         def job(progress):
             results = []
-            for path in paths:
-                progress(f"匯入 {Path(path).name}")
-                results.append(self.lib.import_motion(Path(path), in_place=in_place, loop=loop, progress=progress))
-            return results
-        def done(results):
-            self.say("已匯入：" + "、".join(e["name"] for e in results))
-            self.refresh_table(select=results[-1]["id"])
+            for index, path in enumerate(paths):
+                progress(f"匯入 {path.name}")
+                try:
+                    results += self.lib.import_motion_multi(path, characters, in_place=in_place, loop=loop, progress=progress, slot=slot)
+                except retarget.BoneMappingError as error:
+                    source, _, _ = self.lib.read_motion_source(path, lambda _: None)
+                    return {"results": results, "stuck": index, "report": error.report, "names": [str(n) for n in source["names"]]}
+            return {"results": results, "stuck": None}
+        def done(outcome):
+            done_entries = imported + outcome["results"]
+            if outcome["stuck"] is None:
+                if done_entries:
+                    self.say(f"已匯入 {len(done_entries)} 支：" + "、".join(dict.fromkeys(e["name"] for e in done_entries)))
+                    mine = [e for e in done_entries if e["character"] == self.lib.settings["character"]]
+                    self.refresh_table(select=(mine or done_entries)[-1]["id"])
+                return
+            path, names = paths[outcome["stuck"]], outcome["names"]
+            dialog = BoneMapDialog(path.name, outcome["report"], names, self.lib.bone_overrides_for(names), self)
+            if dialog.exec() != QDialog.Accepted or not dialog.overrides():
+                self.say(f"已略過 {path.name}：骨架對不上。")
+                rest = paths[outcome["stuck"] + 1:]
+            else:
+                self.lib.set_bone_overrides(names, {**self.lib.bone_overrides_for(names), **dialog.overrides()})
+                rest = paths[outcome["stuck"]:]
+            if rest:
+                self.import_paths(rest, characters, slot, done_entries)
+            elif done_entries:
+                self.refresh_table(select=done_entries[-1]["id"])
         self.run_job(job, done)
 
     def apply(self) -> None:
