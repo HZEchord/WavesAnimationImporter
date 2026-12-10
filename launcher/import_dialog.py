@@ -5,8 +5,8 @@ from pathlib import Path
 from typing import Callable, Dict, List
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget,
-                               QListWidgetItem, QPushButton, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 import retarget
 
@@ -231,41 +231,207 @@ class BoneMapDialog(QDialog):
         return result
 
 
-FMODEL_GUIDE = """
-<h3>用 FModel 匯出角色</h3>
-<p>未擁有的角色要先用 FModel 從自己的遊戲檔案匯出模型和貼圖。本工具不會幫你匯出，也不附帶任何遊戲檔案。</p>
-<ol>
-<li><b>設定 FModel</b>：遊戲目錄選《鳴潮》安裝位置底下的 <code>Client</code>，引擎版本選鳴潮。金鑰與對應檔請自行準備。</li>
-<li><b>匯出格式</b>（Settings → Models）：
-  <ul><li>Mesh Format：<b>glTF 2.0 (binary)</b></li>
-      <li>Texture Format：<b>PNG</b></li>
-      <li>勾選匯出模型時一併儲存<b>材質與貼圖</b></li></ul></li>
-<li><b>找到角色</b>：<code>Client/Content/Aki/Character/Role/&lt;體型&gt;/&lt;角色&gt;/R2T1&lt;角色&gt;Md10011/Model</code><br>
-    體型資料夾：FemaleM、FemaleMS、FemaleS、FemaleXL、MaleM、MaleS、MaleXL 等。</li>
-<li><b>匯出</b>：在資料夾上按右鍵 → <b>Export Folder</b> → <b>Models</b>，等下方記錄出現「Queued … models」後，
-    點右下角的 <b>Queued Items</b> → <b>Export</b>。模型用到的材質（<code>MI_*.json</code>）與貼圖（<code>.png</code>）會一起輸出。<br>
-    可以對單一角色的資料夾做，也可以直接對整個體型資料夾（例如 FemaleM）做，一次匯出全部角色。</li>
-<li><b>回到本工具</b>：按「掃描 FModel 庫」一次匯入全部，或按「＋ FModel 角色…」挑單一個 <code>.glb</code>。</li>
-</ol>
-<p><b>匯入時會檢查</b>資料夾是否齊全，缺貼圖或材質檔會先告訴你缺什麼。</p>
-<p><b>宿主</b>：未擁有的角色是畫在你擁有的角色身上的，目前可用漂泊者（男）與秧秧。匯入後可隨時在角色旁的選單改宿主。</p>
-<p>請勿散布由遊戲匯出的模型與貼圖。</p>
-"""
+class PakCharacterDialog(QDialog):
+    """列出從本機《鳴潮》遊戲 .pak 掃描到的所有官方角色與外觀，支援搜尋與一鍵批次直讀（免 FModel）。"""
 
-
-class FModelGuideDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, game_dir: Path, candidates: List[dict], parent=None):
         super().__init__(parent)
-        self.setWindowTitle("如何從 FModel 匯入角色")
-        view = QTextBrowser()
-        view.setHtml(FMODEL_GUIDE)
-        buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        buttons.rejected.connect(self.reject)
+        self.setWindowTitle("從《鳴潮》遊戲封包直讀角色模型（免 FModel）")
+        self._candidates = candidates
+        unimported_cnt = sum(1 for c in candidates if not c["imported"])
+
+        intro = QLabel(
+            f"已唯讀掃描《鳴潮》遊戲封包（<code>{game_dir}</code>）：共發現 <b>{len(candidates)}</b> 位角色／外觀模型"
+            f"（尚有 <b>{unimported_cnt}</b> 位未載入）。\n勾選要載入的角色後按「開始直讀」，即可直接解出骨架、碰撞體與原生 BC7 貼圖供雙人舞台生成！"
+        )
+        intro.setWordWrap(True)
+
+        top_row = QHBoxLayout()
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("🔍 搜尋角色名稱或代號（如：守岸人、長離、卡提希亞、外觀…）")
+        self.search_edit.textChanged.connect(self._apply_filter)
+        btn_unimp = QPushButton("勾選全部未載入")
+        btn_unimp.clicked.connect(self._select_unimported)
+        btn_none = QPushButton("全部取消")
+        btn_none.clicked.connect(self._select_none)
+        top_row.addWidget(self.search_edit, 1)
+        top_row.addWidget(btn_unimp)
+        top_row.addWidget(btn_none)
+
+        self.list = QListWidget()
+        for item_data in candidates:
+            suffix = "　[已在角色庫，勾選可重讀更新]" if item_data["imported"] else "　[未載入]"
+            it = QListWidgetItem(f"{item_data['name']}  ({item_data['char_id']}){suffix}")
+            it.setData(Qt.UserRole, item_data)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Unchecked if item_data["imported"] else Qt.Checked)
+            self.list.addItem(it)
+        self.list.itemChanged.connect(self._update_summary)
+
+        self.summary = QLabel()
+        self.summary.setStyleSheet("color: #93a9c2")
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("⚡ 開始直讀載入")
+        buttons.button(QDialogButtonBox.Cancel).setText("取消")
         buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        self.ok_btn = buttons.button(QDialogButtonBox.Ok)
+
         layout = QVBoxLayout(self)
-        layout.addWidget(view)
+        layout.addWidget(intro)
+        layout.addLayout(top_row)
+        layout.addWidget(self.list, 1)
+        layout.addWidget(self.summary)
         layout.addWidget(buttons)
-        self.resize(640, 560)
+        self.resize(620, 520)
+        self._update_summary()
+
+    def _apply_filter(self, text: str) -> None:
+        kw = text.strip().lower()
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            d = it.data(Qt.UserRole)
+            hit = (not kw) or (kw in d["name"].lower()) or (kw in d["char_id"].lower()) or (kw in d["model_stem"].lower())
+            it.setHidden(not hit)
+
+    def _select_unimported(self) -> None:
+        self.list.blockSignals(True)
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            if not it.isHidden():
+                it.setCheckState(Qt.Unchecked if it.data(Qt.UserRole)["imported"] else Qt.Checked)
+        self.list.blockSignals(False)
+        self._update_summary()
+
+    def _select_none(self) -> None:
+        self.list.blockSignals(True)
+        for i in range(self.list.count()):
+            self.list.item(i).setCheckState(Qt.Unchecked)
+        self.list.blockSignals(False)
+        self._update_summary()
+
+    def selected_items(self) -> List[dict]:
+        return [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())
+                if self.list.item(i).checkState() == Qt.Checked]
+
+    def _update_summary(self, *_) -> None:
+        sel = self.selected_items()
+        self.ok_btn.setEnabled(bool(sel))
+        self.summary.setText(f"已勾選 {len(sel)} 位角色（平均每位約需 1.5～4 秒，全程唯讀不修改任何遊戲檔案）。")
+
+
+class WwmiModImportDialog(QDialog):
+    """匯入社群下載之外部 WWMI 角色外觀 Mod（支援直接挑 Mod 資料夾或 .zip 壓縮包）。"""
+
+    def __init__(self, characters: List[dict], hosts: List[dict], default_dir: str = "",
+                 guess_fn: Callable[[Path, List[dict]], str] = lambda p, cs: cs[0]["id"], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("匯入外部 WWMI 角色外觀 Mod")
+        self._characters = characters
+        self._default_dir = default_dir
+        self._guess_fn = guess_fn
+
+        self.source_edit = QLineEdit()
+        self.source_edit.setPlaceholderText("請選擇下載好的 WWMI 角色外觀 Mod 資料夾或 .zip 壓縮檔…")
+        self.source_edit.textChanged.connect(self._on_source_changed)
+        pick_dir_btn = QPushButton("📂 選資料夾…")
+        pick_dir_btn.clicked.connect(self._pick_folder)
+        pick_zip_btn = QPushButton("📦 選 .zip…")
+        pick_zip_btn.clicked.connect(self._pick_zip)
+        src_row = QHBoxLayout()
+        src_row.addWidget(self.source_edit, 1)
+        src_row.addWidget(pick_dir_btn)
+        src_row.addWidget(pick_zip_btn)
+
+        self.base_combo = QComboBox()
+        self.base_combo.setEditable(True)
+        for c in characters:
+            if c.get("source_kind") == "wwmi_mod":
+                continue
+            self.base_combo.addItem(f"{c['name']} ({c['id']})", c["id"])
+        self.base_combo.currentIndexChanged.connect(self._sync_default_name)
+
+        self.name_edit = QLineEdit()
+        self.host_combo = QComboBox()
+        for h in hosts:
+            self.host_combo.addItem(h["name"], h["id"])
+
+        form = QFormLayout()
+        form.addRow("外觀 Mod 來源：", src_row)
+        form.addRow("套用基底角色骨架：", self.base_combo)
+        form.addRow("角色庫顯示名稱：", self.name_edit)
+        form.addRow("單獨替換宿主：", self.host_combo)
+
+        hint = QLabel(
+            "說明：將自動解析該 WWMI 外觀 Mod 的 .ini 預設組件、頂點權重與 .dds 貼圖，對接至所選基底角色的骨架與胸骨／頭髮物理；"
+            "完成後即可在男漂泊者面前生成此外觀、播放任意 VMD/FBX 動作並進行雙人互動！"
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #93a9c2")
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("👗 轉換並加入角色庫")
+        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        self.ok_btn = buttons.button(QDialogButtonBox.Ok)
+        self.ok_btn.setEnabled(False)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(hint)
+        layout.addWidget(buttons)
+        self.resize(580, 275)
+
+    def _pick_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "選擇外部 WWMI 角色外觀 Mod 資料夾", self._default_dir)
+        if folder:
+            self.source_edit.setText(str(Path(folder)))
+
+    def _pick_zip(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "選擇外部 WWMI 外觀壓縮包或 .ini", self._default_dir,
+            "WWMI 外觀壓縮包或設定 (*.zip *.ini);;所有檔案 (*)",
+        )
+        if path:
+            p = Path(path)
+            self.source_edit.setText(str(p.parent if p.suffix.lower() == ".ini" else p))
+
+    def _on_source_changed(self, text: str) -> None:
+        p = Path(text.strip().strip('"')) if text.strip() else None
+        valid = bool(p and (p.is_dir() or (p.is_file() and p.suffix.lower() == ".zip")))
+        self.ok_btn.setEnabled(valid)
+        if valid and p is not None:
+            guessed = self._guess_fn(p, self._characters)
+            idx = self.base_combo.findData(guessed)
+            if idx >= 0:
+                self.base_combo.blockSignals(True)
+                self.base_combo.setCurrentIndex(idx)
+                self.base_combo.blockSignals(False)
+            self._sync_default_name()
+
+    def _sync_default_name(self, *_) -> None:
+        src = self.mod_source()
+        stem = src.stem if src else "Mod"
+        raw_label = self.base_combo.currentText().split(" (", 1)[0].replace("（生成用）", "").replace("（男・生成用）", "")
+        self.name_edit.setText(f"{raw_label} [外觀: {stem}]")
+
+    def mod_source(self) -> Optional[Path]:
+        txt = self.source_edit.text().strip().strip('"')
+        return Path(txt) if txt else None
+
+    def base_character_id(self) -> str:
+        idx = self.base_combo.currentIndex()
+        if idx >= 0 and self.base_combo.itemData(idx):
+            return str(self.base_combo.itemData(idx))
+        m = re.search(r"\(([a-z0-9_]+)\)\s*$", self.base_combo.currentText())
+        return m.group(1) if m else ""
+
+    def display_name(self) -> str:
+        return self.name_edit.text().strip()
+
+    def host_id(self) -> str:
+        return str(self.host_combo.currentData() or "yangyang")
 
 
 class PartsDialog(QDialog):

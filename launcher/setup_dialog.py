@@ -143,7 +143,7 @@ class SetupDialog(QDialog):
             for column, button in enumerate(buttons):
                 grid.addWidget(button, row, 2 + column, Qt.AlignTop)
         note = QLabel("XXMI 第一次啟動時 Windows 會詢問是否允許管理員權限，防毒軟體也可能跳出警告，這兩個要由你自己決定。"
-                      "想匯入未擁有的角色還需要 FModel，請按主視窗角色列的「?」看說明。")
+                      "未擁有的官方角色可直接從本機《鳴潮》遊戲封包一鍵直讀載入，無須另外安裝 FModel。")
         note.setWordWrap(True)
         note.setStyleSheet("color: gray")
         page = QPushButton("XXMI 官方發布頁")

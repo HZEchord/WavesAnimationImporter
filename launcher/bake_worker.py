@@ -27,7 +27,7 @@ def compute(job: Tuple[str, str, str]) -> Tuple[str, str, float, bool]:
     cached = Path(clip["_skin_cache"]).is_file()
     started = time.time()
     if not cached:
-        skeleton.skin_matrices(clip, spring=bool(lib.settings["hair_physics"]))
+        skeleton.skin_matrices(clip, spring=lib.springs_enabled())
     return character_id, clip["name"], time.time() - started, cached
 
 

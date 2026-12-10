@@ -221,7 +221,8 @@ def _slot_clip_plan(primary_slots: List[int], partner_clips: Dict[int, dict]) ->
     return {slot: (slot if slot in partner_clips else fallback) for slot in primary_slots}
 
 
-def build_spawn_config_ini(mod_name: str, partners: List[dict], spawn_enabled: bool = True, default_spawn_sel: int = -1) -> str:
+def build_spawn_config_ini(mod_name: str, partners: List[dict], spawn_enabled: bool = True, default_spawn_sel: int = -1,
+                           hide_host: bool = False) -> str:
     """產生獨立的 1KB SpawnConfig.ini，修改站位或預設生成角色時只需重寫此檔並按 F10（0.01 秒免重烘）。"""
     spawns = [i for i, p in enumerate(partners, start=1) if partner_mode(p) == "spawn"]
     if default_spawn_sel < 0:
@@ -233,6 +234,7 @@ def build_spawn_config_ini(mod_name: str, partners: List[dict], spawn_enabled: b
         "",
         "[Constants]",
         f"post $spawn_enabled = {1 if spawn_enabled else 0}",
+        f"post $hide_host = {1 if hide_host else 0}",
         f"post $spawn_sel = {default_spawn_sel}",
         "post $spawn_nudge_right = 0.0",
         "post $spawn_nudge_forward = 0.0",
@@ -257,15 +259,18 @@ def build_spawn_config_ini(mod_name: str, partners: List[dict], spawn_enabled: b
     return "\n".join(lines)
 
 
-def write_spawn_config(mod_dir: Path, mod_name: str, partners: List[dict], spawn_enabled: bool = True, default_spawn_sel: int = -1) -> Path:
+def write_spawn_config(mod_dir: Path, mod_name: str, partners: List[dict], spawn_enabled: bool = True,
+                       default_spawn_sel: int = -1, hide_host: bool = False) -> Path:
     cfg_path = Path(mod_dir) / "SpawnConfig.ini"
-    payload = build_spawn_config_ini(mod_name, partners, spawn_enabled=spawn_enabled, default_spawn_sel=default_spawn_sel)
+    payload = build_spawn_config_ini(mod_name, partners, spawn_enabled=spawn_enabled,
+                                     default_spawn_sel=default_spawn_sel, hide_host=hide_host)
     body_anim.write_atomic(cfg_path, payload.encode("utf-8"))
     return cfg_path
 
 
 def add_partners(mod_dir: Path, host: dict, primary_slots: List[int], partners: List[dict], spring: bool = True,
-                 progress=None, compact: bool = False, mod_name: str = "", spawn_enabled: bool = True) -> dict:
+                 progress=None, compact: bool = False, mod_name: str = "", spawn_enabled: bool = True,
+                 hide_host: bool = False) -> dict:
     """partners: [{"skeleton", "name", "clips": {槽位: clip}, "right", "forward", "up", "yaw", "mode"|"alternate"}]。"""
     import fmodel_char
 
@@ -474,6 +479,16 @@ def add_partners(mod_dir: Path, host: dict, primary_slots: List[int], partners: 
                         + "type = cycle" + NL
                         + f"$spawn_sel = {choices}" + NL + NL)
 
+    if "; @PRIMARY_BEGIN" not in ini:
+        for hi, shash in enumerate(host.get("skip_vb0_hashes", [])):
+            decl.append(
+                f"[TextureOverride_HideHostExtra{hi}]\n"
+                f"hash = {shash}\n"
+                f"if $hide_host == 1\n"
+                f"    handling = skip\n"
+                f"endif\n\n"
+            )
+
     if alternates:
         if "; @PRIMARY_BEGIN" not in ini:
             raise ValueError("替換角色只能用在由 FModel 匯入的主角色上；要看宿主本人請在遊戲內按 F7")
@@ -489,6 +504,9 @@ def add_partners(mod_dir: Path, host: dict, primary_slots: List[int], partners: 
                     + "Back = NO_CTRL ALT VK_LEFT" + NL + "type = cycle" + NL + f"$spawn_sel = {choices}" + NL + NL)
 
     ini = ini.replace("global $pose_actor = 0", "global $pose_actor = 0" + NL + NL.join(extra_globals))
+    if hide_host:
+        ini = ini.replace("global $hide_host = 0", "global $hide_host = 1")
     body_anim.write_atomic(ini_path, (ini + "\n" + "".join(decl)).encode("utf-8"))
-    write_spawn_config(mod_dir, mod_name, partners, spawn_enabled=spawn_enabled, default_spawn_sel=default_spawn_sel)
+    write_spawn_config(mod_dir, mod_name, partners, spawn_enabled=spawn_enabled,
+                       default_spawn_sel=default_spawn_sel, hide_host=hide_host)
     return summary

@@ -252,12 +252,17 @@ SPRING_PARAMS = {
     # 2026-12-10：使用者反映太硬，調軟（守岸人 WAVEFILE 實測平均偏轉 2.8 → 5.5 度）。
     "chest": {"stiffness": 0.22, "decay": 1.0, "min_stiffness": 0.22, "drag": 0.55, "gravity": 250.0, "max_angle": 16.0, "thickness": 0.0},
 }
-SIM_VERSION = 2             # 模擬的算法或參數有改就加一，讓動畫庫的烘焙快取失效
+SIM_VERSION = 3             # 模擬的算法或參數有改就加一，讓動畫庫的烘焙快取失效
 # 短髮束（瀏海、鬢角、後腦短髮）：整束長度低於門檻就不模擬，維持跟著頭走。
 # 這些骨頭只有 2～3 公分，頭一移動尾端的落後就相當於很大的角度，模擬出來髮型會塌；
 # 不模擬時仍保有遊戲原本的輕微飄動。
 SHORT_HAIR_LENGTH = 20.0
-SPRING_SKIP_WORDS = ("Prop", "Root", "Facial", "Face", "Eye")   # 掛點、臉部輔助骨不模擬
+# 掛點、臉部與口腔、扭轉骨、肢體肌肉校正輔助骨不當成布料模擬
+SPRING_SKIP_WORDS = (
+    "Prop", "Root", "Facial", "Face", "Eye",
+    "Twist", "Teeth", "Tongue", "Omuscle", "Bake",
+    "Bone_Pelvis", "Bone_Clavicle", "Bone_Toe", "Bone_Foot", "Bone_Calf",
+)
 SPRING_SUBSTEPS = 4
 COLLISION_MARGIN = 0.3      # 公分；有效半徑比綁定姿勢的距離再小一點，避免貼著表面抖動
 GRAVITY_DIR = np.array([0.0, 0.0, -1.0])
@@ -274,12 +279,14 @@ def _blend_matrix(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
 
 
 def spring_kind(name: str) -> Optional[str]:
-    """物理骨的種類：'hair'、'cloth'，或 None（不模擬）。各角色命名不一，用關鍵字判斷。"""
+    """物理骨的種類：'hair'、'cloth'、'chest'，或 None（不模擬）。各角色命名不一，用關鍵字判斷。"""
     if name.startswith(DRIVEN_PREFIX) or any(word in name for word in SPRING_SKIP_WORDS):
         return None
-    if "Chest" in name:
+    if name.startswith("ZSpring_"):
+        return "chest" if name.startswith("ZSpring_Spine_") else None
+    if "Chest" in name and "Piao" not in name:
         return "chest"
-    return "hair" if "Hair" in name else "cloth"
+    return "hair" if ("Hair" in name or "Hiar" in name) else "cloth"
 
 
 def _segment_distance(point: np.ndarray, a: np.ndarray, b: np.ndarray):
@@ -317,18 +324,41 @@ def simulate_springs(skeleton: "Skeleton", world: np.ndarray, fps: float, loop: 
         params = SPRING_PARAMS[kind]
         if kind == "hair" and chain_length[i] < SHORT_HAIR_LENGTH:
             continue
-        if children[i]:
-            tail = np.mean([skeleton.local_bind[c, :3, 3] for c in children[i]], axis=0)
-        else:                                               # 末端骨：沿父骨到自己的方向延伸
-            tail = skeleton.bind[i, :3, :3].T @ (skeleton.bind[i, :3, 3] - skeleton.bind[parents[i], :3, 3])
+        translate_tip = names[i].startswith("ZSpring_Spine_") and not children[i]
+        if translate_tip:
+            # ZSpring_Spine_* 直接位於胸部表面、沒有中繼根骨：以胸腔內側虛擬支點為軸心擺動，同時帶動位移與角度
+            b_pos = skeleton.bind[i, :3, 3]
+            p_pos = skeleton.bind[parents[i], :3, 3]
+            pivot_world = np.array([0.5 * b_pos[0], p_pos[1], b_pos[2]], dtype=np.float64)
+            inv_p = skeleton.inv_bind[parents[i]]
+            pivot_local = inv_p[:3, :3] @ pivot_world + inv_p[:3, 3]
+            tail = skeleton.bind[i, :3, :3].T @ (b_pos - pivot_world)
+        else:
+            pivot_local = skeleton.local_bind[i, :3, 3]
+            if children[i]:
+                tail = np.mean([skeleton.local_bind[c, :3, 3] for c in children[i]], axis=0)
+            else:                                         # 末端骨：沿父骨到自己的方向延伸
+                tail = skeleton.bind[i, :3, :3].T @ (skeleton.bind[i, :3, 3] - skeleton.bind[parents[i], :3, 3])
         length = max(float(np.linalg.norm(tail)), 3.0)
         tail = tail / np.linalg.norm(tail) if np.linalg.norm(tail) > 1e-6 else np.array([1.0, 0, 0])
         stiffness = max(params["stiffness"] * params["decay"] ** depth[i], params["min_stiffness"])
-        setup.append((i, parents[i], skeleton.local_bind[i], tail, length,
+        setup.append((i, parents[i], skeleton.local_bind[i], pivot_local, tail, length,
                       1 - (1 - stiffness) ** per, (1 - params["drag"]) ** per, params["gravity"] * dt * dt,
                       np.cos(np.radians(params["max_angle"])), np.sin(np.radians(params["max_angle"])),
-                      skeleton.bind[parents[i], :3, :3].T, params.get("thickness", 0.0)))
-    driven_parents = sorted({p for _, p, *_ in setup if p not in physics})
+                      skeleton.bind[parents[i], :3, :3].T, params.get("thickness", 0.0), translate_tip))
+    if not setup:
+        return world
+    # 依骨架拓撲順序排列：若某根不模擬的子骨（例如掛在短髮或飄帶下的掛點／飄帶）其祖先有模擬，也要沿父骨同步世界矩陣
+    setup_by_bone = {item[0]: item for item in setup}
+    affected = set(setup_by_bone)
+    ordered_ops = []
+    for j in range(len(names)):
+        if j in setup_by_bone:
+            ordered_ops.append((True, setup_by_bone[j]))
+        elif parents[j] >= 0 and parents[j] in affected:
+            affected.add(j)
+            ordered_ops.append((False, j))
+    driven_parents = sorted({p for _, p, *_ in setup if p not in affected})
     # 身體碰撞體：膠囊兩端在每一幀的位置 (F, K, 3)。身體骨不受模擬影響，可先算好。
     capsules = skeleton.colliders if collide else []
     if capsules:
@@ -344,9 +374,9 @@ def simulate_springs(skeleton: "Skeleton", world: np.ndarray, fps: float, loop: 
         pair_radius = {}
         # 髮束本身有粗細（thickness），所以半徑要加上它。除了尾端，也檢查骨頭中段，免得手臂從兩個節點之間穿過。
         mid_radius = {}
-        for i, p, lb, tail, length, *rest in setup:
-            thick = cap_r + rest[-1]
-            root = skeleton.bind[i, :3, 3]
+        for i, p, lb, pivot_local, tail, length, *rest in setup:
+            thick = cap_r + rest[-2]
+            root = skeleton.bind[p, :3, :3] @ pivot_local + skeleton.bind[p, :3, 3]
             tip = skeleton.bind[i, :3, :3] @ tail * length + root
             pair_radius[i] = np.minimum(thick, np.maximum(_segment_distance(tip, bind_a, bind_b)[0] - COLLISION_MARGIN, 0.0))
             mid_radius[i] = np.minimum(thick, np.maximum(_segment_distance((root + tip) / 2, bind_a, bind_b)[0] - COLLISION_MARGIN, 0.0))
@@ -363,9 +393,14 @@ def simulate_springs(skeleton: "Skeleton", world: np.ndarray, fps: float, loop: 
                     g = f - 1 if (f > 0 or (loop and cycle > 0)) else f
                     seg_a = cap_a[g] * (1 - t) + cap_a[f] * t
                     seg_b = cap_b[g] * (1 - t) + cap_b[f] * t
-                for i, p, lb, tail, length, stiffness, keep, gravity, cos_max, sin_max, parent_bind_inv, _thick in setup:
+                for is_sim, op in ordered_ops:
+                    if not is_sim:
+                        state[op] = state[parents[op]] @ skeleton.local_bind[op]
+                        continue
+                    (i, p, lb, pivot_local, tail, length, stiffness, keep, gravity,
+                     cos_max, sin_max, parent_bind_inv, _thick, translate_tip) = op
                     parent = state[p]
-                    head = parent[:3, :3] @ lb[:3, 3] + parent[:3, 3]
+                    head = parent[:3, :3] @ pivot_local + parent[:3, 3]
                     rest_rot = parent[:3, :3] @ lb[:3, :3]
                     rest_dir = rest_rot @ tail
                     rest_tail = head + rest_dir * length
@@ -413,10 +448,11 @@ def simulate_springs(skeleton: "Skeleton", world: np.ndarray, fps: float, loop: 
                     k = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
                     m = np.eye(4)
                     m[:3, :3] = (np.eye(3) + k + (k @ k) / (1.0 + c)) @ rest_rot
-                    m[:3, 3] = head
+                    m[:3, 3] = cur[i] if translate_tip else head
                     state[i] = m
-            for i, *_ in setup:
-                world[f, i] = state[i]
+            for is_sim, op in ordered_ops:
+                j = op[0] if is_sim else op
+                world[f, j] = state[j]
     return world
 
 
@@ -543,6 +579,7 @@ namespace = {mod}
 
 [Constants]
 global $body_anim_enabled = 1
+global $hide_host = 0
 global $blend_weight = 1.0
 global $override_count = 0
 global $anim_frames = {frames}
@@ -564,6 +601,12 @@ global $active_cb3_patched = 0
 Key = no_modifiers VK_F7
 type = cycle
 $body_anim_enabled = 0, 1
+
+; Ctrl+Alt+Insert = 第一人稱零遮擋（隱藏主控網格與武器掛件，生成的角色仍照常顯示）
+[KeyToggleHideHost]
+Key = CTRL ALT VK_INSERT
+type = cycle
+$hide_host = 0, 1
 
 [KeyRestartBodyAnim_F5]
 Key = no_modifiers VK_F5
@@ -631,11 +674,15 @@ hash = {vb0}
 match_first_index = {first_index}
 match_index_count = {index_count}
 ; @PARTNERS_FULL {sid}
-if $body_anim_enabled == 1
-    $override_count = {count}
-    ResourceActivePose = ref ResourcePose_Section{sid}
-    run = CommandList_ApplyBodyPose
-    post run = CommandList_RestoreBodyCBs
+if $hide_host == 1
+    handling = skip
+else
+    if $body_anim_enabled == 1
+        $override_count = {count}
+        ResourceActivePose = ref ResourcePose_Section{sid}
+        run = CommandList_ApplyBodyPose
+        post run = CommandList_RestoreBodyCBs
+    endif
 endif
 
 """
@@ -648,11 +695,15 @@ filename = Buffers/Pose_Prop{pid}.buf
 ; 掛件：{name}（掛點 {socket}）
 [TextureOverride_Body_Prop{pid}]
 hash = {vb0}
-if $body_anim_enabled == 1
-    $override_count = {count}
-    ResourceActivePose = ref ResourcePose_Prop{pid}
-    run = CommandList_ApplyBodyPose
-    post run = CommandList_RestoreBodyCBs
+if $hide_host == 1
+    handling = skip
+else
+    if $body_anim_enabled == 1
+        $override_count = {count}
+        ResourceActivePose = ref ResourcePose_Prop{pid}
+        run = CommandList_ApplyBodyPose
+        post run = CommandList_RestoreBodyCBs
+    endif
 endif
 
 """
@@ -1132,6 +1183,24 @@ $anim_start = time
 
 """
 
+SLOT_KEY_PARTNER_ONLY_INI = """[KeySlot{slot}]
+Key = ALT VK_NUMPAD{slot}
+run = CommandList_Slot{slot}
+
+; 槽位 {slot}：{clip}（主控維持遊戲原動作，僅切換生成／同框角色的動作槽位）
+[CommandList_Slot{slot}]
+run = CommandList_PlaySlot{slot}
+
+[CommandList_PlaySlot{slot}]
+$anim_slot = {slot}
+$anim_frames = {frames}
+$anim_fps = {fps}
+$anim_loop = {loop}
+$anim_base = 0
+$anim_start = time
+
+"""
+
 
 def slot_cycle_ini(order):
     """Alt+PgDn / Alt+PgUp：依序切到下一個／上一個槽位（沒有數字鍵盤時用）。"""
@@ -1147,7 +1216,8 @@ def slot_cycle_ini(order):
 
 
 def bake_slots_to_mod(skeleton: Skeleton, clips: Dict[int, dict], mod_dir: Path, cb_hash: str, spring: bool = True,
-                      mod_name: str = MOD_NAME, progress=None, compact: bool = False) -> dict:
+                      mod_name: str = MOD_NAME, progress=None, compact: bool = False,
+                      host_anim_enabled: bool = True) -> dict:
     """一個模組帶多支動作。clips = {槽位 1–9: clip}；編號最小的槽位是載入後的預設動作。
     各槽位的緩衝區配置相同，只是資料不同，遊戲內用 Alt+數字鍵盤切換。"""
     import re
@@ -1192,10 +1262,13 @@ def bake_slots_to_mod(skeleton: Skeleton, clips: Dict[int, dict], mod_dir: Path,
     for slot in order[1:]:
         for name in resources:
             extra.append(f"[ResourcePose_{name}_S{slot}]\ntype = StructuredBuffer\nstride = 80\nfilename = Buffers/Pose_{name}_S{slot}.buf\n\n")
+    slot_tpl = SLOT_KEY_INI if host_anim_enabled else SLOT_KEY_PARTNER_ONLY_INI
     for slot in order:
         c = baked_meta[slot]
-        extra.append(SLOT_KEY_INI.format(slot=slot, clip=c["name"], frames=c["frames"], fps=f"{c['fps']:g}", loop=1 if c["loop"] else 0))
+        extra.append(slot_tpl.format(slot=slot, clip=c["name"], frames=c["frames"], fps=f"{c['fps']:g}", loop=1 if c["loop"] else 0))
     extra.append(slot_cycle_ini(order))
     ini = ini.replace("global $anim_slot = 1", f"global $anim_slot = {first}")
+    if not host_anim_enabled:
+        ini = ini.replace("global $body_anim_enabled = 1", "global $body_anim_enabled = 0")
     write_atomic(ini_path, (ini + "\n" + "".join(extra)).encode("utf-8"))
     return summary

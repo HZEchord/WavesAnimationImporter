@@ -1,3 +1,16 @@
+## 0.9.0（2026-12-11）
+
+- **全角色胸骨二次物理覆蓋**（`launcher/body_anim.py`、`launcher/library.py`）：支援全體型胸骨與 `ZSpring_Spine_*` 彈簧胸骨命名，開放所有角色套用胸骨輕微晃動物理。
+- **EAI 風格雙人舞台介面與遊戲內懸浮面板**（`launcher/stage_panel.py`、`launcher/overlay_panel.py`、`launcher/body_launcher.py`）：
+  - 預設首頁改為「雙人舞台・生成角色」，含 2D 俯視站位拖曳雷達圖、微調滑桿與 0.01 秒免重烘站位更新。
+  - 新增 `Ctrl+Alt+Insert` 第一人稱零遮擋主控隱藏開關（`$hide_host`），以及 `Alt+Num0` / `Ctrl+Alt+0` 無邊框置頂半透明遊戲內控制面板。
+- **雙人 1:1 比例鎖定、程序化雙臂 IK 互動姿勢與配對 ZIP**（`launcher/paired_interaction.py`、`launcher/retarget.py`、`launcher/library.py`）：
+  - 支援成對雙人動作檔 1:1 世界腿長比例與第 0 幀距離鎖定。
+  - 內建男主對面前生成角色的 4 種雙骨解析解 IK 互動姿勢（正面摟腰、背後環抱、雙手摸頭、並肩攬腰）與接觸微調，並支援雙人配對舞台儲存及 `.zip` 匯出入。
+- **免 FModel 遊戲封包 `.pak` 角色直讀器**（`launcher/pak_reader.py`、`skeletons/wuwa_keys.json`）：唯讀掃描本機《鳴潮》`Paks` 與 `HD` 封包，內建純 NumPy 向量化 `BC7Prep` 解碼器直出骨架、膠囊碰撞體與原生 `BC7` `.dds` 貼圖。
+- **外部 WWMI 角色外觀 Mod 直讀轉換器**（`launcher/wwmi_mod_import.py`）：支援匯入社群下載的 WWMI 角色外觀資料夾或 `.zip`，自動解析預設開關組件與 16-bit 頂點群組權重重映射並套用基底角色骨架。
+- **程式碼與資產瘦身**：移除早期單手原型（`WuWaLoungeArmRaise`、`pose_anim` 等）與過期預烘焙 `.buf` 二進位檔，統一收斂角色打包管線。
+
 ## 0.8.0（2026-12-10）
 
 - **首次設定精靈**（`launcher/setup_dialog.py`、`launcher/deps.py`）：第一次開啟且找不到載入器時自動跳出，之後可從頂部的「首次設定…」再開。

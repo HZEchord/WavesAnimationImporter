@@ -36,25 +36,35 @@ NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 
 DXGI_R8G8B8A8_UNORM = 28
 DXGI_R8G8B8A8_UNORM_SRGB = 29
+DXGI_BC1_UNORM = 71
+DXGI_BC1_UNORM_SRGB = 72
 DXGI_BC3_UNORM = 77
 DXGI_BC3_UNORM_SRGB = 78
+DXGI_BC5_UNORM = 83
+DXGI_BC7_UNORM = 98
+DXGI_BC7_UNORM_SRGB = 99
 MAX_TEXTURE_SIZE = 1024
 
-# 鳴潮常見角色 FModel 內部代號 → 預設繁體中文名稱（供自動掃描 FModel 匯出目錄時一鍵識別）
+# 鳴潮角色內部代號 → 預設 (char_id, 繁體中文名稱)（供 Pak 直讀器與 FModel 掃描器共用識別）
 KNOWN_FMODEL_NAMES: Dict[str, Tuple[str, str]] = {
     "playermale": ("rover_male_fmodel", "漂泊者（男・生成用）"),
     "playerfemale": ("rover_female", "漂泊者（女）"),
     "yangyang": ("yangyang_fmodel", "秧秧（生成用）"),
+    "yangyangwumao": ("yangyangwumao", "秧秧（無帽）"),
     "shouanren": ("shouanren", "守岸人"),
     "changli": ("changli", "長離"),
     "chun": ("chun", "椿"),
     "katixiya": ("katixiya", "卡提希亞"),
+    "fuludelisi": ("fuludelisi", "芙露德莉斯"),
     "lili": ("lili", "莉莉"),
     "jinxi": ("jinxi", "今汐"),
+    "jinhsi": ("jinxi", "今汐"),
     "aimisi": ("aimisi", "愛彌斯"),
+    "aimisigd": ("aimisigd", "愛彌斯（機兵）"),
     "fuluoluo": ("fuluoluo", "弗洛洛"),
     "jianxin": ("jianxin", "鑒心"),
     "linnaea": ("linnai", "琳奈"),
+    "linnai": ("linnai", "琳奈"),
     "lupa": ("lupa", "露帕"),
     "qianxia": ("qianxia", "千咲"),
     "xiakong": ("xiakong", "夏空"),
@@ -62,30 +72,60 @@ KNOWN_FMODEL_NAMES: Dict[str, Tuple[str, str]] = {
     "buling": ("buling", "卜靈"),
     "dengdeng": ("dengdeng", "燈燈"),
     "feibi": ("feibi", "菲比"),
-    "jinhsi": ("jinxi", "今汐"),
     "yinlin": ("yinlin", "吟霖"),
     "zhezhi": ("zhezhi", "折枝"),
     "anke": ("anke", "安可"),
     "weina": ("weina", "維里奈"),
     "verina": ("weina", "維里奈"),
+    "jueyuan": ("jueyuan", "維里奈"),
     "baizhi": ("baizhi", "白芷"),
+    "bailian": ("bailian", "白芷"),
     "chixia": ("chixia", "熾霞"),
+    "maxiaofang": ("maxiaofang", "熾霞"),
     "sanua": ("sanhua", "散華"),
     "sanhua": ("sanhua", "散華"),
     "taowu": ("taoqi", "桃祈"),
     "taoqi": ("taoqi", "桃祈"),
+    "taohua": ("taohua", "桃祈"),
     "danjin": ("danjin", "丹瑾"),
-    "feibi": ("feibi", "菲比"),
+    "taidaonv": ("taidaonv", "丹瑾"),
     "carlotta": ("kelaita", "珂萊塔"),
     "kelaita": ("kelaita", "珂萊塔"),
+    "kamola": ("kamola", "珂萊塔"),
     "bulante": ("bulante", "布蘭特"),
     "luokeke": ("luokeke", "洛可可"),
     "zanni": ("zanni", "贊妮"),
     "kanterelei": ("kanterelei", "坎特蕾拉"),
     "cantarella": ("kanterelei", "坎特蕾拉"),
+    "kanteleila": ("kanteleila", "坎特蕾拉"),
+    "aogusita": ("aogusita", "奧古斯塔"),
+    "calbrena": ("calbrena", "嘉貝莉娜"),
+    "mone": ("mone", "莫寧"),
+    "xigelika": ("xigelika", "西格莉卡"),
+    "youhu": ("youhu", "釉瑚"),
     "jiyan": ("jiyan", "忌炎"),
     "xiangliyao": ("xiangliyao", "相里要"),
+    "qiuyuan": ("qiuyuan", "仇遠"),
+    "kakaluo": ("kakaluo", "卡卡羅"),
+    "motefei": ("motefei", "莫特斐"),
+    "qiushui": ("qiushui", "秋水"),
+    "yuanwu": ("yuanwu", "淵武"),
+    "lingyang": ("lingyang", "凌陽"),
+    "xuebao": ("xuebao", "凌陽"),
 }
+
+
+def resolve_role_codename(raw_key: str, model_code: str = "10011") -> Tuple[str, str]:
+    """將 R2T1<raw_key>Md<model_code> 解析為 (char_id, 繁體中文顯示名稱)。"""
+    key = raw_key.lower()
+    char_id, display_name = KNOWN_FMODEL_NAMES.get(
+        key, (re.sub(r"[^a-z0-9_]+", "_", key), raw_key[:1].upper() + raw_key[1:])
+    )
+    if model_code and model_code != "10011":
+        skin = model_code[0] if model_code[0] != "1" else model_code
+        char_id = f"{char_id}_skin{skin}"
+        display_name = f"{display_name}（外觀 {skin}）"
+    return char_id, display_name
 
 # 預設貼圖（4×4 RGBA）
 FALLBACK_COLORS: Dict[str, Tuple[Tuple[int, int, int, int], bool]] = {
@@ -234,6 +274,21 @@ def write_dds_rgba8(path: Path, rgba: np.ndarray, srgb: bool) -> None:
     body_anim.write_atomic(path, b"DDS " + header + dx10 + rgba.tobytes())
 
 
+def write_dds_block(path: Path, width: int, height: int, dxgi_format: int, payload: bytes) -> None:
+    """將已壓縮的 BC1/BC3/BC5/BC7 區塊資料加上 148-byte DX10 標頭寫出 .dds。"""
+    flags = 0x1 | 0x2 | 0x4 | 0x1000 | 0x80000  # CAPS | HEIGHT | WIDTH | PIXELFORMAT | LINEARSIZE
+    ddspf = struct.pack("<II4sIIIII", 32, 0x4, b"DX10", 0, 0, 0, 0, 0)
+    header = struct.pack(
+        "<IIIIIII44s32sII12s",
+        124, flags, int(height), int(width), len(payload), 0, 1,
+        b"\x00" * 44,
+        ddspf,
+        0x1000, 0, b"\x00" * 12,
+    )
+    dx10 = struct.pack("<IIIII", int(dxgi_format), 3, 0, 1, 0)
+    body_anim.write_atomic(path, b"DDS " + header + dx10 + payload)
+
+
 def write_dds_bc3(path: Path, rgba: np.ndarray, srgb: bool) -> None:
     """向量化 NumPy BC3 (DXT5) 壓縮寫出 DX10 .dds（較未壓縮 RGBA8 省 4 倍空間，搭配 1024 上限共省 16 倍）。"""
     rgba = np.ascontiguousarray(rgba, dtype=np.uint8)
@@ -299,19 +354,8 @@ def write_dds_bc3(path: Path, rgba: np.ndarray, srgb: bool) -> None:
     interleaved[:, 0] = alpha_u64
     interleaved[:, 1] = color_u64
 
-    linear_size = n_blocks * 16
-    flags = 0x1 | 0x2 | 0x4 | 0x1000 | 0x80000  # CAPS | HEIGHT | WIDTH | PIXELFORMAT | LINEARSIZE
-    ddspf = struct.pack("<II4sIIIII", 32, 0x4, b"DX10", 0, 0, 0, 0, 0)
-    header = struct.pack(
-        "<IIIIIII44s32sII12s",
-        124, flags, h, w, linear_size, 0, 1,
-        b"\x00" * 44,
-        ddspf,
-        0x1000, 0, b"\x00" * 12,
-    )
     dxgi_format = DXGI_BC3_UNORM_SRGB if srgb else DXGI_BC3_UNORM
-    dx10 = struct.pack("<IIIII", dxgi_format, 3, 0, 1, 0)
-    body_anim.write_atomic(path, b"DDS " + header + dx10 + interleaved.tobytes())
+    write_dds_block(path, w, h, dxgi_format, interleaved.tobytes())
 
 
 def png_to_dds(png_path: Path, dds_path: Path, srgb: bool, force_opaque: bool = False,
@@ -589,6 +633,121 @@ def route_primitives_to_host(primitives: List[dict], host: dict) -> Dict[int, Li
     return routed
 
 
+def write_character_bundle(
+    char_id: str,
+    display_name: str,
+    skeleton_dir: Path,
+    bones: List[dict],
+    sections_meta: List[dict],
+    prim_clouds: List[Tuple[str, np.ndarray, np.ndarray, np.ndarray]],
+    pos_parts: List[np.ndarray],
+    vec_parts: List[np.ndarray],
+    uv_parts: List[np.ndarray],
+    col_parts: List[np.ndarray],
+    b8_parts: List[np.ndarray],
+    b16_parts: List[np.ndarray],
+    idx_parts: List[np.ndarray],
+    host_id: str = "yangyang",
+    shared_skin_dds: str = "",
+    extra_bone_map: Optional[dict] = None,
+    extra_char_entry: Optional[dict] = None,
+    texture_count: int = 0,
+    progress: Callable[[str], None] = print,
+) -> dict:
+    """共用的自訂角色資產打包與註冊核心（供遊戲 Pak 直讀、外部 WWMI 外觀 Mod 與 .glb 匯入共用）。"""
+    skeleton_dir = Path(skeleton_dir)
+    if not re.fullmatch(r"[a-z0-9_]+", char_id):
+        raise ValueError(f"角色代號只能使用小寫英文、數字與底線：{char_id}")
+    hosts_cfg = load_hosts(skeleton_dir)
+    if host_id not in hosts_cfg["hosts"]:
+        raise ValueError(f"未知的宿主角色：{host_id}")
+    host = hosts_cfg["hosts"][host_id]
+    bone_names = {b["name"] for b in bones}
+
+    mesh_dir = skeleton_dir / "meshes" / char_id
+    tex_dir = mesh_dir / "Textures"
+    mesh_dir.mkdir(parents=True, exist_ok=True)
+    tex_dir.mkdir(parents=True, exist_ok=True)
+
+    for role in FALLBACK_COLORS:
+        fb_name = f"_fallback_{role}.dds"
+        if not (tex_dir / fb_name).is_file():
+            write_fallback_dds(tex_dir / fb_name, role)
+
+    progress("寫出 WWMI 靜態網格緩衝區…")
+    pos_all = np.concatenate(pos_parts, axis=0)
+    idx_all = np.concatenate(idx_parts, axis=0)
+    vertex_total = int(len(pos_all))
+    index_total = int(len(idx_all))
+    body_anim.write_atomic(mesh_dir / "Position.buf", pos_all.tobytes())
+    body_anim.write_atomic(mesh_dir / "Vector.buf", np.concatenate(vec_parts, axis=0).tobytes())
+    body_anim.write_atomic(mesh_dir / "Texcoord.buf", np.concatenate(uv_parts, axis=0).tobytes())
+    body_anim.write_atomic(mesh_dir / "Color.buf", np.concatenate(col_parts, axis=0).tobytes())
+    body_anim.write_atomic(mesh_dir / "Blend8.buf", np.concatenate(b8_parts, axis=0).tobytes())
+    body_anim.write_atomic(mesh_dir / "Blend16.buf", np.concatenate(b16_parts, axis=0).tobytes())
+    body_anim.write_atomic(mesh_dir / "Index.buf", idx_all.tobytes())
+
+    progress("量測身體膠囊碰撞體…")
+    colliders = measure_colliders_from_primitives(bones, prim_clouds)
+    host_props = [p for p in host.get("props", []) if p["socket_bone"] in bone_names]
+    bone_map_name = f"{char_id}_bone_map.json"
+    bone_map = {
+        "character_id": char_id,
+        "display_name": display_name,
+        "custom_mesh": True,
+        "mesh_dir": f"meshes/{char_id}",
+        "host": host_id,
+        "vb0_hash": host["vb0_hash"],
+        "cb_hash": host["cb_hash"],
+        "vertex_count": vertex_total,
+        "index_count": index_total,
+        "shared_skin_dds": shared_skin_dds,
+        **(extra_bone_map or {}),
+        "bones": bones,
+        "sections": sections_meta,
+    }
+    body_anim.write_atomic(
+        skeleton_dir / bone_map_name,
+        json.dumps(bone_map, ensure_ascii=False, indent=1).encode("utf-8"),
+    )
+    body_anim.write_atomic(
+        skeleton_dir / f"{char_id}_bone_map.colliders.json",
+        json.dumps({"colliders": colliders}, ensure_ascii=False, indent=1).encode("utf-8"),
+    )
+    body_anim.write_atomic(
+        skeleton_dir / f"{char_id}_bone_map.props.json",
+        json.dumps({"props": host_props}, ensure_ascii=False, indent=1).encode("utf-8"),
+    )
+
+    chars_file = skeleton_dir / "characters.json"
+    chars_data = json.loads(chars_file.read_text(encoding="utf-8")) if chars_file.is_file() else {"characters": []}
+    entry = {
+        "id": char_id,
+        "name": display_name,
+        "bone_map": bone_map_name,
+        "mod_name": f"WuWaBodyAnim_{char_id}",
+        "custom_mesh": True,
+        "host": host_id,
+        **(extra_char_entry or {}),
+    }
+    existing = next((i for i, c in enumerate(chars_data["characters"]) if c["id"] == char_id), None)
+    if existing is None:
+        chars_data["characters"].append(entry)
+    else:
+        chars_data["characters"][existing] = entry
+    body_anim.write_atomic(chars_file, json.dumps(chars_data, ensure_ascii=False, indent=1).encode("utf-8"))
+
+    return {
+        "character": entry,
+        "bones": len(bones),
+        "primitives": len(sections_meta),
+        "vertices": vertex_total,
+        "indices": index_total,
+        "textures": texture_count,
+        "colliders": len(colliders),
+    }
+
+
 def import_fmodel_glb(
     glb_path: Path,
     char_id: str,
@@ -734,79 +893,26 @@ def import_fmodel_glb(
         vertex_offset += vcount
         index_offset += icount
 
-    # 寫出所有預設 fallback 4×4 貼圖，確保任何宿主槽位缺特定遮罩時都有乾淨預設值
-    for role in FALLBACK_COLORS:
-        fb_name = f"_fallback_{role}.dds"
-        if not (tex_dir / fb_name).is_file():
-            write_fallback_dds(tex_dir / fb_name, role)
-
-    progress("寫出 WWMI 靜態網格緩衝區…")
-    body_anim.write_atomic(mesh_dir / "Position.buf", np.concatenate(pos_parts, axis=0).tobytes())
-    body_anim.write_atomic(mesh_dir / "Vector.buf", np.concatenate(vec_parts, axis=0).tobytes())
-    body_anim.write_atomic(mesh_dir / "Texcoord.buf", np.concatenate(uv_parts, axis=0).tobytes())
-    body_anim.write_atomic(mesh_dir / "Color.buf", np.concatenate(col_parts, axis=0).tobytes())
-    body_anim.write_atomic(mesh_dir / "Blend8.buf", np.concatenate(b8_parts, axis=0).tobytes())
-    body_anim.write_atomic(mesh_dir / "Blend16.buf", np.concatenate(b16_parts, axis=0).tobytes())
-    body_anim.write_atomic(mesh_dir / "Index.buf", np.concatenate(idx_parts, axis=0).tobytes())
-
-    progress("量測身體膠囊碰撞體…")
-    colliders = measure_colliders_from_primitives(bones, prim_clouds)
-
-    host_props = [p for p in host.get("props", []) if p["socket_bone"] in bone_names]
-    bone_map_name = f"{char_id}_bone_map.json"
-    bone_map = {
-        "character_id": char_id,
-        "display_name": display_name,
-        "custom_mesh": True,
-        "mesh_dir": f"meshes/{char_id}",
-        "host": host_id,
-        "vb0_hash": host["vb0_hash"],
-        "cb_hash": host["cb_hash"],
-        "vertex_count": vertex_offset,
-        "index_count": index_offset,
-        "shared_skin_dds": shared_skin_dds,
-        "source_glb": str(glb_path),
-        "bones": bones,
-        "sections": sections_meta,
-    }
-    map_path = skeleton_dir / bone_map_name
-    body_anim.write_atomic(map_path, json.dumps(bone_map, ensure_ascii=False, indent=1).encode("utf-8"))
-    body_anim.write_atomic(
-        skeleton_dir / f"{char_id}_bone_map.colliders.json",
-        json.dumps({"colliders": colliders}, ensure_ascii=False, indent=1).encode("utf-8"),
+    return write_character_bundle(
+        char_id=char_id,
+        display_name=display_name,
+        skeleton_dir=skeleton_dir,
+        bones=bones,
+        sections_meta=sections_meta,
+        prim_clouds=prim_clouds,
+        pos_parts=pos_parts,
+        vec_parts=vec_parts,
+        uv_parts=uv_parts,
+        col_parts=col_parts,
+        b8_parts=b8_parts,
+        b16_parts=b16_parts,
+        idx_parts=idx_parts,
+        host_id=host_id,
+        shared_skin_dds=shared_skin_dds,
+        extra_bone_map={"source_glb": str(glb_path)},
+        texture_count=len(converted_textures),
+        progress=progress,
     )
-    body_anim.write_atomic(
-        skeleton_dir / f"{char_id}_bone_map.props.json",
-        json.dumps({"props": host_props}, ensure_ascii=False, indent=1).encode("utf-8"),
-    )
-
-    # 更新 skeletons/characters.json
-    chars_file = skeleton_dir / "characters.json"
-    chars_data = json.loads(chars_file.read_text(encoding="utf-8")) if chars_file.is_file() else {"characters": []}
-    entry = {
-        "id": char_id,
-        "name": display_name,
-        "bone_map": bone_map_name,
-        "mod_name": f"WuWaBodyAnim_{char_id}",
-        "custom_mesh": True,
-        "host": host_id,
-    }
-    existing = next((i for i, c in enumerate(chars_data["characters"]) if c["id"] == char_id), None)
-    if existing is None:
-        chars_data["characters"].append(entry)
-    else:
-        chars_data["characters"][existing] = entry
-    body_anim.write_atomic(chars_file, json.dumps(chars_data, ensure_ascii=False, indent=1).encode("utf-8"))
-
-    return {
-        "character": entry,
-        "bones": len(bones),
-        "primitives": len(sections_meta),
-        "vertices": vertex_offset,
-        "indices": index_offset,
-        "textures": len(converted_textures),
-        "colliders": len(colliders),
-    }
 
 
 def switch_character_host(char_id: str, new_host_id: str, skeleton_dir: Path) -> dict:
@@ -869,11 +975,7 @@ def discover_fmodel_exports(exports_root: Path, existing_chars: Optional[List[di
         m = re.fullmatch(r"R2T1([A-Za-z0-9]+?)Md(\d+)", glb.stem)
         if not m:
             continue
-        raw_key = m.group(1).lower()
-        char_id, display_name = KNOWN_FMODEL_NAMES.get(raw_key, (re.sub(r"[^a-z0-9_]+", "_", raw_key), raw_key.capitalize()))
-        if m.group(2) != "10011":                    # 同一角色的其他外觀
-            skin = m.group(2)[0]
-            char_id, display_name = f"{char_id}_skin{skin}", f"{display_name}（外觀 {skin}）"
+        char_id, display_name = resolve_role_codename(m.group(1), m.group(2))
         resolved_lower = str(glb.resolve()).lower()
         already = (char_id in existing_by_id and existing_by_id[char_id].get("custom_mesh")) or (resolved_lower in existing_glbs)
         results.append({

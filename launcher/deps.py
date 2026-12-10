@@ -25,7 +25,16 @@ XXMI_PAGE = "https://github.com/SpectrumQT/XXMI-Launcher/releases/latest"
 BLENDER_INDEX = "https://download.blender.org/release/Blender4.2/"
 BLENDER_PAGE = "https://www.blender.org/download/lts/4-2/"
 FMODEL_PAGE = "https://fmodel.app/"
-ALLOWED_PREFIXES = ("https://api.github.com/repos/SpectrumQT/", XXMI_DOWNLOAD_PREFIX, BLENDER_INDEX)
+OODLE_DOWNLOAD_PREFIX = "https://github.com/WorkingRobot/OodleUE/releases/download/"
+OODLE_WIN64_ZIP = f"{OODLE_DOWNLOAD_PREFIX}2026-06-04-1357/clang-cl-x64-release.zip"
+WUWA_KEYS_URL = "https://yarik0chka.github.io/wuwa-keys/keys.json"
+ALLOWED_PREFIXES = (
+    "https://api.github.com/repos/SpectrumQT/",
+    XXMI_DOWNLOAD_PREFIX,
+    BLENDER_INDEX,
+    OODLE_DOWNLOAD_PREFIX,
+    WUWA_KEYS_URL,
+)
 
 Progress = Callable[[str], None]
 Fraction = Callable[[float], None]
@@ -206,26 +215,124 @@ def steam_libraries(vdf_text: str) -> List[Path]:
     return [Path(m.replace("\\\\", "\\")) for m in re.findall(r'"path"\s+"([^"]+)"', vdf_text)]
 
 
-def find_game(extra: Optional[List[Path]] = None) -> Optional[Path]:
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def _safe_is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def find_game(extra: Optional[List[Path]] = None, xxmi_hint: Optional[Path] = None) -> Optional[Path]:
     """回傳《鳴潮》的「Wuthering Waves Game」資料夾；找不到回傳 None。"""
-    candidates: List[Path] = list(extra or [])
+    candidates: List[Path] = [Path(p) for p in (extra or []) if p]
+    if xxmi_hint:
+        probe = Path(xxmi_hint)
+        for parent in [probe, *probe.parents]:
+            cfg_file = parent / "XXMI Launcher Config.json"
+            if _safe_is_file(cfg_file):
+                try:
+                    cfg = json.loads(cfg_file.read_text(encoding="utf-8", errors="replace"))
+                    gf = cfg.get("Importers", {}).get("WWMI", {}).get("Importer", {}).get("game_folder", "")
+                    if gf:
+                        candidates.append(Path(gf))
+                        candidates.append(Path(gf) / "Wuthering Waves Game")
+                except Exception:
+                    pass
+                break
     program_files = [os.environ.get("ProgramFiles(x86)", ""), os.environ.get("ProgramFiles", "")]
     for base in program_files:
         vdf = Path(base) / "Steam" / "steamapps" / "libraryfolders.vdf" if base else None
-        if vdf and vdf.is_file():
+        if vdf and _safe_is_file(vdf):
             try:
                 for library in steam_libraries(vdf.read_text(encoding="utf-8", errors="replace")):
                     candidates.append(library / "steamapps" / "common" / "Wuthering Waves" / "Wuthering Waves Game")
             except OSError:
                 pass
-    drives = [Path(f"{letter}:\\") for letter in string.ascii_uppercase if Path(f"{letter}:\\").exists()] if os.name == "nt" else []
+    drives = [Path(f"{letter}:\\") for letter in string.ascii_uppercase if _safe_is_dir(Path(f"{letter}:\\"))] if os.name == "nt" else []
     for drive in drives:
         candidates += [drive / "SteamLibrary" / "steamapps" / "common" / "Wuthering Waves" / "Wuthering Waves Game",
                        drive / "Wuthering Waves" / "Wuthering Waves Game",
                        drive / "Games" / "Wuthering Waves" / "Wuthering Waves Game",
                        drive / "Program Files" / "Wuthering Waves" / "Wuthering Waves Game",
                        drive / "Program Files" / "Epic Games" / "WutheringWavesj3oFh" / "Wuthering Waves Game"]
-    return next((c for c in candidates if (c / GAME_EXE).is_file()), None)
+    for c in candidates:
+        if _safe_is_file(c / GAME_EXE):
+            return c
+        if _safe_is_file(c / "Wuthering Waves Game" / GAME_EXE):
+            return c / "Wuthering Waves Game"
+    return None
+
+
+def find_oodle_dll(extra_dirs: Optional[List[Path]] = None) -> Optional[Path]:
+    """尋找本機可用的 Oodle 解壓 DLL（oodle-data-shared.dll 或 oo2core_*_win64.dll）。"""
+    search_dirs: List[Path] = [Path(d) for d in (extra_dirs or []) if d]
+    appdata = os.environ.get("APPDATA", "")
+    if appdata:
+        search_dirs.append(Path(appdata) / "FModel")
+    search_dirs.append(Path(r"C:\Tools\FModel\Output\.data"))
+    for folder in search_dirs:
+        if not folder.is_dir():
+            continue
+        direct = folder / "oodle-data-shared.dll"
+        if direct.is_file():
+            return direct
+        hits = sorted(folder.glob("oo2core_*_win64.dll"), reverse=True)
+        if hits:
+            return hits[0]
+    return None
+
+
+def ensure_oodle_dll(target_dir: Path, extra_dirs: Optional[List[Path]] = None,
+                     progress: Progress = print) -> Path:
+    """回傳可用的 Oodle 解壓 DLL；本機若無則自動從 OodleUE 官方開源發布頁下載至 target_dir。"""
+    target_dir = Path(target_dir)
+    found = find_oodle_dll([target_dir, *(extra_dirs or [])])
+    if found is not None:
+        return found
+    progress("首次直讀遊戲 Pak：正在下載 Oodle 解壓元件（oodle-data-shared.dll，約 0.5 MB）…")
+    archive = download(OODLE_WIN64_ZIP, target_dir / "oodle-win64.zip")
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            member = next((m for m in zf.namelist() if m.endswith("oodle-data-shared.dll")), "")
+            if not member:
+                raise DownloadError("Oodle 壓縮包內找不到 oodle-data-shared.dll")
+            dest = target_dir / "oodle-data-shared.dll"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(zf.read(member))
+            return dest
+    finally:
+        archive.unlink(missing_ok=True)
+
+
+def refresh_wuwa_keys(dest_json: Path) -> dict:
+    """從公開金鑰庫更新鳴潮 Pak 動態解密金鑰表並合併寫入 dest_json。"""
+    dest_json = Path(dest_json)
+    remote = json.loads(fetch_text(WUWA_KEYS_URL))
+    merged = {}
+    if dest_json.is_file():
+        try:
+            merged = json.loads(dest_json.read_text(encoding="utf-8"))
+        except Exception:
+            merged = {}
+    main_key = remote.get("mainKey") or merged.get("mainKey") or ""
+    by_guid = {}
+    for src in (merged.get("dynamicKeys", []), remote.get("dynamicKeys", [])):
+        for item in src:
+            g = str(item.get("guid", "")).upper().replace("-", "")
+            k = str(item.get("key", ""))
+            if g and k:
+                by_guid[g] = {"guid": g, "key": k}
+    out = {"mainKey": main_key, "dynamicKeys": list(by_guid.values())}
+    dest_json.parent.mkdir(parents=True, exist_ok=True)
+    dest_json.write_text(json.dumps(out, indent=1), encoding="utf-8")
+    return out
 
 
 def free_space_mb(folder: Path) -> float:

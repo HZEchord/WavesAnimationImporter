@@ -159,8 +159,41 @@ def shortest_arc(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return r
 
 
+def canonical_world_basis(basis: np.ndarray) -> np.ndarray:
+    """將角色的解剖（右、上、前）基準對齊至最近的遊戲世界正交座標軸（消除不同角色靜止站姿頭部微傾造成的地面斜率差）。"""
+    def snap(v: np.ndarray) -> np.ndarray:
+        out = np.zeros(3, dtype=np.float64)
+        k = int(np.argmax(np.abs(v)))
+        out[k] = 1.0 if v[k] >= 0.0 else -1.0
+        return out
+    c_up = snap(basis[:, 1])
+    r_proj = basis[:, 0] - c_up * (basis[:, 0] @ c_up)
+    c_right = snap(r_proj)
+    c_fwd = np.cross(c_right, c_up)
+    if c_fwd @ basis[:, 2] < 0.0:
+        c_fwd = -c_fwd
+    return np.stack([c_right, c_up, c_fwd], axis=1)
+
+
+def leg_height_scale(source: dict, skeleton: Skeleton, overrides: Optional[Dict[str, str]] = None) -> float:
+    """回傳目標骨架相對來源骨架的腿長比例（供雙人 1:1 鎖定時，兩人共用同一組世界空間縮放係數）。"""
+    names = [str(n) for n in source["names"]]
+    rest = np.asarray(source["rest"], dtype=np.float64)
+    mapping = map_bones(names, skeleton, overrides)
+    tidx = skeleton.index
+    tbind_pos = skeleton.bind[:, :3, 3]
+    source_basis = body_basis({t: rest[s, :3, 3] for t, s in mapping.items()})
+    target_basis = body_basis({t: tbind_pos[tidx[t]] for t in mapping})
+    sp, sl, sr = mapping["Bip001Pelvis"], mapping["Bip001LFoot"], mapping["Bip001RFoot"]
+    s_up, t_up = source_basis[:, 1], target_basis[:, 1]
+    source_leg = (rest[sp, :3, 3] - 0.5 * (rest[sl, :3, 3] + rest[sr, :3, 3])) @ s_up
+    target_leg = (tbind_pos[tidx["Bip001Pelvis"]] - 0.5 * (tbind_pos[tidx["Bip001LFoot"]] + tbind_pos[tidx["Bip001RFoot"]])) @ t_up
+    return float(target_leg / source_leg)
+
+
 def retarget(source: dict, skeleton: Skeleton, name: str = "clip", loop: bool = True, in_place: bool = False,
-             align_directions: bool = True, overrides: Optional[Dict[str, str]] = None) -> dict:
+             align_directions: bool = True, overrides: Optional[Dict[str, str]] = None,
+             fixed_scale: Optional[float] = None, preserve_origin: bool = False) -> dict:
     """source: {names, parents, rest (N,4,4), frames (F,N,4,4), fps}。回傳 clip dict 與診斷資訊。"""
     names = [str(n) for n in source["names"]]
     rest, frames = np.asarray(source["rest"], dtype=np.float64), np.asarray(source["frames"], dtype=np.float64)
@@ -200,13 +233,15 @@ def retarget(source: dict, skeleton: Skeleton, name: str = "clip", loop: bool = 
     s_up, t_up = source_basis[:, 1], target_basis[:, 1]
     source_leg = (rest[sp, :3, 3] - 0.5 * (rest[sl, :3, 3] + rest[sr, :3, 3])) @ s_up
     target_leg = (tbind_pos[tidx["Bip001Pelvis"]] - 0.5 * (tbind_pos[tidx["Bip001LFoot"]] + tbind_pos[tidx["Bip001RFoot"]])) @ t_up
-    height_scale = target_leg / source_leg
+    height_scale = float(fixed_scale) if fixed_scale is not None else (target_leg / source_leg)
     pelvis = frames[:, sp, :3, 3]
-    comps = (pelvis - pelvis[0]) @ source_basis                      # 水平：以第一幀為原點
+    origin_ref = rest[sp, :3, 3] if (preserve_origin and not in_place) else pelvis[0]
+    comps = (pelvis - origin_ref) @ source_basis                     # 水平：一般以第一幀為原點，1:1 配對時保留場景原點偏移
     comps[:, 1] = (pelvis - rest[sp, :3, 3]) @ s_up                  # 垂直：以來源靜止高度為基準
     if in_place:
         comps[:, [0, 2]] = 0.0
-    displacement = comps @ target_basis.T * height_scale
+    disp_basis = canonical_world_basis(target_basis) if (fixed_scale is not None or preserve_origin) else target_basis
+    displacement = comps @ disp_basis.T * height_scale
 
     # FK：依骨架順序求每根骨的世界矩陣，再轉回局部
     n = len(skeleton.names)

@@ -93,17 +93,19 @@ class LibraryTests(unittest.TestCase):
         self.lib.set_trim(entry["id"], 0.0, 999.0)                            # 設回整支 = 取消裁切
         self.assertNotIn("trim", self.lib.get(entry["id"]))
 
-    def test_chest_bones_sway_slightly_except_child_bodies(self):
-        """身體上下彈跳時，秧秧的胸部骨頭會稍微落後但不超過角度上限；小體型角色與關閉設定時不模擬。"""
+    def test_chest_bones_sway_across_all_characters_and_independent_toggle(self):
+        """身體上下彈跳時，所有體型角色的胸部物理骨都會輕微晃動且不超過角度上限；可獨立於頭髮開關。"""
         import numpy as np
         sk = self.lib.skeleton_of("yangyang")
         self.assertEqual(sk.spring_exclude, set())
-        if any(c["id"] == "katixiya" for c in self.lib.characters):                    # 本機有匯入時才檢查
-            self.assertEqual(self.lib.skeleton_of("katixiya").spring_exclude, set())  # FemaleMS：嬌小的成年體型
-        sk.source_glb = "X/Role/FemaleS/Someone/Model/a.glb"                          # 孩童體型一律不模擬
-        self.assertEqual(self.lib.skeleton_of("yangyang").spring_exclude, {"chest"})
-        sk.source_glb = ""
+        if any(c["id"] == "katixiya" for c in self.lib.characters):
+            self.assertEqual(self.lib.skeleton_of("katixiya").spring_exclude, set())
+        sk.source_glb = "X/Role/FemaleS/Someone/Model/a.glb"                          # 所有體型皆套用，不再排除 FemaleS / MaleS
         self.assertEqual(self.lib.skeleton_of("yangyang").spring_exclude, set())
+        sk.source_glb = ""
+        # Piao_*Chest* 為飄帶布料，不應誤判成胸骨；ZSpring_Spine_* 則屬於胸骨
+        self.assertEqual(body_anim.spring_kind("Piao_M_ChestB01"), "cloth")
+        self.assertEqual(body_anim.spring_kind("ZSpring_Spine_F02_L"), "chest")
         frames = 90
         world = np.tile(sk.bind, (frames, 1, 1, 1))
         world[:, :, 2, 3] += (12.0 * np.sin(np.arange(frames) / 30.0 * 2 * np.pi * 2.0))[:, None]   # 每秒彈兩下
@@ -113,6 +115,15 @@ class LibraryTests(unittest.TestCase):
         angle = np.degrees(np.arccos(np.clip((np.trace(rel[:, :3, :3], axis1=1, axis2=2) - 1) / 2, -1, 1)))
         self.assertGreater(angle.max(), 0.5)
         self.assertLess(angle.max(), body_anim.SPRING_PARAMS["chest"]["max_angle"] + 0.5)
+        # 關閉頭髮與衣襬時，只要胸部晃動開著，胸骨仍會獨立模擬
+        self.lib.settings["hair_physics"] = False
+        self.assertEqual(self.lib.skeleton_of("yangyang").spring_exclude, {"hair", "cloth"})
+        self.assertTrue(self.lib.springs_enabled())
+        chest_only = body_anim.simulate_springs(sk, world, 30, False)
+        rel_co = np.linalg.inv(world[:, i]) @ chest_only[:, i]
+        angle_co = np.degrees(np.arccos(np.clip((np.trace(rel_co[:, :3, :3], axis1=1, axis2=2) - 1) / 2, -1, 1)))
+        self.assertGreater(angle_co.max(), 0.5)
+        self.lib.settings["hair_physics"] = True
         self.lib.settings["chest_physics"] = False
         self.assertEqual(self.lib.skeleton_of("yangyang").spring_exclude, {"chest"})
         still = body_anim.simulate_springs(sk, world, 30, False)

@@ -20,7 +20,7 @@ README = """鳴潮動畫匯入器（WavesAnimationImporter） {version}
 需要
   1. XXMI Launcher 與 WWMI（沒有的話，首次設定會從官方下載 XXMI；WWMI 要在 XXMI 視窗裡按安裝）
   2. 匯入 FBX 時需要 Blender 4.2 以上；只匯入 VMD 不需要（沒有的話第一次匯入 FBX 時會詢問是否下載）
-  3. 要顯示未擁有的角色時，需自行用 FModel 匯出該角色的模型與貼圖
+  3. 未擁有的官方角色可直接從本機《鳴潮》遊戲封包一鍵直讀載入（免安裝 FModel）；亦可匯入外部 WWMI 外觀 Mod
 
 使用
   1. 解壓整個資料夾，開啟 {name}.exe
@@ -30,6 +30,8 @@ README = """鳴潮動畫匯入器（WavesAnimationImporter） {version}
   5. 回到遊戲按 F10 重新載入模組
 
 遊戲內按鍵
+  Alt+數字鍵盤 0（或 Ctrl+Alt+0） 呼出／收起遊戲置頂懸浮控制面板
+  Ctrl+Alt+Insert 第一人稱零遮擋（隱藏場上主控本體與武器，保留面前生成角色）
   F7 開關動畫　F5 從頭播放
   Alt+數字鍵盤 1～9 播放槽位（正在播的再按一次停止）　Alt+PgDn/PgUp 下一個/上一個槽位
   Alt+↑/↓ 調速　Alt+→/← 輪流顯示替換或生成的角色
@@ -57,12 +59,18 @@ def main() -> int:
                "--paths", str(ROOT / "launcher"),
                "--exclude-module", "tkinter", "--exclude-module", "matplotlib",
                "--exclude-module", "scipy", "--exclude-module", "pandas", "--exclude-module", "IPython"]
-    resources = RESOURCES + ["skeletons/characters.json", "skeletons/hosts.json"]
+    resources = RESOURCES + ["skeletons/characters.json", "skeletons/hosts.json", "skeletons/wuwa_keys.json"]
     resources += [f"skeletons/{p.name}" for h in HOSTS for p in sorted((ROOT / "skeletons").glob(f"{h}_bone_map*.json"))]
     for item in resources:
         command += ["--add-data", f"{ROOT / item};{Path(item).parent.as_posix()}"]
     command.append(str(ROOT / "launcher" / "body_launcher.py"))
     subprocess.run(command, check=True)
+    # 打包散發版只保留內建宿主的 characters.json 項目，不包含開發機本機已載入的自訂角色紀錄
+    bundled_chars_path = dist / NAME / "_internal" / "skeletons" / "characters.json"
+    if bundled_chars_path.is_file():
+        all_chars = json.loads(bundled_chars_path.read_text(encoding="utf-8")).get("characters", [])
+        clean_chars = {"characters": [c for c in all_chars if c.get("id") in HOSTS]}
+        bundled_chars_path.write_text(json.dumps(clean_chars, ensure_ascii=False, indent=1), encoding="utf-8")
     (dist / NAME / "使用說明.txt").write_text(README.format(version=version, name=NAME), encoding="utf-8-sig")
     archive = shutil.make_archive(str(dist / f"{NAME}-{version}"), "zip", root_dir=dist, base_dir=NAME)
     size = Path(archive).stat().st_size / 1048576

@@ -183,6 +183,28 @@ class GroupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.lib.apply(main["id"], progress=quiet)
 
+    def test_host_native_pose_spawns_partner_without_host_clip(self):
+        """男漂泊者維持遊戲原動作（不需匯入男主動畫），面前直接生成角色並自動轉換指定動作與站位。"""
+        self.lib.set_host_native_pose("rover_male", True)
+        cid = self.lib.resolve_motion_token("shouanren", f"file:{VMD}", in_place=True, loop=True, progress=quiet)
+        self.lib.set_slot(cid, 1)
+        self.lib.set_partners("rover_male", [
+            {"character": "shouanren", "mode": "spawn", "right": 15.0, "forward": 120.0, "up": 0.0, "yaw": 180.0},
+        ])
+        self.assertEqual(self.lib.slots_of("rover_male"), {})
+        notes = self.lib.apply_character("rover_male", progress=quiet)
+        self.assertTrue(any("守岸人" in n for n in notes))
+        target = self.mods / "WuWaBodyAnim"
+        ini = (target / "mod.ini").read_text(encoding="utf-8")
+        self.check_ini(ini)
+        self.assertIn("global $body_anim_enabled = 0", ini)
+        play_slot1 = ini[ini.index("[CommandList_PlaySlot1]"):][:200]
+        self.assertNotIn("$body_anim_enabled = 1", play_slot1)
+        spawn_cfg = (target / "SpawnConfig.ini").read_text(encoding="utf-8")
+        self.assertIn("post $p1_right = 15", spawn_cfg)
+        self.assertIn("post $p1_forward = 120", spawn_cfg)
+        self.assertIn("post $p1_yaw = 180", spawn_cfg)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
