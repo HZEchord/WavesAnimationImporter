@@ -61,7 +61,7 @@ class Library:
         self.characters = load_characters((self.user_skeleton_dir,))
         self._skeletons = {}
         self.settings = {"wwmi_mods_dir": "", "blender_path": "", "fmodel_exports_dir": r"C:\Tools\FModel\Output\Exports",
-                         "xxmi_root": "", "setup_done": False,
+                         "xxmi_root": "", "setup_done": False, "motion_dirs": [],
                          "hair_physics": True, "chest_physics": True, "compact_buffers": True, "spawn_enabled": True,
                          "applied": {}, "slots": {}, "partners": {}, "character": DEFAULT_CHARACTER}
         had_slots = False
@@ -345,6 +345,31 @@ class Library:
                     return {k: data[k] for k in data.files}, "FBX", ""
         raise ValueError(f"不支援的檔案類型：{suffix}（可匯入 .vmd、.fbx、.json）")
 
+    # ---- 動作資料夾：讓使用者從清單挑動作，不用自己找檔案 ------------------------------------------
+    def motion_dirs(self) -> List[Path]:
+        dirs = [APP_ROOT / "motions"] + [Path(d) for d in self.settings.get("motion_dirs", [])]
+        return [d for d in dict.fromkeys(dirs) if d.is_dir()]
+
+    def add_motion_dir(self, folder: Path) -> None:
+        dirs = [str(Path(d)) for d in self.settings.get("motion_dirs", [])]
+        if str(Path(folder)) not in dirs:
+            self.settings["motion_dirs"] = dirs + [str(Path(folder))]
+            self.save()
+
+    def available_motions(self) -> List[dict]:
+        """動作資料夾裡找得到的動作檔：[{path, name, folder, owners: 已經有這支動作的角色 id}]。"""
+        owners: Dict[str, set] = {}
+        for e in self.entries:
+            owners.setdefault(str(e.get("source", "")).lower(), set()).add(e["character"])
+        found = {}
+        for root in self.motion_dirs():
+            for path in sorted(root.rglob("*")):
+                if path.suffix.lower() in (".vmd", ".fbx") and path.is_file():
+                    found.setdefault(str(path.resolve()).lower(), {
+                        "path": path, "name": path.stem, "folder": str(path.parent),
+                        "owners": owners.get(path.name.lower(), set())})
+        return list(found.values())
+
     def import_motion_multi(self, path: Path, characters: List[str], in_place: bool = False, loop: bool = True,
                             progress: Progress = print, slot: int = 0) -> List[dict]:
         """同一個動作檔一次匯入給多位角色：檔案只讀一次，再對每位角色各自重新對應骨架。
@@ -359,6 +384,11 @@ class Library:
             overrides = self.bone_overrides_for(names)
             entries = []
             for c in characters:
+                same = [e for e in self.entries if e["character"] == c and str(e.get("source", "")).lower() == path.name.lower()
+                        and bool(e.get("in_place")) == bool(in_place)]
+                if same:                                 # 這位角色已經有這支動作：不重複匯入，只照樣放進槽位
+                    entries.append(same[-1])
+                    continue
                 progress(f"重新對應到 {self.character(c)['name']} 的骨架…")
                 clip, info = retarget.retarget(source, self.skeleton_of(c), name=path.stem, loop=loop, in_place=in_place, overrides=overrides)
                 detail = "，".join(x for x in (note, f"對應 {len(info['mapped'])} 根骨頭", f"尺寸換算 ×{info['height_scale']:.2f}") if x)

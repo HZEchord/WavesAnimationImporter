@@ -1,10 +1,11 @@
 """匯入動作時的兩個視窗：選擇要套用的角色與槽位、手動指定對不上的骨頭。"""
 from __future__ import annotations
 
-from typing import Dict, List
+from pathlib import Path
+from typing import Callable, Dict, List
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QListWidget,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QPushButton, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout)
 
 import retarget
@@ -52,6 +53,133 @@ class ImportTargetsDialog(QDialog):
 
     def slot(self) -> int:
         return int(self.slot_box.currentData()) if self.slot_box.isEnabled() else 0
+
+
+class MotionImportDialog(QDialog):
+    """一個視窗選完「哪些動作」「給哪些角色」「放進哪些槽位」。動作從動作資料夾列出，不用自己找檔案。"""
+
+    def __init__(self, motions: Callable[[], List[dict]], characters: List[dict], current_id: str, max_slots: int,
+                 add_folder: Callable[[Path], None], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("匯入動作")
+        self.motions_source, self.add_folder_callback, self.max_slots = motions, add_folder, max_slots
+        self.names = {c["id"]: c["name"] for c in characters}
+        self.extra: List[Path] = []
+        self.motion_list = QListWidget()
+        self.motion_list.itemChanged.connect(self.update_summary)
+        add_dir = QPushButton("加入動作資料夾…")
+        add_dir.setToolTip("把放 VMD / FBX 的資料夾加進清單，之後每次都會列出裡面的動作。")
+        add_dir.clicked.connect(self.add_folder)
+        browse = QPushButton("挑個別檔案…")
+        browse.clicked.connect(self.browse)
+        motion_buttons = QHBoxLayout()
+        motion_buttons.addWidget(add_dir)
+        motion_buttons.addWidget(browse)
+        self.character_list = QListWidget()
+        for c in characters:
+            item = QListWidgetItem(c["name"])
+            item.setData(Qt.UserRole, c["id"])
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if c["id"] == current_id else Qt.Unchecked)
+            self.character_list.addItem(item)
+        self.character_list.itemChanged.connect(self.update_summary)
+        self.all_check = QCheckBox("全選")
+        self.all_check.toggled.connect(self.toggle_all)
+        self.slot_box = QComboBox()
+        self.slot_box.addItem("先不放進槽位", 0)
+        for k in range(1, max_slots + 1):
+            self.slot_box.addItem(f"從槽位 {k} 開始依序放", k)
+        self.slot_box.setToolTip("勾了幾支動作就依序佔幾個槽位，每位角色都一樣。要在遊戲裡輪流換角色時，各角色的同一槽位必須是同一支舞。")
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        self.summary.setStyleSheet("color: gray")
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("匯入")
+        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        self.ok_button = buttons.button(QDialogButtonBox.Ok)
+        left, right = QVBoxLayout(), QVBoxLayout()
+        left.addWidget(QLabel("① 動作"))
+        left.addWidget(self.motion_list, 1)
+        left.addLayout(motion_buttons)
+        right.addWidget(QLabel("② 給哪些角色"))
+        right.addWidget(self.all_check)
+        right.addWidget(self.character_list, 1)
+        columns = QHBoxLayout()
+        columns.addLayout(left, 3)
+        columns.addLayout(right, 2)
+        layout = QVBoxLayout(self)
+        layout.addLayout(columns, 1)
+        layout.addWidget(QLabel("③ 槽位"))
+        layout.addWidget(self.slot_box)
+        layout.addWidget(self.summary)
+        layout.addWidget(buttons)
+        self.resize(760, 560)
+        self.reload()
+
+    def reload(self) -> None:
+        checked = {str(p).lower() for p in self.paths()}
+        self.motion_list.blockSignals(True)
+        self.motion_list.clear()
+        listed = self.motions_source()
+        known = {str(Path(m["path"]).resolve()).lower() for m in listed}
+        listed += [{"path": p, "name": p.stem, "folder": str(p.parent), "owners": set()} for p in self.extra
+                   if str(p.resolve()).lower() not in known]
+        for m in listed:
+            have = f"　已有 {len(m['owners'])} 位角色" if m["owners"] else ""
+            item = QListWidgetItem(f"{m['name']}　[{Path(m['path']).suffix[1:].upper()}]{have}")
+            item.setToolTip(str(m["path"]))
+            item.setData(Qt.UserRole, str(m["path"]))
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if str(m["path"]).lower() in checked else Qt.Unchecked)
+            self.motion_list.addItem(item)
+        self.motion_list.blockSignals(False)
+        if not listed:
+            self.summary.setText("還沒有任何動作檔。按「加入動作資料夾…」選放 VMD / FBX 的資料夾，或「挑個別檔案…」。")
+        self.update_summary()
+
+    def add_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "選擇放動作檔的資料夾")
+        if folder:
+            self.add_folder_callback(Path(folder))
+            self.reload()
+
+    def browse(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(self, "選擇動作檔", "", "動作檔 (*.vmd *.fbx *.json);;所有檔案 (*)")
+        if not paths:
+            return
+        self.extra += [Path(p) for p in paths]
+        self.reload()
+        wanted = {str(Path(p)).lower() for p in paths}
+        for i in range(self.motion_list.count()):
+            if self.motion_list.item(i).data(Qt.UserRole).lower() in wanted:
+                self.motion_list.item(i).setCheckState(Qt.Checked)
+
+    def toggle_all(self, checked: bool) -> None:
+        for i in range(self.character_list.count()):
+            self.character_list.item(i).setCheckState(Qt.Checked if checked else Qt.Unchecked)
+
+    def paths(self) -> List[Path]:
+        return [Path(self.motion_list.item(i).data(Qt.UserRole)) for i in range(self.motion_list.count())
+                if self.motion_list.item(i).checkState() == Qt.Checked]
+
+    def characters(self) -> List[str]:
+        return [self.character_list.item(i).data(Qt.UserRole) for i in range(self.character_list.count())
+                if self.character_list.item(i).checkState() == Qt.Checked]
+
+    def slot(self) -> int:
+        return int(self.slot_box.currentData())
+
+    def update_summary(self, *_) -> None:
+        motions, people = len(self.paths()), len(self.characters())
+        self.ok_button.setEnabled(bool(motions and people))
+        if not self.motion_list.count():
+            return
+        text = f"將匯入 {motions} 支動作 × {people} 位角色。已經有的不會重複匯入。"
+        if motions * people > 30:
+            text += f"　數量較多，每支長動作每位角色約佔 15 MB 並需要幾秒到十幾秒。"
+        self.summary.setText(text)
 
 
 class BoneMapDialog(QDialog):

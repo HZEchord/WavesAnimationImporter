@@ -24,7 +24,7 @@ import wwmi_loader
 from partner_dialog import PartnerDialog
 from preview_dialog import PreviewDialog
 from setup_dialog import SetupDialog, download_blender
-from import_dialog import BoneMapDialog, FModelGuideDialog, ImportTargetsDialog, PartsDialog
+from import_dialog import BoneMapDialog, FModelGuideDialog, MotionImportDialog, PartsDialog
 import retarget
 
 APP_TITLE = "鳴潮動畫匯入器"
@@ -141,7 +141,7 @@ class MainWindow(QMainWindow):
         self.table.itemSelectionChanged.connect(self.refresh_detail)
         self.table.itemDoubleClicked.connect(lambda _: self.rename())
 
-        self.import_button = QPushButton("匯入 FBX / VMD…")
+        self.import_button = QPushButton("匯入動作…")
         self.import_button.clicked.connect(self.import_files)
         self.in_place = QCheckBox("原地播放")
         self.in_place.setToolTip("去掉動作裡的水平位移，角色留在原地。走位大的舞蹈建議勾選，否則模型會離開角色實際位置。")
@@ -161,8 +161,7 @@ class MainWindow(QMainWindow):
         character_row.addWidget(self.character_box, 1)
         character_row.addWidget(self.add_fmodel_button)
         character_row.addWidget(self.scan_fmodel_button)
-        self.fmodel_guide_button = QPushButton("?")
-        self.fmodel_guide_button.setFixedWidth(28)
+        self.fmodel_guide_button = QPushButton("說明")
         self.fmodel_guide_button.setToolTip("FModel 匯出說明：要匯出哪些檔案、怎麼設定")
         self.fmodel_guide_button.clicked.connect(self.show_fmodel_guide)
         character_row.addWidget(self.fmodel_guide_button)
@@ -190,7 +189,7 @@ class MainWindow(QMainWindow):
         import_row.addWidget(self.import_loop)
         import_row.addStretch(1)
 
-        self.empty_hint = QLabel("這個角色的動畫庫是空的。按「匯入 FBX / VMD…」選擇動作檔；VMD 可直接匯入，FBX 需要 Blender。")
+        self.empty_hint = QLabel("這個角色的動畫庫是空的。按「匯入動作…」從清單挑動作；VMD 可直接匯入，FBX 需要 Blender。")
         self.empty_hint.setWordWrap(True)
         left = QVBoxLayout()
         left.addLayout(character_row)
@@ -520,23 +519,18 @@ class MainWindow(QMainWindow):
         self.run_job(job, done)
 
     def import_files(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(self, "選擇動作檔", "", "動作檔 (*.vmd *.fbx *.json);;所有檔案 (*)")
-        if not paths:
+        dialog = MotionImportDialog(self.lib.available_motions, self.lib.characters, self.lib.settings["character"],
+                                    library.body_anim.MAX_SLOTS, self.lib.add_motion_dir, self)
+        if dialog.exec() != QDialog.Accepted:
             return
-        if any(p.lower().endswith(".fbx") for p in paths) and library.find_blender(self.lib.settings["blender_path"]) is None:
+        paths, characters, slot = dialog.paths(), dialog.characters(), dialog.slot()
+        if any(p.suffix.lower() == ".fbx" for p in paths) and library.find_blender(self.lib.settings["blender_path"]) is None:
             if download_blender(self.lib, self) is None:
                 self.say("沒有 Blender 就無法讀 FBX。可以改匯入 VMD，或在「設定」指定 blender.exe 的位置。")
                 return
             self.blender_edit.setText(self.lib.settings["blender_path"])
             self.refresh_blender_hint()
-        characters, slot = [self.lib.settings["character"]], 0
-        if len(self.lib.characters) > 1:
-            dialog = ImportTargetsDialog(len(paths), self.lib.characters, self.lib.settings["character"],
-                                         library.body_anim.MAX_SLOTS, self)
-            if dialog.exec() != QDialog.Accepted or not dialog.characters():
-                return
-            characters, slot = dialog.characters(), dialog.slot()
-        self.import_paths([Path(p) for p in paths], characters, slot, [])
+        self.import_paths(paths, characters, slot, [])
 
     def import_paths(self, paths, characters, slot, imported) -> None:
         """依序匯入；遇到骨頭對不上的檔案就停下來請使用者指定，再從那個檔案接著做。"""
@@ -545,8 +539,10 @@ class MainWindow(QMainWindow):
             results = []
             for index, path in enumerate(paths):
                 progress(f"匯入 {path.name}")
+                number = slot + index + len({e["source"] for e in imported}) if slot else 0   # 依序佔用槽位
+                number = number if number <= library.body_anim.MAX_SLOTS else 0
                 try:
-                    results += self.lib.import_motion_multi(path, characters, in_place=in_place, loop=loop, progress=progress, slot=slot)
+                    results += self.lib.import_motion_multi(path, characters, in_place=in_place, loop=loop, progress=progress, slot=number)
                 except retarget.BoneMappingError as error:
                     source, _, _ = self.lib.read_motion_source(path, lambda _: None)
                     return {"results": results, "stuck": index, "report": error.report, "names": [str(n) for n in source["names"]]}
