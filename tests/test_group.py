@@ -104,7 +104,7 @@ class GroupTests(unittest.TestCase):
         np.testing.assert_allclose(placed, expected, atol=1e-3)
 
     def test_eai_spawn_whitelist_and_live_config_update(self):
-        """EAI 生成白名單模式：在男漂泊者面前生成未擁有角色，支援 Alt+G 開關、輪流切換，且調站位 0.01 秒免重烘。"""
+        """EAI 生成白名單模式：在男漂泊者面前生成未擁有角色，支援 Alt+Insert 開關、輪流切換，且調站位 0.01 秒免重烘。"""
         main = self.lib.import_motion(VMD, character="rover_male", progress=quiet)
         for cid in ("shouanren", "changli"):
             self.lib.import_motion(VMD, character=cid, progress=quiet)
@@ -117,7 +117,7 @@ class GroupTests(unittest.TestCase):
         target = self.mods / "WuWaBodyAnim"
         ini = (target / "mod.ini").read_text(encoding="utf-8")
         self.check_ini(ini)
-        self.assertIn("Key = ALT G", ini)
+        self.assertIn("Key = NO_CTRL ALT VK_INSERT", ini)
         self.assertIn("$spawn_sel = 1, 2, 0", ini)
         # 修改站位並呼叫 update_spawn_config_live：不碰 .buf，直接更新 SpawnConfig.ini
         buf_file = next((target / "Buffers").glob("Pose_P1_*.buf"))
@@ -147,7 +147,7 @@ class GroupTests(unittest.TestCase):
         self.check_ini(ini)
         self.assertNotIn("run = CommandList_GroupSaveMesh\n    ; 夥伴 1：長離\n    run = CommandList_P1_SetMesh\n    ps-t[FilterG_SharedSkin]"
                          if False else "@@never@@", ini)
-        self.assertIn("Key = ALT 2", ini)
+        self.assertIn("Key = ALT VK_NUMPAD2", ini)
         self.assertFalse(list((target / "Buffers").glob("Pose_P1_*_C2.buf")))  # 夥伴沒有槽位 2，不會多烘一份
         self.assertTrue(list((target / "Buffers").glob("Pose_P1_*_C1.buf")))
         inner = ini[ini.index("; 夥伴 1：長離"):]
@@ -168,7 +168,7 @@ class GroupTests(unittest.TestCase):
         ini = (target / "mod.ini").read_text(encoding="utf-8")
         self.check_ini(ini)
         self.assertNotIn("@PRIMARY_", ini)
-        for text in ("global $char_sel = 0", "$char_sel = 0, 1, 2", "Key = ALT VK_RIGHT", "Back = ALT VK_LEFT",
+        for text in ("global $char_sel = 0", "$char_sel = 0, 1, 2", "Key = NO_CTRL ALT VK_RIGHT", "Back = NO_CTRL ALT VK_LEFT",
                      "if $char_sel == 0", "if $char_sel == 1", "if $char_sel == 2"):
             self.assertIn(text, ini)
         sk = self.lib.skeleton_of("changli")                                   # 位置不偏移（設定的 right 被忽略）

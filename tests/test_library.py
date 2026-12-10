@@ -60,10 +60,10 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual((target / "Buffers" / "Pose_Section2_S3.buf").stat().st_size, base)
         self.assertTrue((target / "Buffers" / "Pose_Prop0_S3.buf").is_file())
         self.assertFalse((target / "_slot3").exists())
-        for text in ("Key = ALT 1", "Key = ALT 3", "Key = ALT VK_UP", "[ResourcePose_Section2_S3]",
+        for text in ("Key = ALT VK_NUMPAD1", "Key = ALT VK_NUMPAD3", "Key = NO_CTRL ALT VK_UP", "[CommandList_SlotNext]", "run = CommandList_PlaySlot3", "[ResourcePose_Section2_S3]",
                      "if $anim_slot == 3", "ResourceActivePose = ref ResourcePose_Prop0_S3"):
             self.assertIn(text, ini)
-        self.assertNotIn("Key = ALT 2", ini)
+        self.assertNotIn("Key = ALT VK_NUMPAD2", ini)
         slot3 = ini[ini.index("[CommandList_Slot3]"):]
         self.assertIn("$anim_loop = 0", slot3[:300])
         self.assertIn("$body_anim_enabled = 0", slot3[:300])

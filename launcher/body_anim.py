@@ -536,7 +536,7 @@ MOD_INI_HEAD = """; ============================================================
 ; TARGET_VB0 = {target_vb0}
 ; 本檔由 WuWaAnimationImporter 產生，請勿手改；重新烘焙會整份覆寫。
 ; 動畫：{clip}　幀數：{frames}　fps：{fps}
-; F7 = 開關動畫／角色替換　F5 = 從頭播放　Alt+1–9 = 切換動作槽位　Alt+↑/↓ = 加減速
+; F7 = 開關動畫／角色替換　F5 = 從頭播放　Alt+數字鍵盤 1–9 = 動作槽位　Alt+PgDn/PgUp = 下一個／上一個槽位　Alt+↑/↓ = 加減速
 ; ==============================================================================
 
 namespace = {mod}
@@ -575,11 +575,11 @@ $anim_start = time
 
 ; 變速時先把已播放的幀數存進 $anim_base，畫面才不會跳
 [KeySpeedUp]
-Key = ALT VK_UP
+Key = NO_CTRL ALT VK_UP
 run = CommandList_SpeedUp
 
 [KeySpeedDown]
-Key = ALT VK_DOWN
+Key = NO_CTRL ALT VK_DOWN
 run = CommandList_SpeedDown
 
 [CommandList_SpeedUp]
@@ -1110,7 +1110,7 @@ def deploy(mod_dir: Path, mods_root: Path, mod_name: str = MOD_NAME) -> List[str
 MAX_SLOTS = 9
 
 SLOT_KEY_INI = """[KeySlot{slot}]
-Key = ALT {slot}
+Key = ALT VK_NUMPAD{slot}
 run = CommandList_Slot{slot}
 
 ; 槽位 {slot}：{clip}（正在播這個槽位時再按一次 = 停止，回到遊戲原本的樣子）
@@ -1118,22 +1118,38 @@ run = CommandList_Slot{slot}
 if $anim_slot == {slot} && $body_anim_enabled == 1
     $body_anim_enabled = 0
 else
-    $body_anim_enabled = 1
-    $anim_slot = {slot}
-    $anim_frames = {frames}
-    $anim_fps = {fps}
-    $anim_loop = {loop}
-    $anim_base = 0
-    $anim_start = time
+    run = CommandList_PlaySlot{slot}
 endif
 
+[CommandList_PlaySlot{slot}]
+$body_anim_enabled = 1
+$anim_slot = {slot}
+$anim_frames = {frames}
+$anim_fps = {fps}
+$anim_loop = {loop}
+$anim_base = 0
+$anim_start = time
+
 """
+
+
+def slot_cycle_ini(order):
+    """Alt+PgDn / Alt+PgUp：依序切到下一個／上一個槽位（沒有數字鍵盤時用）。"""
+    out = []
+    for key, vk, step in (("Next", "VK_NEXT", 1), ("Prev", "VK_PRIOR", -1)):
+        out += [f"[KeySlot{key}]", f"Key = NO_CTRL ALT {vk}", f"run = CommandList_Slot{key}", "", f"[CommandList_Slot{key}]",
+                "local $cur = $anim_slot"]
+        for i, slot in enumerate(order):
+            out += [f"if $cur == {slot}", f"    run = CommandList_PlaySlot{order[(i + step) % len(order)]}", "endif"]
+        out.append("")
+    return "\n".join(out) + "\n"
+
 
 
 def bake_slots_to_mod(skeleton: Skeleton, clips: Dict[int, dict], mod_dir: Path, cb_hash: str, spring: bool = True,
                       mod_name: str = MOD_NAME, progress=None, compact: bool = False) -> dict:
     """一個模組帶多支動作。clips = {槽位 1–9: clip}；編號最小的槽位是載入後的預設動作。
-    各槽位的緩衝區配置相同，只是資料不同，遊戲內用 Alt+數字切換。"""
+    各槽位的緩衝區配置相同，只是資料不同，遊戲內用 Alt+數字鍵盤切換。"""
     import re
     if not clips or any(not 1 <= k <= MAX_SLOTS for k in clips):
         raise ValueError(f"槽位必須是 1–{MAX_SLOTS}，且至少要有一個")
@@ -1179,6 +1195,7 @@ def bake_slots_to_mod(skeleton: Skeleton, clips: Dict[int, dict], mod_dir: Path,
     for slot in order:
         c = baked_meta[slot]
         extra.append(SLOT_KEY_INI.format(slot=slot, clip=c["name"], frames=c["frames"], fps=f"{c['fps']:g}", loop=1 if c["loop"] else 0))
+    extra.append(slot_cycle_ini(order))
     ini = ini.replace("global $anim_slot = 1", f"global $anim_slot = {first}")
     write_atomic(ini_path, (ini + "\n" + "".join(extra)).encode("utf-8"))
     return summary

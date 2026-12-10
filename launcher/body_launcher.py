@@ -199,8 +199,8 @@ class MainWindow(QMainWindow):
         self.slot_box = QComboBox()
         self.slot_box.addItem("不放進遊戲", 0)
         for k in range(1, library.body_anim.MAX_SLOTS + 1):
-            self.slot_box.addItem(f"槽位 {k}（Alt+{k}）", k)
-        self.slot_box.setToolTip("一個角色最多帶 9 支動畫進遊戲，遊戲內按 Alt+數字切換。編號最小的槽位是載入後的預設動作。\n改完槽位後要按「套用到遊戲」才會生效。")
+            self.slot_box.addItem(f"槽位 {k}（Alt+數字鍵盤 {k}）", k)
+        self.slot_box.setToolTip("一個角色最多帶 9 支動畫進遊戲，遊戲內按 Alt+數字鍵盤（或 Alt+PgDn/PgUp 依序）切換。編號最小的槽位是載入後的預設動作。\n改完槽位後要按「套用到遊戲」才會生效。")
         self.slot_box.activated.connect(self.change_slot)
         self.trim_start = QDoubleSpinBox()
         self.trim_end = QDoubleSpinBox()
@@ -300,8 +300,8 @@ class MainWindow(QMainWindow):
 
         keys = QLabel(
             "遊戲內按鍵：<b>F10</b> 重載模組　<b>F7</b> 開關主角動畫（生成角色會繼續播放）　<b>F5</b> 從頭播放　"
-            "<b>Alt+1–9</b> 切動作槽位（再按停止）　<b>Alt+↑/↓</b> 變速｜"
-            "<b>Alt+G</b> 生成/收起未擁有角色　<b>Alt+]/[</b>（或 <b>Alt+←/→</b>）切換生成角色　<b>Alt+I/K/J/L</b> 前後左右走位　<b>Alt+U/O</b> 旋轉　<b>Alt+0</b> 重設"
+            "<b>Alt+數字鍵盤 1–9</b> 播放槽位（再按停止）　<b>Alt+PgDn/PgUp</b> 下一個／上一個槽位　<b>Alt+↑/↓</b> 變速｜"
+            "<b>Alt+Insert</b> 生成/收起未擁有角色　<b>Alt+←/→</b> 切換角色　<b>Ctrl+Alt+方向鍵</b> 走位　<b>Ctrl+Alt+PgUp/PgDn</b> 旋轉　<b>Alt+Delete</b> 重設"
         )
         keys.setWordWrap(True)
         self.log = QPlainTextEdit()

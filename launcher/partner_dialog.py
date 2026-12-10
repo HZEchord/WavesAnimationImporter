@@ -20,8 +20,8 @@ class PartnerDialog(QDialog):
         self.setWindowTitle(f"生成未擁有角色／同框白名單 — {main_name}")
         intro = QLabel(
             f"參考 EAI 模型生成機制，最多可為「{main_name}」掛載 {group_bake.MAX_PARTNERS} 位未擁有角色：\n"
-            "• 「EAI 生成（面前）」：在主角面前生成未擁有角色（預設前方 120cm 面對面），遊戲內按 Alt+G 生成/收起、Alt+] / Alt+[（或 Alt+←/→）輪流切換角色（最後一檔為全部同框）、Alt+I/J/K/L/U/O 即時走位旋轉免按 F10！\n"
-            "• 「固定同框」：固定站在指定偏移位置一起跳舞／互動（在遊戲內按 F7 可暫停主角自己的動畫，自由走動 360° 觀賞生成的角色！）。\n"
+            "• 「EAI 生成（面前）」：在主角面前生成未擁有角色（預設前方 120cm 面對面），遊戲內按 Alt+Insert 生成/收起、Alt+Home / Alt+End（或 Alt+←/→）輪流切換角色（最後一檔為全部同框）、Ctrl+Alt+方向鍵與 Ctrl+Alt+PgUp/PgDn 即時走位旋轉免按 F10！\n"
+            "• 「固定同框」：固定站在指定偏移位置一起跳舞／互動（在遊戲內按 F7 可暫停主角自己的動畫；生成的角色會跟著宿主移動）。\n"
             "• 修改站位座標後點「⚡ 僅更新站位（0.01 秒免重烘）」即可瞬間寫入 SpawnConfig.ini，不必重新烘焙緩衝區！"
         )
         intro.setWordWrap(True)

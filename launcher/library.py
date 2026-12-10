@@ -140,7 +140,7 @@ class Library:
     def entries_of(self, character_id: str) -> List[dict]:
         return [e for e in self.entries if e["character"] == character_id]
 
-    # ---- 動作槽位（遊戲內 Alt+1–9 切換）-----------------------------------------------------
+    # ---- 動作槽位（遊戲內 Alt+數字鍵盤 1–9 切換）-----------------------------------------------------
     def slots_of(self, character_id: str) -> Dict[int, str]:
         """{槽位: clip_id}，已刪除的片段會被略過。"""
         raw = self.settings["slots"].get(character_id, {})
@@ -210,7 +210,7 @@ class Library:
             spawn_enabled=bool(self.settings.get("spawn_enabled", True)),
             default_spawn_sel=default_spawn_sel,
         )
-        return [f"已即時寫入站位設定：{cfg}（0.01 秒免重烘；在遊戲內按 F10 載入新預設站位，或直接用 Alt+I/J/K/L/U/O 即時移動）。"]
+        return [f"已即時寫入站位設定：{cfg}（0.01 秒免重烘；在遊戲內按 F10 載入新預設站位，或直接用 Ctrl+Alt+方向鍵即時移動）。"]
 
     def is_applied(self, entry: dict) -> bool:
         return self.settings["applied"].get(entry["character"]) == entry["id"]
@@ -476,13 +476,13 @@ class Library:
             side = [g["name"] for g in group["partners"] if g.get("mode") == "companion"]
             swap = [g["name"] for g in group["partners"] if g["alternate"]]
             if spawned:
-                notes.append("EAI 生成角色（Alt+G 開關、Alt+]/Alt+[ 或 Alt+←/→ 切換、Alt+I/J/K/L/U/O 走位）：" + "、".join(spawned))
+                notes.append("EAI 生成角色（Alt+Insert 開關、Alt+Home/End 或 Alt+←/→ 切換、Ctrl+Alt+方向鍵走位）：" + "、".join(spawned))
             if side:
                 notes.append("同框夥伴：" + "、".join(side))
             if swap:
                 notes.append("替換角色（遊戲內 Alt+→ / Alt+← 輪流顯示）：" + "、".join(swap))
         return notes + [f"{character['name']}：{len(summary['slots'])} 個槽位（{listing}），緩衝區共 {size / 1048576:.1f} MB。",
-                        "請在遊戲內按 F10 重新載入模組；Alt+數字切換槽位，Alt+↑/↓ 調速。"]
+                        "請在遊戲內按 F10 重新載入模組；Alt+數字鍵盤（或 Alt+PgDn/PgUp）切換槽位，Alt+↑/↓ 調速。"]
 
     def remove_from_game(self, character_id: str = "") -> List[str]:
         problem = self.mods_dir_problem()

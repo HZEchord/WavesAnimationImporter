@@ -5,8 +5,8 @@
        相對主角的空間位置（right / forward / up / yaw）改透過 GPU IniParams (x2, y2, z2, w2) 即時套用！
     2. 支援三種顯示模式：
        - "spawn"（EAI 生成白名單）：預設在主角前方生成 1 位未擁有角色（面對面 180°），
-         遊戲內按 Alt+G 一鍵生成／移除、按 Alt+] / Alt+[ 輪流切換白名單中的角色（或切到「全部同框」），
-         按 Alt+I/K/J/L（前後左右 10cm）與 Alt+U/O（旋轉 15°）、Alt+PgUp/PgDn（高度 2cm）即時移動免按 F10！
+         遊戲內按 Alt+Insert 一鍵生成／移除、按 Alt+Home / Alt+End 輪流切換白名單中的角色（或切到「全部同框」），
+         按 Ctrl+Alt+方向鍵（前後左右 10cm）與 Ctrl+Alt+PgUp/PgDn（旋轉 15°）、Ctrl+Alt+Home/End（高度 2cm）即時移動免按 F10！
        - "companion"（固定同框夥伴）：只要 $spawn_enabled == 1 就固定站在指定偏移位置同框演出。
        - "alternate"（替換主角色）：站在主角色原點取代主角色外觀，按 Alt+→ / Alt+← 輪流切換。
     3. 站位與開關參數獨立同步至 SpawnConfig.ini，在啟動器調整站位後按「即時更新站位」只需 0.01 秒寫入設定檔，完全不必重新烘焙緩衝區！
@@ -113,69 +113,69 @@ vb6 = null
 """
 
 SPAWN_LIVE_KEYS_INI = """; ---- EAI 式遊戲內即時生成／走位／旋轉快捷鍵（0 秒生效，免按 F10） ----
-[KeyToggleSpawn_AltG]
-Key = ALT G
+[KeyToggleSpawn]
+Key = NO_CTRL ALT VK_INSERT
 type = cycle
 $spawn_enabled = 0, 1
 
 [KeyNudgeForward]
-Key = ALT I
+Key = CTRL ALT VK_UP
 run = CommandList_SpawnNudgeForward
 
 [CommandList_SpawnNudgeForward]
 $spawn_nudge_forward = $spawn_nudge_forward + 10.0
 
 [KeyNudgeBack]
-Key = ALT K
+Key = CTRL ALT VK_DOWN
 run = CommandList_SpawnNudgeBack
 
 [CommandList_SpawnNudgeBack]
 $spawn_nudge_forward = $spawn_nudge_forward - 10.0
 
 [KeyNudgeLeft]
-Key = ALT J
+Key = CTRL ALT VK_LEFT
 run = CommandList_SpawnNudgeLeft
 
 [CommandList_SpawnNudgeLeft]
 $spawn_nudge_right = $spawn_nudge_right - 10.0
 
 [KeyNudgeRight]
-Key = ALT L
+Key = CTRL ALT VK_RIGHT
 run = CommandList_SpawnNudgeRight
 
 [CommandList_SpawnNudgeRight]
 $spawn_nudge_right = $spawn_nudge_right + 10.0
 
 [KeyRotateLeft]
-Key = ALT U
+Key = CTRL ALT VK_PRIOR
 run = CommandList_SpawnRotateLeft
 
 [CommandList_SpawnRotateLeft]
 $spawn_nudge_yaw = $spawn_nudge_yaw + 15.0
 
 [KeyRotateRight]
-Key = ALT O
+Key = CTRL ALT VK_NEXT
 run = CommandList_SpawnRotateRight
 
 [CommandList_SpawnRotateRight]
 $spawn_nudge_yaw = $spawn_nudge_yaw - 15.0
 
 [KeyNudgeUp]
-Key = ALT VK_PRIOR
+Key = CTRL ALT VK_HOME
 run = CommandList_SpawnNudgeUp
 
 [CommandList_SpawnNudgeUp]
 $spawn_nudge_up = $spawn_nudge_up + 2.0
 
 [KeyNudgeDown]
-Key = ALT VK_NEXT
+Key = CTRL ALT VK_END
 run = CommandList_SpawnNudgeDown
 
 [CommandList_SpawnNudgeDown]
 $spawn_nudge_up = $spawn_nudge_up - 2.0
 
 [KeyResetSpawnNudge]
-Key = ALT 0
+Key = NO_CTRL ALT VK_DELETE
 run = CommandList_SpawnResetNudge
 
 [CommandList_SpawnResetNudge]
@@ -467,10 +467,10 @@ def add_partners(mod_dir: Path, host: dict, primary_slots: List[int], partners: 
         cycle_vals = spawns + ([0] if len(spawns) > 1 else [])
         if len(cycle_vals) > 1:
             choices = ", ".join(str(v) for v in cycle_vals)
-            decl.append("; Alt+] / Alt+[ 輪流切換生成的未擁有角色（最後一檔為全部同框）" + NL
+            decl.append("; Alt+Home / Alt+End 輪流切換生成的未擁有角色（最後一檔為全部同框）" + NL
                         + "[KeyCycleSpawnedCharacter]" + NL
-                        + "Key = ALT VK_OEM_6" + NL
-                        + "Back = ALT VK_OEM_4" + NL
+                        + "Key = NO_CTRL ALT VK_HOME" + NL
+                        + "Back = NO_CTRL ALT VK_END" + NL
                         + "type = cycle" + NL
                         + f"$spawn_sel = {choices}" + NL + NL)
 
@@ -480,13 +480,13 @@ def add_partners(mod_dir: Path, host: dict, primary_slots: List[int], partners: 
         ini = ini.replace("; @PRIMARY_BEGIN", "    if $char_sel == 0").replace("; @PRIMARY_END", "    endif")
         extra_globals.append("global $char_sel = 0")
         choices = ", ".join(str(v) for v in [0] + alternates)
-        decl.append("; Alt+→ / Alt+← 輪流顯示主角色與替換角色" + NL + "[KeyCycleCharacter]" + NL + "Key = ALT VK_RIGHT" + NL
-                    + "Back = ALT VK_LEFT" + NL + "type = cycle" + NL + f"$char_sel = {choices}" + NL + NL)
+        decl.append("; Alt+→ / Alt+← 輪流顯示主角色與替換角色" + NL + "[KeyCycleCharacter]" + NL + "Key = NO_CTRL ALT VK_RIGHT" + NL
+                    + "Back = NO_CTRL ALT VK_LEFT" + NL + "type = cycle" + NL + f"$char_sel = {choices}" + NL + NL)
     elif len(spawns) > 1:
         # 主角沒有設定 alternate 時，Alt+→ / Alt+← 也一併支援切換生成的未擁有角色，操作更直覺！
         choices = ", ".join(str(v) for v in spawns + [0])
-        decl.append("; Alt+→ / Alt+← 亦可輪流切換生成的未擁有角色" + NL + "[KeyCycleSpawnedArrow]" + NL + "Key = ALT VK_RIGHT" + NL
-                    + "Back = ALT VK_LEFT" + NL + "type = cycle" + NL + f"$spawn_sel = {choices}" + NL + NL)
+        decl.append("; Alt+→ / Alt+← 亦可輪流切換生成的未擁有角色" + NL + "[KeyCycleSpawnedArrow]" + NL + "Key = NO_CTRL ALT VK_RIGHT" + NL
+                    + "Back = NO_CTRL ALT VK_LEFT" + NL + "type = cycle" + NL + f"$spawn_sel = {choices}" + NL + NL)
 
     ini = ini.replace("global $pose_actor = 0", "global $pose_actor = 0" + NL + NL.join(extra_globals))
     body_anim.write_atomic(ini_path, (ini + "\n" + "".join(decl)).encode("utf-8"))
