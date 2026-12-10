@@ -1,0 +1,6 @@
+{
+ "comment": "掛在角色骨架掛點上的獨立模型。vb0_hash 與 bone_count 來自 frame dump。",
+ "props": [
+  {"name": "葫蘆", "vb0_hash": "ba75f7d1", "socket_bone": "HuluProp01", "bone_count": 4}
+ ]
+}

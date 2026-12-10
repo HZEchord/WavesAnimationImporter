@@ -1,0 +1,500 @@
+"""
+動畫庫：匯入 FBX / VMD / 片段 JSON、改名、刪除、套用到遊戲（烘焙成 WWMI 模組並複製到 Mods）。
+
+不碰遊戲行程、不送按鍵；套用後由使用者自己在遊戲內按 F10 重新載入。
+"""
+from __future__ import annotations
+import hashlib, json, shutil, subprocess, sys, tempfile, time, uuid
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
+import numpy as np
+
+import body_anim, fmodel_char, group_bake, retarget, vmd_motion
+
+FROZEN = getattr(sys, "frozen", False)
+RESOURCE_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+APP_ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
+
+SKELETON_DIR = RESOURCE_ROOT / "skeletons"
+CHARACTERS_FILE = SKELETON_DIR / "characters.json"
+DEFAULT_CHARACTER = "rover_male"
+SHADER_FILE = RESOURCE_ROOT / "mod" / body_anim.MOD_NAME / "Shaders" / "BodyPoseOverride.hlsl"
+BLENDER_SCRIPT = RESOURCE_ROOT / "tools" / "blender_extract_motion.py"
+CB_HASH = "f02baf77"
+
+
+def load_characters(extra_dirs: Tuple[Path, ...] = ()) -> List[dict]:
+    """讀取內建與使用者新增的角色清單：[{id, name, bone_map, mod_name, ...}]。"""
+    seen = {}
+    for sdir in (SKELETON_DIR,) + tuple(extra_dirs):
+        cfile = sdir / "characters.json"
+        if not cfile.is_file():
+            continue
+        for c in json.loads(cfile.read_text(encoding="utf-8")).get("characters", []):
+            if (sdir / c["bone_map"]).is_file():
+                seen[c["id"]] = {**c, "_skeleton_dir": str(sdir)}
+    return list(seen.values())
+
+Progress = Callable[[str], None]
+
+
+def find_blender(configured: str = "") -> Optional[Path]:
+    candidates = [Path(configured)] if configured else []
+    candidates += [c / "blender.exe" for c in candidates if c.is_dir()]
+    found = shutil.which("blender")
+    if found:
+        candidates.append(Path(found))
+    for root in (Path(r"C:\Program Files\Blender Foundation"), Path(r"C:\Tools")):
+        if root.is_dir():
+            candidates += sorted(root.glob("*/blender.exe"), reverse=True)
+    return next((c for c in candidates if c.is_file()), None)
+
+
+class Library:
+    def __init__(self, data_dir: Optional[Path] = None):
+        self.data_dir = Path(data_dir) if data_dir else APP_ROOT / "userdata"
+        self.clip_dir = self.data_dir / "clips"
+        self.index_file = self.data_dir / "library.json"
+        self.settings_file = self.data_dir / "settings.json"
+        self.user_skeleton_dir = self.data_dir / "skeletons"
+        self.clip_dir.mkdir(parents=True, exist_ok=True)
+        self.characters = load_characters((self.user_skeleton_dir,))
+        self._skeletons = {}
+        self.settings = {"wwmi_mods_dir": "", "blender_path": "", "fmodel_exports_dir": r"C:\Tools\FModel\Output\Exports",
+                         "hair_physics": True, "chest_physics": True, "compact_buffers": True, "spawn_enabled": True,
+                         "applied": {}, "slots": {}, "partners": {}, "character": DEFAULT_CHARACTER}
+        had_slots = False
+        if self.settings_file.is_file():
+            stored = json.loads(self.settings_file.read_text(encoding="utf-8"))
+            had_slots = "slots" in stored
+            self.settings.update(stored)
+        if not isinstance(self.settings["applied"], dict):                  # 0.1.0 的格式：單一字串
+            self.settings["applied"] = {DEFAULT_CHARACTER: self.settings["applied"]} if self.settings["applied"] else {}
+        if self.settings["character"] not in {c["id"] for c in self.characters}:
+            self.settings["character"] = self.characters[0]["id"]
+        self.entries: List[dict] = []
+        if self.index_file.is_file():
+            self.entries = json.loads(self.index_file.read_text(encoding="utf-8"))["clips"]
+        self.entries = [e for e in self.entries if self.clip_path(e["id"]).is_file()]
+        for entry in self.entries:
+            entry.setdefault("character", DEFAULT_CHARACTER)
+        if not had_slots:                                                   # 0.3.0 以前：每個角色只有一支已套用的動畫
+            self.settings["slots"] = {cid: {"1": clip_id} for cid, clip_id in self.settings["applied"].items()}
+
+    # ---- 角色 -------------------------------------------------------------------------------
+    def reload_characters(self) -> None:
+        self.characters = load_characters((self.user_skeleton_dir,))
+        self._skeletons.clear()
+
+    def hosts(self) -> List[dict]:
+        return list(fmodel_char.load_hosts(SKELETON_DIR)["hosts"].values())
+
+    def target_host_of(self, character: dict) -> str:
+        return character.get("host") or character["id"]
+
+    def character(self, character_id: str) -> dict:
+        return next(c for c in self.characters if c["id"] == character_id)
+
+    def skeleton_of(self, character_id: str) -> body_anim.Skeleton:
+        if character_id not in self._skeletons:
+            c = self.character(character_id)
+            sdir = Path(c.get("_skeleton_dir", SKELETON_DIR))
+            self._skeletons[character_id] = body_anim.Skeleton.load(sdir / c["bone_map"])
+        skeleton = self._skeletons[character_id]
+        skeleton.spring_exclude = set() if self.chest_physics_for(character_id) else {"chest"}
+        return skeleton
+
+    def chest_physics_for(self, character_id: str) -> bool:
+        """胸部晃動不用在孩童體型（遊戲的 FemaleS / MaleS 分類）；FemaleMS 是嬌小的成年體型，照常模擬。"""
+        if not self.settings.get("chest_physics", True) or not self.settings["hair_physics"]:
+            return False
+        source = self._skeletons[character_id].source_glb.replace(chr(92), "/") if character_id in self._skeletons else ""
+        return not any(f"/{body}/" in source for body in ("FemaleS", "MaleS"))
+
+    def import_fmodel_character(self, glb_path: Path, char_id: str, display_name: str, host_id: str = "yangyang",
+                                progress: Progress = print) -> dict:
+        target_sdir = self.user_skeleton_dir if FROZEN else SKELETON_DIR
+        if target_sdir != SKELETON_DIR:
+            target_sdir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(SKELETON_DIR / "hosts.json", target_sdir / "hosts.json")
+        info = fmodel_char.import_fmodel_glb(
+            glb_path=glb_path, char_id=char_id, display_name=display_name,
+            skeleton_dir=target_sdir, host_id=host_id, progress=progress,
+        )
+        self.reload_characters()
+        self.settings["character"] = char_id
+        self.save()
+        return info
+
+    def set_character_host(self, character_id: str, host_id: str) -> dict:
+        c = self.character(character_id)
+        sdir = Path(c.get("_skeleton_dir", SKELETON_DIR))
+        updated = fmodel_char.switch_character_host(character_id, host_id, sdir)
+        self.reload_characters()
+        return updated
+
+    @property
+    def skeleton(self) -> body_anim.Skeleton:
+        return self.skeleton_of(self.settings["character"])
+
+    def entries_of(self, character_id: str) -> List[dict]:
+        return [e for e in self.entries if e["character"] == character_id]
+
+    # ---- 動作槽位（遊戲內 Alt+1–9 切換）-----------------------------------------------------
+    def slots_of(self, character_id: str) -> Dict[int, str]:
+        """{槽位: clip_id}，已刪除的片段會被略過。"""
+        raw = self.settings["slots"].get(character_id, {})
+        known = {e["id"] for e in self.entries}
+        return {int(k): v for k, v in sorted(raw.items(), key=lambda kv: int(kv[0])) if v in known}
+
+    def slot_of(self, clip_id: str) -> int:
+        entry = self.get(clip_id)
+        return next((k for k, v in self.slots_of(entry["character"]).items() if v == clip_id), 0)
+
+    def set_slot(self, clip_id: str, slot: int) -> None:
+        """把片段放進槽位（0 = 取出）。一支片段只佔一個槽位，槽位原本的片段會被換掉。"""
+        if not 0 <= slot <= body_anim.MAX_SLOTS:
+            raise ValueError(f"槽位必須是 0–{body_anim.MAX_SLOTS}")
+        entry = self.get(clip_id)
+        slots = {k: v for k, v in self.slots_of(entry["character"]).items() if v != clip_id and k != slot}
+        if slot:
+            slots[slot] = clip_id
+        self.settings["slots"][entry["character"]] = {str(k): v for k, v in sorted(slots.items())}
+        self.save()
+
+    # ---- 同框夥伴（在這個角色旁邊多畫出其他角色）---------------------------------------------
+    def partner_candidates(self, character_id: str) -> List[dict]:
+        """可以當夥伴的角色：由 FModel 匯入、且不是自己。"""
+        return [c for c in self.characters if c.get("custom_mesh") and c["id"] != character_id]
+
+    def partners_of(self, character_id: str) -> List[dict]:
+        known = {c["id"] for c in self.partner_candidates(character_id)}
+        return [p for p in self.settings["partners"].get(character_id, []) if p["character"] in known]
+
+    def set_partners(self, character_id: str, partners: List[dict]) -> None:
+        """partners: [{"character", "right", "forward", "up", "yaw", "mode"|"alternate"}]，單位公分與度。"""
+        known = {c["id"] for c in self.partner_candidates(character_id)}
+        cleaned = []
+        for p in partners[:group_bake.MAX_PARTNERS]:
+            if p["character"] not in known:
+                raise ValueError(f"不能當同框夥伴：{p['character']}")
+            mode = group_bake.partner_mode(p)
+            default_fwd = 120.0 if mode == "spawn" else 0.0
+            default_yaw = 180.0 if mode == "spawn" else 0.0
+            cleaned.append({
+                "character": p["character"],
+                "right": float(p.get("right", 0.0)),
+                "forward": float(p.get("forward", default_fwd)),
+                "up": float(p.get("up", 0.0)),
+                "yaw": float(p.get("yaw", default_yaw)),
+                "alternate": (mode == "alternate"),
+                "mode": mode,
+            })
+        self.settings["partners"][character_id] = cleaned
+        self.save()
+
+    def update_spawn_config_live(self, character_id: str = "", default_spawn_sel: int = -1) -> List[str]:
+        """不重烘任何 .buf，0.01 秒直接更新已部署模組內的 SpawnConfig.ini（站位／開關／預設生成對象）。"""
+        problem = self.mods_dir_problem()
+        if problem:
+            raise RuntimeError(problem)
+        character = self.character(character_id or self.settings["character"])
+        partners = self.partners_of(character["id"])
+        mod_dir = Path(self.settings["wwmi_mods_dir"]) / character["mod_name"]
+        if not mod_dir.is_dir() or not (mod_dir / "mod.ini").is_file():
+            raise RuntimeError(f"尚未部署「{character['name']}」的模組；首次變更白名單角色清單請按「套用到遊戲」。")
+        cfg = group_bake.write_spawn_config(
+            mod_dir,
+            character["mod_name"],
+            partners,
+            spawn_enabled=bool(self.settings.get("spawn_enabled", True)),
+            default_spawn_sel=default_spawn_sel,
+        )
+        return [f"已即時寫入站位設定：{cfg}（0.01 秒免重烘；在遊戲內按 F10 載入新預設站位，或直接用 Alt+I/J/K/L/U/O 即時移動）。"]
+
+    def is_applied(self, entry: dict) -> bool:
+        return self.settings["applied"].get(entry["character"]) == entry["id"]
+
+    # ---- 儲存 -------------------------------------------------------------------------------
+    def clip_path(self, clip_id: str) -> Path:
+        return self.clip_dir / f"{clip_id}.json"
+
+    def save(self) -> None:
+        body_anim.write_atomic(self.index_file, json.dumps({"version": 1, "clips": self.entries}, ensure_ascii=False, indent=1).encode("utf-8"))
+        body_anim.write_atomic(self.settings_file, json.dumps(self.settings, ensure_ascii=False, indent=1).encode("utf-8"))
+
+    def get(self, clip_id: str) -> dict:
+        return next(e for e in self.entries if e["id"] == clip_id)
+
+    def _unique_name(self, name: str, skip: str = "", character: str = "") -> str:
+        taken = {e["name"] for e in self.entries if e["id"] != skip and e["character"] == character}
+        if name not in taken:
+            return name
+        n = 2
+        while f"{name} ({n})" in taken:
+            n += 1
+        return f"{name} ({n})"
+
+    def _add(self, clip: dict, name: str, source: Path, kind: str, in_place: bool, detail: str, character: str) -> dict:
+        clip_id = uuid.uuid4().hex[:10]
+        entry = {"id": clip_id, "name": self._unique_name(name, character=character), "character": character,
+                 "kind": kind, "source": source.name,
+                 "frames": clip["frame_count"], "fps": clip["fps"], "duration": clip["frame_count"] / clip["fps"],
+                 "loop": bool(clip.get("loop", True)), "in_place": in_place, "detail": detail,
+                 "imported": time.strftime("%Y-%m-%d %H:%M")}
+        clip["name"] = entry["name"]
+        body_anim.write_atomic(self.clip_path(clip_id), json.dumps(clip, separators=(",", ":")).encode("utf-8"))
+        self.entries.append(entry)
+        self.save()
+        return entry
+
+    # ---- 匯入 -------------------------------------------------------------------------------
+    def import_motion(self, path: Path, in_place: bool = False, loop: bool = True, progress: Progress = print,
+                      character: str = "") -> dict:
+        path = Path(path)
+        character = character or self.settings["character"]
+        skeleton = self.skeleton_of(character)
+        suffix = path.suffix.lower()
+        if suffix == ".vmd":
+            progress("讀取 VMD 並計算腳部 IK…")
+            motion = vmd_motion.VmdMotion.load(path)
+            source = motion.sample()
+            progress("重定向到鳴潮骨架…")
+            clip, info = retarget.retarget(source, skeleton, name=path.stem, loop=loop, in_place=in_place)
+            detail = f"有動作的骨頭 {len(motion.tracks)} 根，尺寸換算 ×{info['height_scale']:.2f}"
+            return self._add(clip, path.stem, path, "VMD", in_place, detail, character)
+        if suffix == ".fbx":
+            blender = find_blender(self.settings["blender_path"])
+            if blender is None:
+                raise RuntimeError("匯入 FBX 需要 Blender 4.2 以上。請在「設定」指定 blender.exe 的位置。")
+            progress(f"用 Blender 讀取 FBX（{blender.parent.name}）…")
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "motion.npz"
+                flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+                result = subprocess.run([str(blender), "--background", "--factory-startup", "--python", str(BLENDER_SCRIPT),
+                                         "--", str(path.resolve()), str(out)],
+                                        capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=flags)
+                if result.returncode != 0 or not out.is_file():
+                    raise RuntimeError("Blender 讀取失敗：\n" + (result.stdout[-800:] + result.stderr[-800:]))
+                with np.load(out, allow_pickle=False) as data:
+                    source = {k: data[k] for k in data.files}
+            progress("重定向到鳴潮骨架…")
+            clip, info = retarget.retarget(source, skeleton, name=path.stem, loop=loop, in_place=in_place)
+            detail = f"對應 {len(info['mapped'])} 根骨頭，尺寸換算 ×{info['height_scale']:.2f}"
+            return self._add(clip, path.stem, path, "FBX", in_place, detail, character)
+        if suffix == ".json":
+            progress("讀取片段 JSON…")
+            clip = body_anim.load_clip(path, skeleton)
+            clean = {k: clip[k] for k in ("format", "version", "fps", "frame_count", "loop", "tracks") if k in clip}
+            return self._add(clean, clip.get("name") or path.stem, path, "JSON", False, f"{len(clip['tracks'])} 條軌道", character)
+        raise ValueError(f"不支援的檔案類型：{suffix}（可匯入 .vmd、.fbx、.json）")
+
+    # ---- 管理 -------------------------------------------------------------------------------
+    def rename(self, clip_id: str, name: str) -> str:
+        name = name.strip()
+        if not name:
+            raise ValueError("名稱不能是空的")
+        entry = self.get(clip_id)
+        entry["name"] = self._unique_name(name, skip=clip_id, character=entry["character"])
+        self.save()
+        return entry["name"]
+
+    def set_loop(self, clip_id: str, loop: bool) -> None:
+        self.get(clip_id)["loop"] = bool(loop)
+        self.save()
+
+    def delete(self, clip_id: str) -> None:
+        entry = self.get(clip_id)
+        if self.slot_of(clip_id):
+            self.set_slot(clip_id, 0)
+        for old in (self.data_dir / "cache").glob(f"{clip_id}_*.npy"):
+            old.unlink(missing_ok=True)
+        self.entries = [e for e in self.entries if e["id"] != clip_id]
+        self.clip_path(clip_id).unlink(missing_ok=True)
+        if self.is_applied(entry):
+            del self.settings["applied"][entry["character"]]
+        self.save()
+
+    # ---- 裁切 ---------------------------------------------------------------------------------
+    MIN_TRIM_SECONDS = 0.2
+
+    def trim_of(self, clip_id: str) -> Tuple[float, float]:
+        """（開始秒, 結束秒）；沒裁切時是整支動畫。"""
+        entry = self.get(clip_id)
+        start, end = entry.get("trim") or (0.0, entry["duration"])
+        return float(start), float(end)
+
+    def set_trim(self, clip_id: str, start: float, end: float) -> Tuple[float, float]:
+        """只播放動畫的一段。原始片段不變，套用到遊戲時才裁。回傳實際採用的範圍。"""
+        entry = self.get(clip_id)
+        start = min(max(0.0, float(start)), entry["duration"])
+        end = min(max(0.0, float(end)), entry["duration"])
+        if end - start < self.MIN_TRIM_SECONDS:
+            raise ValueError(f"片段至少要 {self.MIN_TRIM_SECONDS} 秒")
+        if start <= 1e-6 and end >= entry["duration"] - 1e-6:
+            entry.pop("trim", None)
+        else:
+            entry["trim"] = [round(start, 3), round(end, 3)]
+        self.save()
+        return self.trim_of(clip_id)
+
+    def clip_for_bake(self, clip_id: str, skeleton: body_anim.Skeleton) -> dict:
+        """讀出片段，套上動畫庫裡的名稱、循環設定與裁切範圍。"""
+        entry = self.get(clip_id)
+        clip = body_anim.load_clip(self.clip_path(clip_id), skeleton)
+        clip["name"], clip["loop"] = entry["name"], entry["loop"]
+        if entry.get("trim"):
+            start, end = self.trim_of(clip_id)
+            first = int(round(start * clip["fps"]))
+            last = max(first + 1, min(clip["frame_count"], int(round(end * clip["fps"]))))
+            for track in clip["tracks"].values():
+                for key in ("rotation", "translation"):
+                    if track.get(key) is not None:
+                        track[key] = track[key][first:last]
+            clip["frame_count"] = last - first
+        # 烘焙結果的快取：片段內容、裁切、循環、頭髮開關、骨架資料或計算程式有變就會換檔名
+        sdir = Path(self.character(entry["character"]).get("_skeleton_dir", SKELETON_DIR))
+        stamp = [self.clip_path(clip_id).stat().st_mtime_ns, entry.get("trim"), entry["loop"], bool(self.settings["hair_physics"]),
+                 body_anim.SIM_VERSION, repr(body_anim.SPRING_PARAMS), sorted(skeleton.spring_exclude)]
+        stamp += [f.stat().st_mtime_ns for f in sorted(sdir.glob(entry["character"] + "_bone_map*.json"))]
+        key = hashlib.sha1(json.dumps(stamp).encode()).hexdigest()[:12]
+        cache_dir = self.data_dir / "cache"
+        for old in cache_dir.glob(f"{clip_id}_*.npy"):
+            if key not in old.name:
+                old.unlink(missing_ok=True)
+        clip["_skin_cache"] = str(cache_dir / f"{clip_id}_{key}.npy")
+        return clip
+
+    def export_clip(self, clip_id: str, target: Path) -> None:
+        clip = json.loads(self.clip_path(clip_id).read_text(encoding="utf-8"))
+        entry = self.get(clip_id)
+        clip["name"], clip["loop"] = entry["name"], entry["loop"]
+        body_anim.write_atomic(Path(target), json.dumps(clip, separators=(",", ":")).encode("utf-8"))
+
+    # ---- 套用到遊戲 -------------------------------------------------------------------------
+    def mods_dir_problem(self) -> str:
+        raw = self.settings["wwmi_mods_dir"]
+        if not raw:
+            return "還沒指定 WWMI 的 Mods 資料夾。"
+        if not Path(raw).is_dir():
+            return f"找不到資料夾：{raw}"
+        return ""
+
+    def apply(self, clip_id: str, progress: Progress = print) -> List[str]:
+        problem = self.mods_dir_problem()
+        if problem:
+            raise RuntimeError(problem)
+        entry = self.get(clip_id)
+        if not self.slot_of(clip_id):                       # 還沒放進槽位的片段：放到槽位 1
+            self.set_slot(clip_id, 1)
+        return self.apply_character(entry["character"], progress)
+
+    def prewarm(self, character_ids: List[str], progress: Progress = print) -> None:
+        """還沒算過的長動畫有兩支以上時，各用一個 CPU 核心同時算好放進快取，烘焙時就不用一支一支等。"""
+        pending, frames = [], 0
+        for cid in character_ids:
+            skeleton = self.skeleton_of(cid)
+            for clip_id in self.slots_of(cid).values():
+                clip = self.clip_for_bake(clip_id, skeleton)
+                if not Path(clip["_skin_cache"]).is_file():
+                    pending.append((cid, clip_id))
+                    frames += clip["frame_count"]
+        if len(pending) >= 2 and frames >= 1500 and self.settings["hair_physics"]:
+            import bake_worker
+            bake_worker.prewarm(self.data_dir, pending, progress)
+
+    def apply_character(self, character_id: str, progress: Progress = print) -> List[str]:
+        """把這個角色所有槽位的動畫烘焙成一個模組並部署。"""
+        problem = self.mods_dir_problem()
+        if problem:
+            raise RuntimeError(problem)
+        character = self.character(character_id)
+        slots = self.slots_of(character_id)
+        if not slots:
+            raise RuntimeError("這個角色還沒有任何動畫放進槽位。")
+        self.prewarm([character_id] + [p["character"] for p in self.partners_of(character_id)], progress)
+        progress("載入動畫…")
+        skeleton = self.skeleton_of(character["id"])
+        stage = self.data_dir / "stage" / character["mod_name"]
+        clips = {}
+        for slot, cid in slots.items():
+            clips[slot] = self.clip_for_bake(cid, skeleton)
+        clip_id = slots[min(slots)]
+        spring = bool(self.settings["hair_physics"])
+        compact = bool(self.settings.get("compact_buffers", True))
+        spawn_en = bool(self.settings.get("spawn_enabled", True))
+        progress(f"計算 {len(clips)} 支動畫的骨架矩陣" + ("與頭髮衣襬擺動（每支長動畫約需一分鐘）…" if spring else "…"))
+        (stage / "Shaders").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(SHADER_FILE, stage / "Shaders" / SHADER_FILE.name)
+        summary = body_anim.bake_slots_to_mod(skeleton, clips, stage, character.get("cb_hash", CB_HASH), spring=spring,
+                                              mod_name=character["mod_name"], progress=progress, compact=compact)
+        group = None
+        partners = self.partners_of(character_id)
+        if partners:
+            host = fmodel_char.load_hosts(SKELETON_DIR)["hosts"][self.target_host_of(character)]
+            actors = []
+            for p in partners:
+                p_skeleton = self.skeleton_of(p["character"])
+                if not self.slots_of(p["character"]):
+                    # 若生成角色尚未指定槽位動畫，自動檢查其動畫庫是否有片段並掛上槽位 1；若連片段都沒有則提示
+                    avail = self.entries_of(p["character"])
+                    if avail:
+                        self.set_slot(avail[0]["id"], 1)
+                    else:
+                        raise RuntimeError(f"同框夥伴「{self.character(p['character'])['name']}」還沒有動畫放進槽位。")
+                p_clips = {}
+                for slot, cid in self.slots_of(p["character"]).items():
+                    p_clips[slot] = self.clip_for_bake(cid, p_skeleton)
+                actors.append({
+                    "skeleton": p_skeleton,
+                    "name": self.character(p["character"])["name"],
+                    "clips": p_clips,
+                    "right": p["right"],
+                    "forward": p["forward"],
+                    "up": p.get("up", 0.0),
+                    "yaw": p["yaw"],
+                    "alternate": p.get("alternate", False),
+                    "mode": group_bake.partner_mode(p),
+                })
+            group = group_bake.add_partners(stage, host, sorted(clips), actors, spring=spring, progress=progress,
+                                            compact=compact, mod_name=character["mod_name"], spawn_enabled=spawn_en)
+            summary["extra_bytes"] += group["bytes"]
+        progress("複製到 Mods 資料夾…")
+        notes = body_anim.deploy(stage, Path(self.settings["wwmi_mods_dir"]), mod_name=character["mod_name"])
+        target_host = self.target_host_of(character)
+        for other_cid in list(self.settings["applied"].keys()):
+            if other_cid != character["id"]:
+                other_char = next((c for c in self.characters if c["id"] == other_cid), None)
+                if other_char and self.target_host_of(other_char) == target_host:
+                    self.settings["applied"].pop(other_cid, None)
+        self.settings["applied"][character["id"]] = clip_id
+        self.save()
+        size = sum(s["bytes"] for s in summary["sections"]) + sum(p["bytes"] for p in summary["props"]) + summary["extra_bytes"]
+        listing = "、".join(f"{k}＝{v}" for k, v in summary["slots"].items())
+        if group:
+            spawned = [g["name"] for g in group["partners"] if g.get("mode") == "spawn"]
+            side = [g["name"] for g in group["partners"] if g.get("mode") == "companion"]
+            swap = [g["name"] for g in group["partners"] if g["alternate"]]
+            if spawned:
+                notes.append("EAI 生成角色（Alt+G 開關、Alt+]/Alt+[ 或 Alt+←/→ 切換、Alt+I/J/K/L/U/O 走位）：" + "、".join(spawned))
+            if side:
+                notes.append("同框夥伴：" + "、".join(side))
+            if swap:
+                notes.append("替換角色（遊戲內 Alt+→ / Alt+← 輪流顯示）：" + "、".join(swap))
+        return notes + [f"{character['name']}：{len(summary['slots'])} 個槽位（{listing}），緩衝區共 {size / 1048576:.1f} MB。",
+                        "請在遊戲內按 F10 重新載入模組；Alt+數字切換槽位，Alt+↑/↓ 調速。"]
+
+    def remove_from_game(self, character_id: str = "") -> List[str]:
+        problem = self.mods_dir_problem()
+        if problem:
+            raise RuntimeError(problem)
+        character = self.character(character_id or self.settings["character"])
+        target = Path(self.settings["wwmi_mods_dir"]) / character["mod_name"]
+        if not target.is_dir():
+            return ["Mods 資料夾裡沒有這個模組。"]
+        if not (target / "mod.ini").is_file() or not (target / "Shaders" / SHADER_FILE.name).is_file():
+            raise RuntimeError(f"{target} 看起來不是本工具產生的模組，未刪除。")
+        shutil.rmtree(target)
+        self.settings["applied"].pop(character["id"], None)
+        self.save()
+        return [f"已移除 {target}", "請在遊戲內按 F10 重新載入。"]

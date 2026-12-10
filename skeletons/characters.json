@@ -1,0 +1,72 @@
+{
+ "characters": [
+  {
+   "id": "rover_male",
+   "name": "漂泊者（男）",
+   "bone_map": "rover_male_bone_map.json",
+   "mod_name": "WuWaBodyAnim"
+  },
+  {
+   "id": "yangyang",
+   "name": "秧秧",
+   "bone_map": "yangyang_bone_map.json",
+   "mod_name": "WuWaBodyAnim_yangyang"
+  },
+  {
+   "id": "shouanren",
+   "name": "守岸人",
+   "bone_map": "shouanren_bone_map.json",
+   "mod_name": "WuWaBodyAnim_shouanren",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "changli",
+   "name": "長離",
+   "bone_map": "changli_bone_map.json",
+   "mod_name": "WuWaBodyAnim_changli",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "chun",
+   "name": "椿",
+   "bone_map": "chun_bone_map.json",
+   "mod_name": "WuWaBodyAnim_chun",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "katixiya",
+   "name": "卡提希亞",
+   "bone_map": "katixiya_bone_map.json",
+   "mod_name": "WuWaBodyAnim_katixiya",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "lili",
+   "name": "莉莉",
+   "bone_map": "lili_bone_map.json",
+   "mod_name": "WuWaBodyAnim_lili",
+   "custom_mesh": true,
+   "host": "yangyang"
+  },
+  {
+   "id": "yangyang_fmodel",
+   "name": "秧秧（生成用）",
+   "bone_map": "yangyang_fmodel_bone_map.json",
+   "mod_name": "WuWaBodyAnim_yangyang_fmodel",
+   "custom_mesh": true,
+   "host": "rover_male"
+  },
+  {
+   "id": "rover_male_fmodel",
+   "name": "漂泊者（男・生成用）",
+   "bone_map": "rover_male_fmodel_bone_map.json",
+   "mod_name": "WuWaBodyAnim_rover_male_fmodel",
+   "custom_mesh": true,
+   "host": "yangyang"
+  }
+ ]
+}

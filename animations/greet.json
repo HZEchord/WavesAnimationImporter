@@ -1,0 +1,18 @@
+{
+  "name": "greet",
+  "description": "從待機舉手、揮三下、放下，停一秒後循環",
+  "fps": 30,
+  "loop": true,
+  "keys": [
+    {"time": 0.0, "clavicle_lift_deg": 0, "shoulder_pitch_deg": 0, "shoulder_roll_deg": 0, "upper_arm_twist_deg": 0, "elbow_bend_deg": 0, "wrist_pitch_deg": 0},
+    {"time": 0.7, "clavicle_lift_deg": 8, "shoulder_pitch_deg": 115, "shoulder_roll_deg": 18, "elbow_bend_deg": 35, "wrist_pitch_deg": 10},
+    {"time": 1.0, "elbow_bend_deg": 65, "shoulder_roll_deg": 24},
+    {"time": 1.3, "elbow_bend_deg": 20, "shoulder_roll_deg": 12},
+    {"time": 1.6, "elbow_bend_deg": 65, "shoulder_roll_deg": 24},
+    {"time": 1.9, "elbow_bend_deg": 20, "shoulder_roll_deg": 12},
+    {"time": 2.2, "elbow_bend_deg": 65, "shoulder_roll_deg": 24},
+    {"time": 2.5, "elbow_bend_deg": 35, "shoulder_roll_deg": 18},
+    {"time": 3.3, "clavicle_lift_deg": 0, "shoulder_pitch_deg": 0, "shoulder_roll_deg": 0, "elbow_bend_deg": 0, "wrist_pitch_deg": 0},
+    {"time": 4.3}
+  ]
+}

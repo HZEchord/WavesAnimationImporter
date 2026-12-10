@@ -1,0 +1,350 @@
+{
+ "default_host": "yangyang",
+ "hosts": {
+  "yangyang": {
+   "id": "yangyang",
+   "name": "秧秧（建議女角宿主）",
+   "vb0_hash": "4684b2e8",
+   "cb_hash": "f02baf77",
+   "blend_stride": 8,
+   "skip_vb0_hashes": [
+    "d0b6a2ca"
+   ],
+   "props": [
+    {
+     "name": "葫蘆",
+     "vb0_hash": "4570b426",
+     "socket_bone": "HuluProp01",
+     "bone_count": 6
+    }
+   ],
+   "shared_textures": {
+    "skin_ramp": {
+     "role": "skin",
+     "format": "DXGI_FORMAT_B8G8R8A8_UNORM_SRGB",
+     "dhash": "181818e2e2f88808"
+    }
+   },
+   "sections": [
+    {
+     "section": 0,
+     "kind": "bangs",
+     "material": "MI_R2T1YangyangMd10011Bangs",
+     "first_index": 0,
+     "index_count": 9546,
+     "textures": [
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "c1a32353623d3a9a"
+      },
+      {
+       "role": "hair_mask",
+       "format": "DXGI_FORMAT_BC7_UNORM",
+       "dhash": "40049b1b72253110"
+      }
+     ]
+    },
+    {
+     "section": 1,
+     "kind": "hair",
+     "material": "MI_R2T1YangyangMd10011Hair",
+     "first_index": 9546,
+     "index_count": 17544,
+     "textures": [
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "b48a456cd9b19735"
+      },
+      {
+       "role": "hair_mask",
+       "format": "DXGI_FORMAT_BC7_UNORM",
+       "dhash": "008004044c159411"
+      }
+     ]
+    },
+    {
+     "section": 2,
+     "kind": "face",
+     "material": "MI_R2T1YangyangMd10011Face",
+     "first_index": 27090,
+     "index_count": 11328,
+     "textures": [
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "32b2a280b2b2d480"
+      }
+     ]
+    },
+    {
+     "section": 3,
+     "kind": "body",
+     "material": "MI_R2T1YangyangMd10011Body",
+     "first_index": 38418,
+     "index_count": 14595,
+     "textures": [
+      {
+       "role": "normal",
+       "format": "DXGI_FORMAT_BC7_UNORM",
+       "dhash": "131d35cd4a555a64"
+      },
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "cac29cac4c559ba6"
+      }
+     ]
+    },
+    {
+     "section": 4,
+     "kind": "down",
+     "material": "MI_R2T1YangyangMd10011Down",
+     "first_index": 53013,
+     "index_count": 35373,
+     "textures": [
+      {
+       "role": "normal",
+       "format": "DXGI_FORMAT_BC7_UNORM",
+       "dhash": "95592222fb68a949"
+      },
+      {
+       "role": "id_mask",
+       "format": "DXGI_FORMAT_BC1_UNORM",
+       "dhash": "0004040c040c0405"
+      },
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "a64abc84b4346463"
+      },
+      {
+       "role": "outline_diffuse",
+       "format": "DXGI_FORMAT_BC1_UNORM_SRGB",
+       "dhash": "01463424246c2029"
+      }
+     ]
+    },
+    {
+     "section": 5,
+     "kind": "up",
+     "material": "MI_R2T1YangyangMd10011Up",
+     "first_index": 88386,
+     "index_count": 29547,
+     "textures": [
+      {
+       "role": "normal",
+       "format": "DXGI_FORMAT_BC7_UNORM",
+       "dhash": "400618ad888277f1"
+      },
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "828395dc35faa6d0"
+      },
+      {
+       "role": "outline_diffuse",
+       "format": "DXGI_FORMAT_BC3_UNORM_SRGB",
+       "dhash": "808185428b82ec70"
+      }
+     ]
+    },
+    {
+     "section": 6,
+     "kind": "eye",
+     "material": "MI_R2T1YangyangMd10011Eye",
+     "first_index": 117933,
+     "index_count": 2088,
+     "textures": [
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "14224974f0e0b000"
+      }
+     ]
+    },
+    {
+     "section": 7,
+     "kind": "star",
+     "material": "MI_3XingStar",
+     "first_index": 120021,
+     "index_count": 78,
+     "textures": []
+    }
+   ]
+  },
+  "rover_male": {
+   "id": "rover_male",
+   "name": "漂泊者（男）",
+   "vb0_hash": "3b64306a",
+   "cb_hash": "f02baf77",
+   "blend_stride": 16,
+   "skip_vb0_hashes": [],
+   "props": [
+    {
+     "name": "葫蘆",
+     "vb0_hash": "ba75f7d1",
+     "socket_bone": "HuluProp01",
+     "bone_count": 4
+    }
+   ],
+   "shared_textures": {
+    "skin_ramp": {
+     "role": "skin",
+     "format": "DXGI_FORMAT_B8G8R8A8_UNORM_SRGB",
+     "dhash": "181818e8e8684808"
+    }
+   },
+   "sections": [
+    {
+     "section": 0,
+     "kind": "hair",
+     "material": "MI_R2T1PlayerMaleMd10011Hair",
+     "first_index": 0,
+     "index_count": 20601,
+     "textures": [
+      {
+       "role": "type_mask",
+       "format": "DXGI_FORMAT_BC3_UNORM",
+       "dhash": "55544d242a2263cc"
+      },
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "288839655351e5e4"
+      },
+      {
+       "role": "hair_mask",
+       "format": "DXGI_FORMAT_BC7_UNORM",
+       "dhash": "0a38a97471394b50"
+      }
+     ]
+    },
+    {
+     "section": 1,
+     "kind": "face",
+     "material": "MI_R2T1PlayerMaleMd10011Face",
+     "first_index": 20601,
+     "index_count": 14754,
+     "textures": [
+      {
+       "role": "type_mask",
+       "format": "DXGI_FORMAT_BC3_UNORM",
+       "dhash": "8040480000000000"
+      },
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "3396cce8e8b0f0c0"
+      }
+     ]
+    },
+    {
+     "section": 2,
+     "kind": "up",
+     "material": "MI_R2T1PlayerMaleMd10011Up",
+     "first_index": 35355,
+     "index_count": 55329,
+     "textures": [
+      {
+       "role": "normal",
+       "format": "DXGI_FORMAT_BC7_UNORM",
+       "dhash": "2a12aa4a2c44b206"
+      },
+      {
+       "role": "type_mask",
+       "format": "DXGI_FORMAT_BC3_UNORM",
+       "dhash": "58c8921b6ac59daa"
+      },
+      {
+       "role": "region_id",
+       "format": "DXGI_FORMAT_R8_UNORM",
+       "dhash": "5068120000005084"
+      },
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "a7d3713503ea2d7a"
+      }
+     ]
+    },
+    {
+     "section": 3,
+     "kind": "down",
+     "material": "MI_R2T1PlayerMaleMd10011Down",
+     "first_index": 90684,
+     "index_count": 52452,
+     "textures": [
+      {
+       "role": "normal",
+       "format": "DXGI_FORMAT_BC7_UNORM",
+       "dhash": "d5e974aafaa3cb53"
+      },
+      {
+       "role": "type_mask",
+       "format": "DXGI_FORMAT_BC3_UNORM",
+       "dhash": "ca859622751914ad"
+      },
+      {
+       "role": "region_id",
+       "format": "DXGI_FORMAT_R8_UNORM",
+       "dhash": "4280000004180484"
+      },
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "5d73b2569466a65b"
+      }
+     ]
+    },
+    {
+     "section": 4,
+     "kind": "eye",
+     "material": "MI_R2T1PlayerMaleMd10011Eyes",
+     "first_index": 143136,
+     "index_count": 1536,
+     "textures": [
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "06f0e8d4cc4c3004"
+      }
+     ]
+    },
+    {
+     "section": 5,
+     "kind": "star",
+     "material": "MI_3XingStar",
+     "first_index": 144672,
+     "index_count": 66,
+     "textures": []
+    },
+    {
+     "section": 6,
+     "kind": "bangs",
+     "material": "MI_R2T1PlayerMaleMd10011Bangs",
+     "first_index": 144738,
+     "index_count": 32112,
+     "textures": [
+      {
+       "role": "type_mask",
+       "format": "DXGI_FORMAT_BC3_UNORM",
+       "dhash": "480000184a641014"
+      },
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "9faa9caaa7955472"
+      },
+      {
+       "role": "hair_mask",
+       "format": "DXGI_FORMAT_BC7_UNORM",
+       "dhash": "b979cae8b5b5b476"
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

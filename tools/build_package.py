@@ -1,0 +1,74 @@
+"""
+把動畫匯入器打包成免安裝資料夾與 ZIP。
+
+用法： py -3.13 tools/build_package.py
+輸出： dist/WavesAnimationImporter/（含 exe）與 dist/WavesAnimationImporter-<版本>.zip
+不含遊戲檔案、模型匯出與任何動作檔。
+"""
+from __future__ import annotations
+import json, re, shutil, subprocess, sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+NAME = "WavesAnimationImporter"
+HOSTS = ("rover_male", "yangyang")          # 只附宿主的骨架資料；由 FModel 匯入的角色不隨套件散布
+RESOURCES = ["mod/WuWaBodyAnim/Shaders/BodyPoseOverride.hlsl", "tools/blender_extract_motion.py"]
+README = """鳴潮動畫匯入器（WavesAnimationImporter） {version}
+
+把 FBX / VMD 動作套到鳴潮的角色上，只在自己的畫面上看得到。
+
+需要
+  1. XXMI Launcher 與 WWMI（請自行安裝，遊戲以 DirectX 11 啟動）
+  2. 匯入 FBX 時需要 Blender 4.2 以上；只匯入 VMD 不需要
+  3. 要顯示未擁有的角色時，需自行用 FModel 匯出該角色的模型與貼圖
+
+使用
+  1. 解壓整個資料夾，開啟 {name}.exe
+  2. 在「設定」選擇 XXMI Launcher 底下的 WWMI/Mods 資料夾
+  3. 選角色，按「匯入 FBX / VMD…」選動作檔
+  4. 選一支動畫，指定動作槽位，按「套用到遊戲」
+  5. 回到遊戲按 F10 重新載入模組
+
+遊戲內按鍵
+  F7 開關動畫　F5 從頭播放
+  Alt+1～9 播放槽位（正在播的再按一次停止）
+  Alt+↑/↓ 調速　Alt+→/← 輪流顯示替換或生成的角色
+  Alt+G 顯示/隱藏生成角色　Alt+I/K/J/L 移動　Alt+U/O 旋轉　Alt+0 清除微調
+
+說明
+  - 本工具只產生 WWMI 模組檔案並複製到 Mods 資料夾，不讀寫遊戲行程、不修改遊戲檔案、不送按鍵。
+  - 只改畫面：碰撞、鏡頭、其他玩家看到的樣子都不變。
+  - 動畫庫與設定存在本資料夾的 userdata 裡，備份或搬家時整個資料夾帶走即可。
+  - 本套件不含遊戲模型、貼圖與動作檔。
+  - 使用第三方模組有違反遊戲服務條款的風險，請自行評估。
+"""
+
+
+def main() -> int:
+    source = (ROOT / "launcher" / "body_launcher.py").read_text(encoding="utf-8")
+    version = re.search(r'^VERSION = "([^"]+)"', source, re.M).group(1)
+    manifest = json.loads((ROOT / "module.json").read_text(encoding="utf-8"))
+    if manifest["version"] != version:
+        raise SystemExit(f"module.json 的版本（{manifest['version']}）與啟動器（{version}）不一致")
+    dist, work = ROOT / "dist", ROOT / "build"
+    shutil.rmtree(dist / NAME, ignore_errors=True)
+    command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir", "--name", NAME,
+               "--distpath", str(dist), "--workpath", str(work), "--specpath", str(work),
+               "--paths", str(ROOT / "launcher"),
+               "--exclude-module", "tkinter", "--exclude-module", "matplotlib",
+               "--exclude-module", "scipy", "--exclude-module", "pandas", "--exclude-module", "IPython"]
+    resources = RESOURCES + ["skeletons/characters.json", "skeletons/hosts.json"]
+    resources += [f"skeletons/{p.name}" for h in HOSTS for p in sorted((ROOT / "skeletons").glob(f"{h}_bone_map*.json"))]
+    for item in resources:
+        command += ["--add-data", f"{ROOT / item};{Path(item).parent.as_posix()}"]
+    command.append(str(ROOT / "launcher" / "body_launcher.py"))
+    subprocess.run(command, check=True)
+    (dist / NAME / "使用說明.txt").write_text(README.format(version=version, name=NAME), encoding="utf-8-sig")
+    archive = shutil.make_archive(str(dist / f"{NAME}-{version}"), "zip", root_dir=dist, base_dir=NAME)
+    size = Path(archive).stat().st_size / 1048576
+    print(f"已打包：{archive}（{size:.1f} MB）")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

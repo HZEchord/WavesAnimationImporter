@@ -1,0 +1,26 @@
+/build/
+/dist/
+__pycache__/
+*.pyc
+*.log
+*.tmp
+*.zip
+
+# 使用者資料：動畫庫、設定、烘焙快取、部署前的暫存模組
+/userdata/
+
+# 動作檔由使用者自備，不隨倉庫散布
+/motions/
+
+# 由 FModel 匯出的遊戲模型、貼圖與其骨架對照表：只留在本機，不隨倉庫散布
+/skeletons/meshes/
+/skeletons/*.glb
+/skeletons/*_bone_map*.json
+!/skeletons/rover_male_bone_map*.json
+!/skeletons/yangyang_bone_map*.json
+
+# 烘焙產生的緩衝區
+/mod/WuWaBodyAnim/Buffers/
+
+# 舊版舉手原型的本機設定
+/config/launcher_settings.json
