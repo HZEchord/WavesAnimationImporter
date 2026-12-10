@@ -133,6 +133,42 @@ class Library:
         self.reload_characters()
         return updated
 
+    # ---- 部位分配（自動判斷錯的時候讓使用者改）--------------------------------------------------
+    def _bone_map_path(self, character_id: str) -> Path:
+        c = self.character(character_id)
+        return Path(c.get("_skeleton_dir", SKELETON_DIR)) / c["bone_map"]
+
+    def parts_of(self, character_id: str) -> List[dict]:
+        """由 FModel 匯入的角色的各塊模型：[{section, material, kind, auto_kind, vertex_count}]。"""
+        data = json.loads(self._bone_map_path(character_id).read_text(encoding="utf-8"))
+        return [{"section": s["section"], "material": s.get("material", f"區段 {s['section']}"), "kind": s["kind"],
+                 "auto_kind": s.get("auto_kind", s["kind"]), "vertex_count": s.get("vertex_count", 0)}
+                for s in data["sections"]] if data.get("custom_mesh") else []
+
+    def set_part_kinds(self, character_id: str, kinds: Dict[int, str]) -> int:
+        """改各塊模型的部位種類，回傳改了幾塊。只影響畫在宿主的哪個區段，不影響動作計算，
+        所以保留檔案時間讓烘焙快取繼續有效。改完要重新「套用到遊戲」。"""
+        valid = {k for k, _ in fmodel_char.PART_KINDS}
+        path = self._bone_map_path(character_id)
+        stat = path.stat()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        changed = 0
+        for s in data["sections"]:
+            kind = kinds.get(s["section"])
+            if kind is None or kind == s["kind"]:
+                continue
+            if kind not in valid:
+                raise ValueError(f"不認得的部位種類：{kind}")
+            s.setdefault("auto_kind", s["kind"])
+            s["kind"] = kind
+            changed += 1
+        if changed:
+            body_anim.write_atomic(path, json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"))
+            import os
+            os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            self.reload_characters()
+        return changed
+
     @property
     def skeleton(self) -> body_anim.Skeleton:
         return self.skeleton_of(self.settings["character"])

@@ -22,7 +22,7 @@ import fmodel_char
 import library
 import wwmi_loader
 from partner_dialog import PartnerDialog
-from import_dialog import BoneMapDialog, ImportTargetsDialog
+from import_dialog import BoneMapDialog, FModelGuideDialog, ImportTargetsDialog, PartsDialog
 import retarget
 
 APP_TITLE = "鳴潮動畫匯入器"
@@ -155,6 +155,11 @@ class MainWindow(QMainWindow):
         character_row.addWidget(self.character_box, 1)
         character_row.addWidget(self.add_fmodel_button)
         character_row.addWidget(self.scan_fmodel_button)
+        self.fmodel_guide_button = QPushButton("?")
+        self.fmodel_guide_button.setFixedWidth(28)
+        self.fmodel_guide_button.setToolTip("FModel 匯出說明：要匯出哪些檔案、怎麼設定")
+        self.fmodel_guide_button.clicked.connect(self.show_fmodel_guide)
+        character_row.addWidget(self.fmodel_guide_button)
 
         self.host_label = QLabel("場上替換宿主")
         self.host_box = QComboBox()
@@ -167,6 +172,10 @@ class MainWindow(QMainWindow):
         host_row.setContentsMargins(0, 0, 0, 0)
         host_row.addWidget(self.host_label)
         host_row.addWidget(self.host_box, 1)
+        self.parts_button = QPushButton("部位…")
+        self.parts_button.setToolTip("某一塊模型的顏色或光影不對、或沒有出現時，在這裡改它算哪個部位，或把它隱藏。")
+        self.parts_button.clicked.connect(self.edit_parts)
+        host_row.addWidget(self.parts_button)
         self.populate_characters(select=lib.settings["character"])
 
         import_row = QHBoxLayout()
@@ -478,6 +487,8 @@ class MainWindow(QMainWindow):
         if not path_str:
             return
         glb_path = Path(path_str)
+        if not self.confirm_export_ok([(glb_path.stem, glb_path)]):
+            return
         dlg = FModelImportDialog(glb_path, self.lib.hosts(), parent=self)
         if dlg.exec() != QDialog.Accepted:
             return
@@ -595,6 +606,11 @@ class MainWindow(QMainWindow):
             self.lib.save()
         found = fmodel_char.discover_fmodel_exports(exports_dir, self.lib.characters)
         new_items = [x for x in found if not x["imported"]]
+        if not found:
+            self.show_error(f"在 {exports_dir} 找不到任何角色模型（R2T1*Md*.glb）。\n請先用 FModel 匯出角色，步驟見「FModel 匯出說明」。")
+            return
+        if new_items and not self.confirm_export_ok([(x["name"], Path(x["glb_path"])) for x in new_items]):
+            return
         if not new_items:
             self.say(f"已掃描 {exports_dir}：共發現 {len(found)} 位 FModel 角色模型，皆已在角色庫中！")
             return
@@ -612,6 +628,35 @@ class MainWindow(QMainWindow):
             self.refresh_table()
             self.say("已一鍵匯入 FModel 角色：" + "、".join(r["character"]["name"] for r in results))
         self.run_job(job, done)
+
+    def confirm_export_ok(self, items) -> bool:
+        """匯入前檢查 FModel 匯出資料夾；有問題就列出來，讓使用者決定要不要繼續。回傳是否繼續。"""
+        lines, fatal = [], False
+        for name, glb_path in items:
+            report = fmodel_char.inspect_export(glb_path)
+            fatal = fatal or report["fatal"]
+            lines += [f"【{name}】{problem}" for problem in report["problems"]]
+        if not lines:
+            return True
+        text = "匯出的資料看起來不完整：\n\n" + "\n".join(lines)
+        if fatal:
+            self.show_error(text + "\n\n無法匯入。步驟見「FModel 匯出說明」。")
+            return False
+        answer = QMessageBox.question(self, APP_TITLE, text + "\n\n仍然要匯入嗎？（可以之後補齊再重新匯入）")
+        return answer == QMessageBox.Yes
+
+    def edit_parts(self) -> None:
+        cid = self.lib.settings["character"]
+        character = self.lib.character(cid)
+        dialog = PartsDialog(character["name"], self.lib.parts_of(cid), fmodel_char.PART_KINDS, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        changed = self.lib.set_part_kinds(cid, dialog.kinds())
+        self.say(f"已更新「{character['name']}」{changed} 塊模型的部位。請重新按「套用到遊戲」，再到遊戲內按 F10。" if changed
+                 else "部位沒有變更。")
+
+    def show_fmodel_guide(self) -> None:
+        FModelGuideDialog(self).exec()
 
     def push_live_placement(self) -> None:
         self.save_settings()

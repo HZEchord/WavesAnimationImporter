@@ -551,6 +551,8 @@ def route_primitives_to_host(primitives: List[dict], host: dict) -> Dict[int, Li
     routed: Dict[int, List[dict]] = {sec["section"]: [] for sec in host["sections"]}
     for prim in primitives:
         kind = prim["kind"]
+        if kind == "hidden":                    # 使用者在「部位」視窗選了不畫
+            continue
         if kind == "star":
             # 星痕特效貼圖因角色星數不同且幾何極小（<30 頂點），不繪製以免破圖
             continue
@@ -864,3 +866,51 @@ def discover_fmodel_exports(exports_root: Path, existing_chars: Optional[List[di
             "imported": bool(already),
         })
     return results
+
+
+def inspect_export(glb_path: Path) -> dict:
+    """匯入前先檢查 FModel 匯出的資料夾是否齊全。
+    回傳 {materials: [{name, kind, has_mi, textures: [角色], missing: [角色]}], problems: [給使用者看的句子], fatal: bool}。"""
+    glb_path = Path(glb_path)
+    report = {"materials": [], "problems": [], "fatal": False}
+    try:
+        glb = GlbReader(glb_path)
+        j = glb.json
+        mesh = j["meshes"][0]
+    except Exception as error:
+        report["problems"].append(f"讀不了這個 .glb：{error}。請確認 FModel 的模型匯出格式選的是 glTF 2.0（binary）。")
+        report["fatal"] = True
+        return report
+    if not j.get("skins"):
+        report["problems"].append("這個模型沒有骨架。請匯出角色的 SkeletalMesh（骨架模型），不是 StaticMesh。")
+        report["fatal"] = True
+    model_dir = glb_path.parent
+    seen = set()
+    for pi, prim in enumerate(mesh["primitives"]):
+        name = j["materials"][prim["material"]]["name"] if "material" in prim else f"Prim{pi}"
+        if name in seen:
+            continue
+        seen.add(name)
+        has_mi = (model_dir / f"{name}.json").is_file()
+        blend_mode, textures = resolve_material_textures(model_dir, name)
+        kind = classify_primitive(name, blend_mode)
+        missing = [role for role in ("diffuse", "normal") if role not in textures]
+        report["materials"].append({"name": name, "kind": kind, "has_mi": has_mi, "textures": sorted(textures), "missing": missing})
+    no_mi = [m["name"] for m in report["materials"] if not m["has_mi"]]
+    no_diffuse = [m["name"] for m in report["materials"] if "diffuse" in m["missing"]]
+    no_normal = [m["name"] for m in report["materials"] if "normal" in m["missing"] and "diffuse" not in m["missing"]
+                 and m["kind"] not in ("bangs", "hair", "face", "eye")]          # 頭髮和臉本來就沒有法線貼圖
+    if not any(model_dir.glob("*.png")):
+        report["problems"].append("資料夾裡沒有任何 .png 貼圖。請在 FModel 設定把貼圖格式設為 PNG，並勾選匯出模型時一併匯出材質與貼圖。")
+    elif no_diffuse:
+        report["problems"].append(f"{len(no_diffuse)} 個材質找不到底色貼圖，匯入後這些部位會是單色：" + "、".join(no_diffuse[:6]))
+    if no_mi:
+        report["problems"].append(f"{len(no_mi)} 個材質沒有對應的 MI_*.json，只能用檔名猜貼圖，部位可能分配錯：" + "、".join(no_mi[:6]))
+    if no_normal:
+        report["problems"].append(f"{len(no_normal)} 個材質沒有法線貼圖，光影會比較平：" + "、".join(no_normal[:6]))
+    return report
+
+
+# 部位種類決定這塊模型畫在宿主的哪個區段（也就是套用哪一種著色）。使用者可在「部位」視窗改。
+PART_KINDS = [("bangs", "瀏海"), ("hair", "頭髮"), ("face", "臉"), ("eye", "眼睛"), ("up", "上身"), ("down", "下身"),
+              ("cloth", "衣物／配件"), ("alpha", "半透明（薄紗、羽毛）"), ("star", "星徽（不畫）"), ("hidden", "隱藏（不畫）")]
