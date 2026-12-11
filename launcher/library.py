@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 import numpy as np
 
-import body_anim, deps, fmodel_char, group_bake, pak_reader, paired_interaction, retarget, vmd_motion, wwmi_mod_import
+import bgm_player, body_anim, deps, face_morph, fmodel_char, group_bake, pak_reader, paired_interaction, retarget, vmd_motion, wwmi_mod_import
 
 FROZEN = getattr(sys, "frozen", False)
 RESOURCE_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
@@ -64,8 +64,9 @@ class Library:
         self.settings = {"wwmi_mods_dir": "", "blender_path": "", "game_dir": "",
                          "fmodel_exports_dir": r"C:\Tools\FModel\Output\Exports",
                          "xxmi_root": "", "setup_done": False, "motion_dirs": [],
-                         "hair_physics": True, "chest_physics": True, "compact_buffers": True, "spawn_enabled": True,
+                         "hair_physics": True, "chest_physics": True, "foot_ik": True, "compact_buffers": True, "spawn_enabled": True,
                          "hide_host": False, "paired_1to1": False, "contact_offset": [0.0, 0.0, 0.0],
+                         "bgm_map": {}, "bgm_volume": 75, "bgm_sync_keys": True,
                          "host_native_pose": {}, "host_pose_action": {},
                          "applied": {}, "slots": {}, "partners": {}, "character": DEFAULT_CHARACTER}
         had_slots = False
@@ -503,6 +504,7 @@ class Library:
             if eff_scale is None and scale_reference_character:
                 eff_scale = retarget.leg_height_scale(source, self.skeleton_of(scale_reference_character), overrides=overrides)
             paired_tag = bool(eff_scale is not None or preserve_origin)
+            eff_foot_ik = bool(self.settings.get("foot_ik", True))
             entries = []
             for c in characters:
                 same = [e for e in self.entries if e["character"] == c and str(e.get("source", "")).lower() == path.name.lower()
@@ -515,6 +517,7 @@ class Library:
                 clip, info = retarget.retarget(
                     source, self.skeleton_of(c), name=path.stem, loop=loop, in_place=in_place,
                     overrides=overrides, fixed_scale=eff_scale, preserve_origin=preserve_origin,
+                    foot_ik=eff_foot_ik,
                 )
                 scale_note = f"1:1鎖定 ×{info['height_scale']:.2f}" if paired_tag else f"尺寸換算 ×{info['height_scale']:.2f}"
                 detail = "，".join(x for x in (note, f"對應 {len(info['mapped'])} 根骨頭", scale_note) if x)
@@ -545,7 +548,7 @@ class Library:
         if suffix == ".json":
             progress("讀取片段 JSON…")
             clip = body_anim.load_clip(path, skeleton)
-            clean = {k: clip[k] for k in ("format", "version", "fps", "frame_count", "loop", "tracks") if k in clip}
+            clean = {k: clip[k] for k in ("format", "version", "fps", "frame_count", "loop", "tracks", "morphs") if k in clip}
             return self._add(clean, clip.get("name") or path.stem, path, "JSON", False, f"{len(clip['tracks'])} 條軌道", character)
         raise ValueError(f"不支援的檔案類型：{suffix}（可匯入 .vmd、.fbx、.json）")
 
@@ -611,6 +614,8 @@ class Library:
                 for key in ("rotation", "translation"):
                     if track.get(key) is not None:
                         track[key] = track[key][first:last]
+            if isinstance(clip.get("morphs"), dict):
+                clip["morphs"] = {ch: vals[first:last] for ch, vals in clip["morphs"].items()}
             clip["frame_count"] = last - first
         # 烘焙結果的快取：片段內容、裁切、循環、頭髮開關、骨架資料或計算程式有變就會換檔名
         sdir = Path(self.character(entry["character"]).get("_skeleton_dir", SKELETON_DIR))
@@ -687,6 +692,48 @@ class Library:
     def set_contact_offset(self, right_cm: float, forward_cm: float, up_cm: float) -> None:
         self.settings["contact_offset"] = [round(float(right_cm), 2), round(float(forward_cm), 2), round(float(up_cm), 2)]
         self.save()
+
+    # ---- 舞蹈 BGM 音訊綁定與槽位音樂查詢 -----------------------------------------------------------
+    def bgm_for_source(self, source_name_or_path: str) -> Optional[Path]:
+        key = bgm_player.normalize_bgm_key(source_name_or_path)
+        if not key:
+            return None
+        table = self.settings.get("bgm_map") or {}
+        mapped = table.get(key)
+        if mapped == "__none__":
+            return None
+        if mapped:
+            mp = Path(mapped)
+            if mp.is_file():
+                return mp
+        return bgm_player.find_matching_bgm(source_name_or_path, self.motion_dirs())
+
+    def set_bgm_for_source(self, source_name_or_path: str, audio_path: Optional[Path]) -> None:
+        key = bgm_player.normalize_bgm_key(source_name_or_path)
+        if not key:
+            return
+        table = dict(self.settings.get("bgm_map") or {})
+        if audio_path is None:
+            table[key] = "__none__"
+        else:
+            table[key] = str(Path(audio_path).resolve())
+        self.settings["bgm_map"] = table
+        self.save()
+
+    def bgm_for_slot(self, host_id: str, slot: int) -> Tuple[Optional[Path], bool]:
+        """查詢指定槽位（1..9）對應的舞蹈 BGM 與循環設定。優先檢查面前生成角色，其次檢查主控角色。"""
+        host_id = host_id or self.settings["character"]
+        candidates_cid = [p["character"] for p in self.partners_of(host_id)] + [host_id]
+        for cid in candidates_cid:
+            slots = self.slots_of(cid)
+            if not slots:
+                continue
+            target_slot = slot if slot in slots else min(slots)
+            entry = self.get(slots[target_slot])
+            bgm = self.bgm_for_source(entry.get("source") or entry["name"])
+            if bgm is not None:
+                return bgm, bool(entry.get("loop", True))
+        return None, True
 
     # ---- 配對舞台預設集與 ZIP 匯出入（對標 EAI pair_zip）-------------------------------------------
     def save_stage_pair(self, name: str, host_id: str = "") -> dict:
@@ -901,7 +948,28 @@ class Library:
                     "in_place": True,
                     "loop": True,
                 })
+        if "__builtin_idle__" not in own_sources:
+            choices.insert(0, {
+                "token": "builtin:idle",
+                "kind": "builtin",
+                "name": "自然呼吸待機",
+                "label": "🌸 自然呼吸待機　[內建放鬆站姿 · 免動作檔適合雙人互動]",
+                "source": "__builtin_idle__",
+                "in_place": True,
+                "loop": True,
+            })
         return choices
+
+    def ensure_builtin_idle(self, character_id: str) -> str:
+        existing = next(
+            (e["id"] for e in self.entries_of(character_id) if e.get("source") == "__builtin_idle__"),
+            "",
+        )
+        if existing:
+            return existing
+        clip = paired_interaction.generate_natural_idle_clip(self.skeleton_of(character_id))
+        entry = self._add(clip, "自然呼吸待機", Path("__builtin_idle__"), "內建", True, "內建放鬆呼吸站姿", character_id)
+        return entry["id"]
 
     def resolve_motion_token(self, character_id: str, token: str, in_place: bool = True, loop: bool = True,
                              progress: Progress = print, paired_1to1: bool = False,
@@ -910,6 +978,8 @@ class Library:
         若為原始動作檔則自動重定向匯入；若為內建互動姿勢或 native 則回傳空字串交由 apply_character 處理。"""
         if not token or token == "native" or paired_interaction.is_pose_token(token):
             return ""
+        if token == "builtin:idle":
+            return self.ensure_builtin_idle(character_id)
         if token.startswith("clip:"):
             cid = token[5:]
             entry = self.get(cid)
@@ -956,7 +1026,7 @@ class Library:
                 if avail:
                     self.set_slot(avail[0]["id"], 1)
                 else:
-                    raise RuntimeError(f"同框夥伴「{self.character(p['character'])['name']}」還沒有動畫放進槽位。")
+                    self.set_slot(self.ensure_builtin_idle(p["character"]), 1)
         pose_action = self.host_pose_action_of(character_id) if (not character.get("custom_mesh") and bool(partners)) else ""
         keep_native = (not pose_action) and self.host_keeps_native_pose(character_id) and not character.get("custom_mesh") and bool(partners)
         slots = self.slots_of(character_id)
@@ -966,6 +1036,11 @@ class Library:
         self.prewarm(prewarm_ids, progress)
         progress("載入動畫…")
         skeleton = self.skeleton_of(character["id"])
+        game_dir = self.resolve_game_dir()
+        if skeleton.custom_mesh:
+            face_morph.ensure_character_morph_buffers(
+                character["id"], skeleton.mesh_dir, SKELETON_DIR, game_dir=game_dir, tools_dir=self.data_dir / "bin"
+            )
         stage = self.data_dir / "stage" / character["mod_name"]
         clips = {}
         if pose_action:
@@ -1023,16 +1098,17 @@ class Library:
             actors = []
             for p in partners:
                 p_skeleton = self.skeleton_of(p["character"])
-                if not self.slots_of(p["character"]):
-                    # 若生成角色尚未指定槽位動畫，自動檢查其動畫庫是否有片段並掛上槽位 1；若連片段都沒有則提示
-                    avail = self.entries_of(p["character"])
-                    if avail:
-                        self.set_slot(avail[0]["id"], 1)
-                    else:
-                        raise RuntimeError(f"同框夥伴「{self.character(p['character'])['name']}」還沒有動畫放進槽位。")
+                if p_skeleton.custom_mesh:
+                    face_morph.ensure_character_morph_buffers(
+                        p["character"], p_skeleton.mesh_dir, SKELETON_DIR, game_dir=game_dir, tools_dir=self.data_dir / "bin"
+                    )
                 p_clips = {}
                 for slot, cid in self.slots_of(p["character"]).items():
-                    p_clips[slot] = self.clip_for_bake(cid, p_skeleton)
+                    pc = self.clip_for_bake(cid, p_skeleton)
+                    if pose_action:
+                        pc["_gentle_smile"] = 0.22
+                        pc["_gaze_yaw"] = paired_interaction.compute_partner_gaze_yaw(skeleton, p_skeleton, pc, p)
+                    p_clips[slot] = pc
                 actors.append({
                     "skeleton": p_skeleton,
                     "name": self.character(p["character"])["name"],

@@ -191,9 +191,185 @@ def leg_height_scale(source: dict, skeleton: Skeleton, overrides: Optional[Dict[
     return float(target_leg / source_leg)
 
 
+def _solve_foot_locking_ik(
+    skeleton: Skeleton,
+    world: np.ndarray,
+    local: np.ndarray,
+    frames: np.ndarray,
+    rest: np.ndarray,
+    mapping: Dict[str, int],
+    s_up: np.ndarray,
+    target_basis: np.ndarray,
+    leg_ratio: float,
+    height_scale: float,
+    in_place: bool,
+) -> None:
+    """對雙腿執行防穿地高度夾制、跨身高骨盆高度補償與水平防滑步鎖定（雙骨解析 Leg IK）。"""
+    tidx = skeleton.index
+    tbind_pos = skeleton.bind[:, :3, 3]
+    c_basis = canonical_world_basis(target_basis)
+    c_up = c_basis[:, 1]
+    t_fwd = target_basis[:, 2]
+    F = world.shape[0]
+    pelvis_index = tidx["Bip001Pelvis"]
+
+    goals: Dict[str, np.ndarray] = {}
+    stance_weights: Dict[str, np.ndarray] = {}
+    leg_indices: Dict[str, tuple] = {}
+
+    for side in ("L", "R"):
+        th_n, ca_n, fo_n = f"Bip001{side}Thigh", f"Bip001{side}Calf", f"Bip001{side}Foot"
+        if th_n not in tidx or ca_n not in tidx or fo_n not in tidx or fo_n not in mapping:
+            continue
+        th_i, ca_i, fo_i = tidx[th_n], tidx[ca_n], tidx[fo_n]
+        if skeleton.parents[ca_i] != th_i or skeleton.parents[fo_i] != ca_i:
+            continue
+        leg_indices[side] = (th_i, ca_i, fo_i)
+        s_fo = mapping[fo_n]
+        s_pos = frames[:, s_fo, :3, 3]
+        s_h = ((s_pos - rest[s_fo, :3, 3]) @ s_up) * leg_ratio
+        s_vel = np.zeros(F, dtype=np.float64)
+        if F > 1:
+            s_vel[1:] = np.linalg.norm(s_pos[1:] - s_pos[:-1], axis=1) * abs(height_scale)
+            s_vel[0] = s_vel[1]
+
+        t_floor = float(tbind_pos[fo_i] @ c_up)
+        cur_a = world[:, fo_i, :3, 3]
+        t_h = (cur_a @ c_up) - t_floor
+
+        w_stance = np.clip((3.5 - np.abs(s_h)) / 2.5, 0.0, 1.0)
+        want_h = (1.0 - w_stance) * t_h + w_stance * np.maximum(0.0, s_h)
+        not_buried = s_h >= -0.8
+        want_h = np.where(not_buried, np.maximum(want_h, np.minimum(0.0, s_h)), want_h)
+
+        horiz = cur_a - (cur_a @ c_up)[:, None] * c_up[None, :]
+        if not in_place and F >= 4:
+            planted = (np.abs(s_h) < 2.5) & (s_vel < 0.45)
+            f_cursor = 0
+            while f_cursor < F:
+                if not planted[f_cursor]:
+                    f_cursor += 1
+                    continue
+                end_c = f_cursor
+                while end_c + 1 < F and planted[end_c + 1]:
+                    end_c += 1
+                span_len = end_c - f_cursor + 1
+                if span_len >= 3:
+                    anchor_xy = np.mean(horiz[f_cursor:end_c + 1], axis=0)
+                    ew = np.ones(span_len, dtype=np.float64)
+                    if f_cursor > 0:
+                        ew[0] = 0.45
+                        if span_len > 3:
+                            ew[1] = 0.80
+                    if end_c < F - 1:
+                        ew[-1] = min(ew[-1], 0.45)
+                        if span_len > 3:
+                            ew[-2] = min(ew[-2], 0.80)
+                    horiz[f_cursor:end_c + 1] = (
+                        horiz[f_cursor:end_c + 1] * (1.0 - ew[:, None]) + anchor_xy[None, :] * ew[:, None]
+                    )
+                f_cursor = end_c + 1
+
+        goals[side] = horiz + ((t_floor + want_h)[:, None] * c_up[None, :])
+        stance_weights[side] = w_stance
+
+    if not leg_indices:
+        return
+
+    # 若跨身高 1:1 縮放導致骨盆過高、支撐腳懸空搆不到地面，平滑下調骨盆高度以確保雙腳踏實踩地
+    pelvis_drop = np.zeros(F, dtype=np.float64)
+    for side, (th_i, ca_i, fo_i) in leg_indices.items():
+        L1 = float(np.linalg.norm(tbind_pos[ca_i] - tbind_pos[th_i]))
+        L2 = float(np.linalg.norm(tbind_pos[fo_i] - tbind_pos[ca_i]))
+        max_reach = max(L1 + L2 - 0.35, 1.0)
+        hip_to_goal = world[:, th_i, :3, 3] - goals[side]
+        cur_vert = hip_to_goal @ c_up
+        horiz_vec = hip_to_goal - cur_vert[:, None] * c_up[None, :]
+        horiz_sq = np.sum(horiz_vec * horiz_vec, axis=1)
+        avail_vert = np.sqrt(np.maximum(max_reach * max_reach - horiz_sq, 1.0))
+        excess = np.maximum(0.0, cur_vert - avail_vert) * stance_weights[side]
+        pelvis_drop = np.maximum(pelvis_drop, excess)
+
+    if float(np.max(pelvis_drop)) > 1e-3:
+        if F >= 3:
+            padded = np.pad(pelvis_drop, (1, 1), mode="edge")
+            pelvis_drop = 0.25 * padded[:-2] + 0.50 * padded[1:-1] + 0.25 * padded[2:]
+        world[:, pelvis_index, :3, 3] -= pelvis_drop[:, None] * c_up[None, :]
+        p_pel = skeleton.parents[pelvis_index]
+        local[:, pelvis_index] = (
+            np.linalg.inv(world[:, p_pel]) @ world[:, pelvis_index] if p_pel >= 0 else world[:, pelvis_index].copy()
+        )
+        for i in range(pelvis_index + 1, len(skeleton.names)):
+            p = skeleton.parents[i]
+            world[:, i] = local[:, i] if p < 0 else world[:, p] @ local[:, i]
+
+    # 雙骨解析 Leg IK（Thigh -> Calf -> Foot）
+    for side, (th_i, ca_i, fo_i) in leg_indices.items():
+        goal = goals[side]
+        r_foot_orig = world[:, fo_i, :3, :3].copy()
+        H = world[:, th_i, :3, 3]
+        K0 = world[:, ca_i, :3, 3]
+        A0 = world[:, fo_i, :3, 3]
+        if float(np.max(np.linalg.norm(goal - A0, axis=1))) <= 1e-3:
+            continue
+
+        v1_0 = K0 - H
+        v2_0 = A0 - K0
+        L1 = float(np.mean(np.linalg.norm(v1_0, axis=1)))
+        L2 = float(np.mean(np.linalg.norm(v2_0, axis=1)))
+        diff = goal - H
+        d_raw = np.linalg.norm(diff, axis=1, keepdims=True)
+        min_d = abs(L1 - L2) + 0.4
+        max_d = max(min_d + 0.4, L1 + L2 - 0.25)
+        d = np.clip(d_raw, min_d, max_d)
+        dir_ha = diff / np.maximum(d_raw, 1e-6)
+        A_tgt = H + dir_ha * d
+
+        cos_alpha = np.clip((L1 * L1 + d[:, 0] ** 2 - L2 * L2) / np.maximum(2.0 * L1 * d[:, 0], 1e-6), -1.0, 1.0)
+        sin_alpha = np.sqrt(np.maximum(0.0, 1.0 - cos_alpha ** 2))
+
+        dir_0 = (A0 - H) / np.maximum(np.linalg.norm(A0 - H, axis=1, keepdims=True), 1e-6)
+        fk_pole = v1_0 - dir_0 * np.sum(v1_0 * dir_0, axis=1, keepdims=True)
+        pole_hint = fk_pole + (0.08 * L1) * t_fwd[None, :]
+        pole_perp = pole_hint - dir_ha * np.sum(pole_hint * dir_ha, axis=1, keepdims=True)
+        degen = np.linalg.norm(pole_perp, axis=1) < 1e-4
+        if np.any(degen):
+            alt = t_fwd[None, :] - dir_ha * np.sum(t_fwd[None, :] * dir_ha, axis=1, keepdims=True)
+            pole_perp[degen] = alt[degen]
+        pole_perp = pole_perp / np.maximum(np.linalg.norm(pole_perp, axis=1, keepdims=True), 1e-8)
+
+        K_tgt = H + dir_ha * (L1 * cos_alpha)[:, None] + pole_perp * (L1 * sin_alpha)[:, None]
+
+        u_v1 = v1_0 / np.maximum(np.linalg.norm(v1_0, axis=1, keepdims=True), 1e-8)
+        u_kt = (K_tgt - H) / np.maximum(np.linalg.norm(K_tgt - H, axis=1, keepdims=True), 1e-8)
+        r_d1 = shortest_arc(u_v1, u_kt)
+        w_th = world[:, th_i].copy()
+        w_th[:, :3, :3] = r_d1 @ world[:, th_i, :3, :3]
+        world[:, th_i] = w_th
+        p_th = skeleton.parents[th_i]
+        local[:, th_i] = np.linalg.inv(world[:, p_th]) @ w_th if p_th >= 0 else w_th
+
+        w_ca_pre = w_th @ local[:, ca_i]
+        w_fo_pre = w_ca_pre @ local[:, fo_i]
+        v2_pre = w_fo_pre[:, :3, 3] - w_ca_pre[:, :3, 3]
+        u_v2 = v2_pre / np.maximum(np.linalg.norm(v2_pre, axis=1, keepdims=True), 1e-8)
+        u_at = (A_tgt - w_ca_pre[:, :3, 3]) / np.maximum(np.linalg.norm(A_tgt - w_ca_pre[:, :3, 3], axis=1, keepdims=True), 1e-8)
+        r_d2 = shortest_arc(u_v2, u_at)
+        w_ca = w_ca_pre.copy()
+        w_ca[:, :3, :3] = r_d2 @ w_ca_pre[:, :3, :3]
+        world[:, ca_i] = w_ca
+        local[:, ca_i] = np.linalg.inv(w_th) @ w_ca
+
+        w_fo = (w_ca @ local[:, fo_i]).copy()
+        w_fo[:, :3, :3] = r_foot_orig
+        world[:, fo_i] = w_fo
+        local[:, fo_i] = np.linalg.inv(w_ca) @ w_fo
+
+
 def retarget(source: dict, skeleton: Skeleton, name: str = "clip", loop: bool = True, in_place: bool = False,
              align_directions: bool = True, overrides: Optional[Dict[str, str]] = None,
-             fixed_scale: Optional[float] = None, preserve_origin: bool = False) -> dict:
+             fixed_scale: Optional[float] = None, preserve_origin: bool = False,
+             foot_ik: bool = False) -> dict:
     """source: {names, parents, rest (N,4,4), frames (F,N,4,4), fps}。回傳 clip dict 與診斷資訊。"""
     names = [str(n) for n in source["names"]]
     rest, frames = np.asarray(source["rest"], dtype=np.float64), np.asarray(source["frames"], dtype=np.float64)
@@ -261,6 +437,21 @@ def retarget(source: dict, skeleton: Skeleton, name: str = "clip", loop: bool = 
                 local[:, i] = w
         world[:, i] = w
 
+    if foot_ik:
+        _solve_foot_locking_ik(
+            skeleton=skeleton,
+            world=world,
+            local=local,
+            frames=frames,
+            rest=rest,
+            mapping=mapping,
+            s_up=s_up,
+            target_basis=target_basis,
+            leg_ratio=float(target_leg / source_leg),
+            height_scale=float(height_scale),
+            in_place=bool(in_place),
+        )
+
     tracks = {}
     for i in sorted(world_rot):
         quats = np.array([matrix_to_quat(local[f, i, :3, :3]) for f in range(F)])
@@ -274,6 +465,24 @@ def retarget(source: dict, skeleton: Skeleton, name: str = "clip", loop: bool = 
 
     clip = {"format": FORMAT_NAME, "version": 1, "name": name, "fps": float(source["fps"]), "loop": bool(loop),
             "frame_count": F, "tracks": tracks}
+    morphs_out: Dict[str, List[float]] = {}
+    raw_morphs = source.get("morphs")
+    if isinstance(raw_morphs, dict):
+        for ch, arr in raw_morphs.items():
+            v = np.clip(np.asarray(arr, dtype=np.float64).ravel(), 0.0, 1.0)
+            if len(v) == F and float(np.max(v)) > 1e-4:
+                morphs_out[str(ch)] = v.round(4).tolist()
+    if "A" not in morphs_out:
+        jaw_idx = next((i for i, nm in enumerate(names) if normalize_name(nm) in ("jaw", "chin", "顎")), -1)
+        if jaw_idx >= 0:
+            j_delta = rotation_of(frames[:, jaw_idx]) @ rotation_of(rest[jaw_idx]).T
+            tr = np.clip(np.trace(j_delta, axis1=1, axis2=2), -1.0, 3.0)
+            ang_deg = np.degrees(np.arccos(np.clip(0.5 * (tr - 1.0), -1.0, 1.0)))
+            jaw_a = np.clip((ang_deg - 1.5) / 22.0, 0.0, 1.0)
+            if float(np.max(jaw_a)) > 0.02:
+                morphs_out["A"] = jaw_a.round(4).tolist()
+    if morphs_out:
+        clip["morphs"] = morphs_out
     info = {"mapped": {t: names[s] for t, s in mapping.items()}, "height_scale": float(height_scale),
             "conversion_det": float(np.linalg.det(conversion)),
             "unmapped_source": [nm for i, nm in enumerate(names) if i not in set(mapping.values())]}

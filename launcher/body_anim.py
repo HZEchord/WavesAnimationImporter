@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import shutil
 import struct
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -36,6 +37,8 @@ MAX_FRAMES = 18000
 DRIVEN_PREFIX = "Bip001"   # 由動畫驅動的骨頭；其餘（頭髮、衣襬）視為物理骨，跟隨錨點
 MOD_NAME = "WuWaBodyAnim"
 ARM_MOD_NAME = "WuWaLoungeArmRaise"
+_RES_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+FACE_SHADER_FILE = _RES_ROOT / "mod" / MOD_NAME / "Shaders" / "FaceMorphOverride.hlsl"
 
 
 def quat_to_matrix(q: np.ndarray) -> np.ndarray:
@@ -297,6 +300,19 @@ def _segment_distance(point: np.ndarray, a: np.ndarray, b: np.ndarray):
     return np.linalg.norm(point - nearest, axis=1), nearest
 
 
+def _orthonormalize_batch(mats: np.ndarray) -> None:
+    """原地正交化任意維度 (..., 4, 4) 剛體矩陣的前三欄旋轉基底（與 _blend_matrix 數學完全等價）。"""
+    x = mats[..., :3, 0]
+    x = x / np.maximum(np.linalg.norm(x, axis=-1, keepdims=True), 1e-12)
+    y = mats[..., :3, 1]
+    y = y - x * np.sum(y * x, axis=-1, keepdims=True)
+    y = y / np.maximum(np.linalg.norm(y, axis=-1, keepdims=True), 1e-12)
+    z = np.cross(x, y)
+    mats[..., :3, 0] = x
+    mats[..., :3, 1] = y
+    mats[..., :3, 2] = z
+
+
 def simulate_springs(skeleton: "Skeleton", world: np.ndarray, fps: float, loop: bool, collide: bool = True) -> np.ndarray:
     names, parents = skeleton.names, skeleton.parents
     bones = [i for i, n in enumerate(names)
@@ -313,8 +329,10 @@ def simulate_springs(skeleton: "Skeleton", world: np.ndarray, fps: float, loop: 
     steps = max(1, int(round(SPRING_SUBSTEPS * 30.0 / fps)))
     per = 1.0 / (steps * fps / 30.0)                      # 一小步相當於幾個 1/30 秒
     dt = 1.0 / (fps * steps)
+
     def reach(i):                                         # 從這根骨頭往下最長還有多長
         return max((np.linalg.norm(skeleton.local_bind[c, :3, 3]) + reach(c) for c in children[i]), default=0.0)
+
     chain_length = {}
     for i in bones:                                       # bones 依骨架順序，父骨一定先出現
         chain_length[i] = chain_length[parents[i]] if parents[i] in physics else reach(i)
@@ -345,23 +363,27 @@ def simulate_springs(skeleton: "Skeleton", world: np.ndarray, fps: float, loop: 
         setup.append((i, parents[i], skeleton.local_bind[i], pivot_local, tail, length,
                       1 - (1 - stiffness) ** per, (1 - params["drag"]) ** per, params["gravity"] * dt * dt,
                       np.cos(np.radians(params["max_angle"])), np.sin(np.radians(params["max_angle"])),
-                      skeleton.bind[parents[i], :3, :3].T, params.get("thickness", 0.0), translate_tip))
+                      skeleton.bind[parents[i], :3, :3].T @ GRAVITY_DIR, params.get("thickness", 0.0), translate_tip))
     if not setup:
         return world
-    # 依骨架拓撲順序排列：若某根不模擬的子骨（例如掛在短髮或飄帶下的掛點／飄帶）其祖先有模擬，也要沿父骨同步世界矩陣
+
+    # 依拓撲深度分層（同層骨頭彼此獨立，可整層以 NumPy 批次向量化解算）
     setup_by_bone = {item[0]: item for item in setup}
     affected = set(setup_by_bone)
-    ordered_ops = []
+    layer_of: Dict[int, int] = {}
     for j in range(len(names)):
-        if j in setup_by_bone:
-            ordered_ops.append((True, setup_by_bone[j]))
-        elif parents[j] >= 0 and parents[j] in affected:
+        if j in setup_by_bone or (parents[j] >= 0 and parents[j] in affected):
             affected.add(j)
-            ordered_ops.append((False, j))
-    driven_parents = sorted({p for _, p, *_ in setup if p not in affected})
-    # 身體碰撞體：膠囊兩端在每一幀的位置 (F, K, 3)。身體骨不受模擬影響，可先算好。
+            p = parents[j]
+            layer_of[j] = (layer_of[p] + 1) if p in affected else 0
+    all_affected_idx = np.array(sorted(affected), dtype=np.int32)
+    driven_parents = np.array(sorted({p for _, p, *_ in setup if p not in affected}), dtype=np.int32)
+
     capsules = skeleton.colliders if collide else []
-    if capsules:
+    has_caps = bool(capsules)
+    pair_radius: Dict[int, np.ndarray] = {}
+    mid_radius: Dict[int, np.ndarray] = {}
+    if has_caps:
         cap_bone = [skeleton.index[c["bone"]] for c in capsules]
         cap_m = rigid[:, cap_bone]
         cap_a = np.einsum("fkij,kj->fki", cap_m[..., :3, :3], np.array([c["a"] for c in capsules])) + cap_m[..., :3, 3]
@@ -370,89 +392,210 @@ def simulate_springs(skeleton: "Skeleton", world: np.ndarray, fps: float, loop: 
         bind_m = skeleton.bind[cap_bone]
         bind_a = np.einsum("kij,kj->ki", bind_m[:, :3, :3], np.array([c["a"] for c in capsules])) + bind_m[:, :3, 3]
         bind_b = np.einsum("kij,kj->ki", bind_m[:, :3, :3], np.array([c["b"] for c in capsules])) + bind_m[:, :3, 3]
-        # 每根骨頭對每個碰撞體的有效半徑：不超過綁定姿勢時的距離，這樣靜止時不會被推開、髮型不變形
-        pair_radius = {}
-        # 髮束本身有粗細（thickness），所以半徑要加上它。除了尾端，也檢查骨頭中段，免得手臂從兩個節點之間穿過。
-        mid_radius = {}
-        for i, p, lb, pivot_local, tail, length, *rest in setup:
+        for i, p, _lb, pivot_local, tail, length, *rest in setup:
             thick = cap_r + rest[-2]
             root = skeleton.bind[p, :3, :3] @ pivot_local + skeleton.bind[p, :3, 3]
             tip = skeleton.bind[i, :3, :3] @ tail * length + root
             pair_radius[i] = np.minimum(thick, np.maximum(_segment_distance(tip, bind_a, bind_b)[0] - COLLISION_MARGIN, 0.0))
             mid_radius[i] = np.minimum(thick, np.maximum(_segment_distance((root + tip) / 2, bind_a, bind_b)[0] - COLLISION_MARGIN, 0.0))
-    cur, prev, state = {}, {}, {}
+
+    max_layer = max(layer_of.values())
+    layers = []
+    for lv in range(max_layer + 1):
+        pass_b = np.array([j for j, l in layer_of.items() if l == lv and j not in setup_by_bone], dtype=np.int32)
+        pass_p = np.array([parents[j] for j in pass_b], dtype=np.int32) if len(pass_b) else np.empty(0, dtype=np.int32)
+        pass_lb = skeleton.local_bind[pass_b] if len(pass_b) else np.empty((0, 4, 4), dtype=np.float64)
+
+        items = [setup_by_bone[j] for j, l in layer_of.items() if l == lv and j in setup_by_bone]
+        if items:
+            b_idx = np.array([it[0] for it in items], dtype=np.int32)
+            p_idx = np.array([it[1] for it in items], dtype=np.int32)
+            pr = np.stack([pair_radius[it[0]] for it in items], axis=0) if has_caps else None
+            mr = np.stack([mid_radius[it[0]] for it in items], axis=0) if has_caps else None
+            cap_cols = np.flatnonzero(np.any((pr > 0.0) | (mr > 0.0), axis=0)) if (pr is not None and mr is not None) else np.empty(0, dtype=np.int32)
+            pr_sub = np.ascontiguousarray(pr[:, cap_cols]) if (pr is not None and len(cap_cols)) else None
+            mr_sub = np.ascontiguousarray(mr[:, cap_cols]) if (mr is not None and len(cap_cols)) else None
+            sim_pack = {
+                "b_idx": b_idx,
+                "p_idx": p_idx,
+                "rows": np.arange(len(items), dtype=np.int32),
+                "eye3": np.eye(3, dtype=np.float64)[None, :, :],
+                "k_buf": np.zeros((len(items), 3, 3), dtype=np.float64),
+                "lb_rot": np.stack([it[2][:3, :3] for it in items], axis=0),
+                "pivot_col": np.stack([it[3] for it in items], axis=0)[..., None],
+                "tail_col": np.stack([it[4] for it in items], axis=0)[..., None],
+                "length": np.array([it[5] for it in items], dtype=np.float64)[:, None],
+                "stiff": np.array([it[6] for it in items], dtype=np.float64)[:, None],
+                "keep": np.array([it[7] for it in items], dtype=np.float64)[:, None],
+                "grav": np.array([it[8] for it in items], dtype=np.float64)[:, None],
+                "cos_max": np.array([it[9] for it in items], dtype=np.float64),
+                "sin_max": np.array([it[10] for it in items], dtype=np.float64),
+                "p_bind_grav_col": np.stack([it[11] for it in items], axis=0)[..., None],
+                "trans_tip": np.array([it[13] for it in items], dtype=bool)[:, None],
+                "cap_cols": cap_cols,
+                "pair_rad": pr_sub,
+                "pair_rad_sq": (pr_sub * pr_sub) if pr_sub is not None else None,
+                "mid_rad": mr_sub,
+                "mid_rad_sq": (mr_sub * mr_sub) if mr_sub is not None else None,
+                "cur": None,
+                "prev": None,
+            }
+        else:
+            sim_pack = None
+        layers.append((pass_b, pass_p, pass_lb, sim_pack))
+
     frames = world.shape[0]
-    for cycle in range(2 if loop else 1):                 # 循環動畫先空跑一圈，讓接點連續
-        for f in range(frames):
-            before = rigid[f - 1] if (f > 0 or (loop and cycle > 0)) else rigid[f]
-            for step in range(1, steps + 1):
-                t = step / steps
-                for p in driven_parents:
-                    state[p] = rigid[f, p] if step == steps else _blend_matrix(before[p], rigid[f, p], t)
-                if capsules:
-                    g = f - 1 if (f > 0 or (loop and cycle > 0)) else f
-                    seg_a = cap_a[g] * (1 - t) + cap_a[f] * t
-                    seg_b = cap_b[g] * (1 - t) + cap_b[f] * t
-                for is_sim, op in ordered_ops:
-                    if not is_sim:
-                        state[op] = state[parents[op]] @ skeleton.local_bind[op]
+    if loop:
+        # 彈簧阻尼在 ~4 秒（120 幀）內衰減超過 1e-12 已完全收斂，長舞蹈無須空跑整首第一圈
+        warmup_n = min(frames, max(int(round(4.0 * fps)), 120))
+        f_sched = np.concatenate([np.arange(frames - warmup_n, frames, dtype=np.int32), np.arange(frames, dtype=np.int32)])
+        prev_sched = (f_sched - 1) % frames
+        if warmup_n == frames:
+            prev_sched[0] = f_sched[0]
+        record_start = warmup_n
+    else:
+        f_sched = np.arange(frames, dtype=np.int32)
+        prev_sched = np.maximum(f_sched - 1, 0)
+        record_start = 0
+
+    state = np.tile(np.eye(4, dtype=np.float64), (len(names), 1, 1))
+    t_grid = (np.arange(1, steps + 1, dtype=np.float64) / steps)[None, :, None, None, None]
+    t_cap = (np.arange(1, steps + 1, dtype=np.float64) / steps)[None, :, None, None]
+    total_sched = len(f_sched)
+    chunk_sz = 256
+
+    for c_start in range(0, total_sched, chunk_sz):
+        c_end = min(c_start + chunk_sz, total_sched)
+        f_c = f_sched[c_start:c_end]
+        g_c = prev_sched[c_start:c_end]
+
+        if len(driven_parents):
+            da = rigid[g_c][:, None, driven_parents]
+            db = rigid[f_c][:, None, driven_parents]
+            d_sub = da * (1.0 - t_grid) + db * t_grid
+            if steps > 1:
+                _orthonormalize_batch(d_sub[:, :-1])
+            d_sub[:, -1] = rigid[f_c][:, driven_parents]
+        else:
+            d_sub = None
+
+        if has_caps:
+            sa_sub = cap_a[g_c][:, None] * (1.0 - t_cap) + cap_a[f_c][:, None] * t_cap
+            sb_sub = cap_b[g_c][:, None] * (1.0 - t_cap) + cap_b[f_c][:, None] * t_cap
+
+        for ci in range(c_end - c_start):
+            for s_idx in range(steps):
+                if d_sub is not None:
+                    state[driven_parents] = d_sub[ci, s_idx]
+                if has_caps:
+                    seg_a = sa_sub[ci, s_idx]
+                    seg_b = sb_sub[ci, s_idx]
+                    ab = seg_b - seg_a
+                    inv_ab2 = 1.0 / np.maximum(np.sum(ab * ab, axis=1), 1e-9)
+
+                for pass_b, pass_p, pass_lb, sp in layers:
+                    if len(pass_b):
+                        state[pass_b] = state[pass_p] @ pass_lb
+                    if sp is None:
                         continue
-                    (i, p, lb, pivot_local, tail, length, stiffness, keep, gravity,
-                     cos_max, sin_max, parent_bind_inv, _thick, translate_tip) = op
-                    parent = state[p]
-                    head = parent[:3, :3] @ pivot_local + parent[:3, 3]
-                    rest_rot = parent[:3, :3] @ lb[:3, :3]
-                    rest_dir = rest_rot @ tail
-                    rest_tail = head + rest_dir * length
-                    if i not in cur:
-                        cur[i] = prev[i] = rest_tail
-                    tilt = parent[:3, :3] @ parent_bind_inv   # 父骨相對綁定姿勢轉了多少
-                    pull = (GRAVITY_DIR - tilt @ GRAVITY_DIR) * gravity
-                    nxt = cur[i] + (cur[i] - prev[i]) * keep + (rest_tail - cur[i]) * stiffness + pull
-                    if capsules:                             # 落在身體裡就沿最近方向推到表面
+                    p_mat = state[sp["p_idx"]]
+                    p_rot = p_mat[:, :3, :3]
+                    head = (p_rot @ sp["pivot_col"])[:, :, 0] + p_mat[:, :3, 3]
+                    rest_rot = p_rot @ sp["lb_rot"]
+                    rest_dir = (rest_rot @ sp["tail_col"])[:, :, 0]
+                    len_col = sp["length"]
+                    rest_tail = head + rest_dir * len_col
+                    if sp["cur"] is None:
+                        sp["cur"] = rest_tail.copy()
+                        sp["prev"] = rest_tail.copy()
+                    cur = sp["cur"]
+                    prev = sp["prev"]
+
+                    tilt_g = (p_rot @ sp["p_bind_grav_col"])[:, :, 0]
+                    pull = (GRAVITY_DIR[None, :] - tilt_g) * sp["grav"]
+                    nxt = cur + (cur - prev) * sp["keep"] + (rest_tail - cur) * sp["stiff"] + pull
+
+                    if has_caps and len(sp["cap_cols"]):
+                        cc = sp["cap_cols"]
+                        c_seg_a = seg_a[cc]
+                        c_ab = ab[cc]
+                        c_inv_ab2 = inv_ab2[cc]
+                        pr = sp["pair_rad"]
+                        pr_sq = sp["pair_rad_sq"]
+                        mr = sp["mid_rad"]
+                        mr_sq = sp["mid_rad_sq"]
+                        rows = sp["rows"]
                         for _ in range(4):
                             moved = False
-                            distance, nearest = _segment_distance(nxt, seg_a, seg_b)
-                            depth = pair_radius[i] - distance
-                            k = int(np.argmax(depth))
-                            if depth[k] > 0:
-                                away = nxt - nearest[k]
-                                away = away / distance[k] if distance[k] > 1e-6 else rest_dir
-                                offset = nearest[k] + away * pair_radius[i][k] - head
-                                nxt = head + offset / max(np.linalg.norm(offset), 1e-6) * length   # 維持骨頭長度
-                                moved = True
-                            # 中段也不能在身體裡：把尾端推開兩倍的深度，免得手臂從兩個節點之間穿過
-                            middle = (head + nxt) / 2
-                            distance, nearest = _segment_distance(middle, seg_a, seg_b)
-                            depth = mid_radius[i] - distance
-                            k = int(np.argmax(depth))
-                            if depth[k] > 0:
-                                away = middle - nearest[k]
-                                away = away / distance[k] if distance[k] > 1e-6 else rest_dir
-                                offset = nxt + away * (2.0 * depth[k]) - head
-                                nxt = head + offset / max(np.linalg.norm(offset), 1e-6) * length
-                                moved = True
+                            t_seg = np.clip(np.sum((nxt[:, None, :] - c_seg_a[None, :, :]) * c_ab[None, :, :], axis=2) * c_inv_ab2[None, :], 0.0, 1.0)
+                            near = c_seg_a[None, :, :] + c_ab[None, :, :] * t_seg[:, :, None]
+                            d_vec = nxt[:, None, :] - near
+                            dist_sq = np.sum(d_vec * d_vec, axis=2)
+                            if np.any(dist_sq < pr_sq):
+                                dist = np.sqrt(dist_sq)
+                                pen = pr - dist
+                                kb = np.argmax(pen, axis=1)
+                                b_pen = pen[rows, kb]
+                                hit = b_pen > 0.0
+                                if np.any(hit):
+                                    h_near = near[rows[hit], kb[hit]]
+                                    h_dist = dist[rows[hit], kb[hit]][:, None]
+                                    h_away = np.where(h_dist > 1e-6, (nxt[hit] - h_near) / np.maximum(h_dist, 1e-6), rest_dir[hit])
+                                    off = h_near + h_away * pr[rows[hit], kb[hit]][:, None] - head[hit]
+                                    nxt[hit] = head[hit] + off / np.maximum(np.linalg.norm(off, axis=1, keepdims=True), 1e-6) * len_col[hit]
+                                    moved = True
+
+                            mid = 0.5 * (head + nxt)
+                            t_seg_m = np.clip(np.sum((mid[:, None, :] - c_seg_a[None, :, :]) * c_ab[None, :, :], axis=2) * c_inv_ab2[None, :], 0.0, 1.0)
+                            near_m = c_seg_a[None, :, :] + c_ab[None, :, :] * t_seg_m[:, :, None]
+                            dm_vec = mid[:, None, :] - near_m
+                            dist_m_sq = np.sum(dm_vec * dm_vec, axis=2)
+                            if np.any(dist_m_sq < mr_sq):
+                                dist_m = np.sqrt(dist_m_sq)
+                                pen_m = mr - dist_m
+                                kbm = np.argmax(pen_m, axis=1)
+                                bm_pen = pen_m[rows, kbm]
+                                hit_m = bm_pen > 0.0
+                                if np.any(hit_m):
+                                    hm_near = near_m[rows[hit_m], kbm[hit_m]]
+                                    hm_dist = dist_m[rows[hit_m], kbm[hit_m]][:, None]
+                                    hm_away = np.where(hm_dist > 1e-6, (mid[hit_m] - hm_near) / np.maximum(hm_dist, 1e-6), rest_dir[hit_m])
+                                    off_m = nxt[hit_m] + hm_away * (2.0 * bm_pen[hit_m][:, None]) - head[hit_m]
+                                    nxt[hit_m] = head[hit_m] + off_m / np.maximum(np.linalg.norm(off_m, axis=1, keepdims=True), 1e-6) * len_col[hit_m]
+                                    moved = True
+
                             if not moved:
                                 break
-                    direction = nxt - head
-                    norm = np.linalg.norm(direction)
-                    direction = direction / norm if norm > 1e-6 else rest_dir
-                    c = float(direction @ rest_dir)
-                    if c < cos_max:                          # 安全上限，正常情況下碰不到
-                        side = direction - rest_dir * c
-                        side_norm = np.linalg.norm(side)
-                        direction = rest_dir * cos_max + (side / side_norm) * sin_max if side_norm > 1e-6 else rest_dir
-                        c = cos_max
-                    prev[i], cur[i] = cur[i], head + direction * length
+
+                    dir_raw = nxt - head
+                    dir_norm = np.linalg.norm(dir_raw, axis=1, keepdims=True)
+                    direction = np.where(dir_norm > 1e-6, dir_raw / np.maximum(dir_norm, 1e-6), rest_dir)
+                    c = np.sum(direction * rest_dir, axis=1)
+                    over = c < sp["cos_max"]
+                    if np.any(over):
+                        side = direction[over] - rest_dir[over] * c[over, None]
+                        sn = np.linalg.norm(side, axis=1, keepdims=True)
+                        c_lim = sp["cos_max"][over, None]
+                        s_lim = sp["sin_max"][over, None]
+                        direction[over] = np.where(sn > 1e-6, rest_dir[over] * c_lim + (side / np.maximum(sn, 1e-6)) * s_lim, rest_dir[over])
+                        c[over] = sp["cos_max"][over]
+
+                    prev[:] = cur
+                    cur[:] = head + direction * len_col
                     v = np.cross(rest_dir, direction)
-                    k = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
-                    m = np.eye(4)
-                    m[:3, :3] = (np.eye(3) + k + (k @ k) / (1.0 + c)) @ rest_rot
-                    m[:3, 3] = cur[i] if translate_tip else head
-                    state[i] = m
-            for is_sim, op in ordered_ops:
-                j = op[0] if is_sim else op
-                world[f, j] = state[j]
+                    k_mat = sp["k_buf"]
+                    k_mat[:, 0, 1], k_mat[:, 0, 2] = -v[:, 2], v[:, 1]
+                    k_mat[:, 1, 0], k_mat[:, 1, 2] = v[:, 2], -v[:, 0]
+                    k_mat[:, 2, 0], k_mat[:, 2, 1] = -v[:, 1], v[:, 0]
+                    swing = sp["eye3"] + k_mat + (k_mat @ k_mat) / np.maximum(1.0 + c, 1e-6)[:, None, None]
+                    b_idx = sp["b_idx"]
+                    state[b_idx, :3, :3] = swing @ rest_rot
+                    state[b_idx, :3, 3] = np.where(sp["trans_tip"], cur, head)
+
+            sched_pos = c_start + ci
+            if sched_pos >= record_start:
+                world[f_c[ci], all_affected_idx] = state[all_affected_idx]
+
     return world
 
 
@@ -482,8 +625,18 @@ def validate_clip(clip: dict, skeleton: Optional[Skeleton] = None, default_name:
             if key == "rotation" and (np.linalg.norm(arr, axis=1) < 1e-6).any():
                 raise ValueError(f"{name}.rotation 含零長度四元數")
     unknown = [n for n in tracks if skeleton is not None and n not in skeleton.index]
-    return {"format": FORMAT_NAME, "version": 1, "name": str(clip.get("name", default_name)), "fps": fps,
-            "loop": bool(clip.get("loop", True)), "frame_count": frames, "tracks": tracks, "unknown_bones": unknown}
+    out = {"format": FORMAT_NAME, "version": 1, "name": str(clip.get("name", default_name)), "fps": fps,
+           "loop": bool(clip.get("loop", True)), "frame_count": frames, "tracks": tracks, "unknown_bones": unknown}
+    raw_morphs = clip.get("morphs")
+    if isinstance(raw_morphs, dict) and raw_morphs:
+        clean_morphs = {}
+        for ch, vals in raw_morphs.items():
+            arr = np.asarray(vals, dtype=np.float64).ravel()
+            if len(arr) == frames and np.isfinite(arr).all():
+                clean_morphs[str(ch)] = np.clip(arr, 0.0, 1.0).round(4).tolist()
+        if clean_morphs:
+            out["morphs"] = clean_morphs
+    return out
 
 
 def section_layout(skeleton: Skeleton, section: dict) -> List[dict]:
@@ -854,6 +1007,7 @@ ResourceBypassVB2 = ref vb2
 ResourceBypassVB3 = ref vb3
 ResourceBypassVB4 = ref vb4
 ResourceBypassVB6 = ref vb6
+; @CUSTOM_FACE_MORPH
 ib = ResourceCustomIndexBuffer
 vb0 = ResourceCustomPositionBuffer
 vb1 = ResourceCustomVectorBuffer
@@ -905,6 +1059,7 @@ def _load_host_profile(skeleton: Skeleton) -> dict:
 
 
 def _bake_custom_mesh_to_mod(skeleton: Skeleton, skin: np.ndarray, clip: dict, mod_dir: Path, cb_hash: str, mod_name: str) -> dict:
+    import face_morph
     import fmodel_char
 
     if skeleton.mesh_dir is None or not skeleton.mesh_dir.is_dir():
@@ -924,21 +1079,79 @@ def _bake_custom_mesh_to_mod(skeleton: Skeleton, skin: np.ndarray, clip: dict, m
     blend_src = "Blend8.buf" if blend_stride == 8 else "Blend16.buf"
     shutil.copyfile(skeleton.mesh_dir / blend_src, mod_dir / "Meshes" / "Blend.buf")
 
+    m_count = face_morph.morph_vertex_count(skeleton.mesh_dir)
+    head_text = MOD_INI_HEAD.format(
+        mod=mod_name,
+        target_vb0=host_vb0,
+        clip=clip["name"],
+        frames=clip["frame_count"],
+        fps=f"{clip['fps']:g}",
+        loop=1 if clip["loop"] else 0,
+        cb_hash=cb_hash,
+    )
+    custom_mesh_text = MOD_INI_CUSTOM_MESH.format(blend_stride=blend_stride)
+    face_morph_tail = ""
+    morph_bytes = 0
+    if m_count > 0:
+        shutil.copyfile(skeleton.mesh_dir / "MorphIndices.buf", mod_dir / "Meshes" / "MorphIndices.buf")
+        shutil.copyfile(skeleton.mesh_dir / "MorphDeltas.buf", mod_dir / "Meshes" / "MorphDeltas.buf")
+        if FACE_SHADER_FILE.is_file():
+            (mod_dir / "Shaders").mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(FACE_SHADER_FILE, mod_dir / "Shaders" / FACE_SHADER_FILE.name)
+        m_weights = face_morph.build_morph_weights(
+            clip,
+            clip["frame_count"],
+            clip["fps"],
+            auto_blink=True,
+            gaze_yaw_deg=clip.get("_gaze_yaw"),
+            gentle_smile=float(clip.get("_gentle_smile", 0.0)),
+        )
+        m_payload = m_weights.tobytes()
+        write_atomic(mod_dir / "Buffers" / "Morph_Main.buf", m_payload)
+        morph_bytes = len(m_payload)
+        pos_floats = int((skeleton.mesh_dir / "Position.buf").stat().st_size // 4)
+        dispatch_groups = max(64, (m_count + 63) // 64)
+        head_text = head_text.replace("global $pose_actor = 0", "global $pose_actor = 0\nglobal $custom_pos_inited = 0")
+        custom_mesh_text = custom_mesh_text.replace(
+            "; @CUSTOM_FACE_MORPH",
+            "if $custom_pos_inited == 0\n"
+            "    ResourceCustomPosRW = copy ResourceCustomPositionBuffer\n"
+            "    $custom_pos_inited = 1\n"
+            "endif\n"
+            "ResourceActiveMorph = ref ResourceMorph_Main\n"
+            "run = CommandList_RunCustomFaceMorph",
+        )
+        face_morph_tail = (
+            "\n[ResourceActiveMorph]\n\n"
+            "[ResourceCustomBasePosFloat]\ntype = Buffer\nformat = DXGI_FORMAT_R32_FLOAT\nfilename = Meshes/Position.buf\n\n"
+            "[ResourceCustomMorphIndices]\ntype = Buffer\nformat = DXGI_FORMAT_R32_UINT\nfilename = Meshes/MorphIndices.buf\n\n"
+            "[ResourceCustomMorphDeltas]\ntype = Buffer\nformat = DXGI_FORMAT_R32G32B32A32_FLOAT\nfilename = Meshes/MorphDeltas.buf\n\n"
+            f"[ResourceCustomPosRW]\ntype = RWBuffer\nformat = R32_FLOAT\narray = {pos_floats}\n\n"
+            "[ResourceMorph_Main]\ntype = Buffer\nformat = DXGI_FORMAT_R32G32B32A32_FLOAT\nfilename = Buffers/Morph_Main.buf\n\n"
+            "[CommandList_RunCustomFaceMorph]\n"
+            "local $bak_mz = z\nlocal $bak_my1 = y1\nlocal $bak_mz1 = z1\nlocal $bak_mw1 = w1\n"
+            f"z = {m_count}\n"
+            "y1 = $anim_base + (time - $anim_start) * $anim_fps * $anim_speed\n"
+            "z1 = $anim_frames\nw1 = $anim_loop\n"
+            "cs-u0 = ref ResourceCustomPosRW\n"
+            "cs-t101 = ref ResourceCustomBasePosFloat\n"
+            "cs-t102 = ref ResourceCustomMorphIndices\n"
+            "cs-t103 = ref ResourceCustomMorphDeltas\n"
+            "cs-t104 = ref ResourceActiveMorph\n"
+            "run = CustomShaderFaceMorph\n"
+            "cs-u0 = null\ncs-t101 = null\ncs-t102 = null\ncs-t103 = null\ncs-t104 = null\n"
+            "z = $bak_mz\ny1 = $bak_my1\nz1 = $bak_mz1\nw1 = $bak_mw1\n"
+            "ResourceCustomPositionBuffer = copy ResourceCustomPosRW\n\n"
+            "[CustomShaderFaceMorph]\n"
+            "cs = Shaders/FaceMorphOverride.hlsl\n"
+            "vs = null\nps = null\nhs = null\nds = null\ngs = null\n"
+            f"dispatch = {dispatch_groups}, 1, 1\n"
+        )
+
     routed = fmodel_char.route_primitives_to_host(skeleton.sections, host)
     routed_prims = [p for plist in routed.values() for p in plist]
 
-    ini_parts = [
-        MOD_INI_HEAD.format(
-            mod=mod_name,
-            target_vb0=host_vb0,
-            clip=clip["name"],
-            frames=clip["frame_count"],
-            fps=f"{clip['fps']:g}",
-            loop=1 if clip["loop"] else 0,
-            cb_hash=cb_hash,
-        ),
-        MOD_INI_CUSTOM_MESH.format(blend_stride=blend_stride),
-    ]
+    ini_parts = [head_text, custom_mesh_text]
 
     # 貼圖資源去重註冊與複製
     tex_res_map: Dict[str, str] = {}
@@ -973,6 +1186,7 @@ def _bake_custom_mesh_to_mod(skeleton: Skeleton, skin: np.ndarray, clip: dict, m
     summary = {
         "clip": clip["name"], "frames": clip["frame_count"], "fps": clip["fps"], "loop": clip["loop"],
         "duration": clip["frame_count"] / clip["fps"], "sections": [], "props": [],
+        "morph_vertices": m_count, "morph_bytes": morph_bytes,
     }
 
     prim_counts: Dict[int, int] = {}
@@ -1053,6 +1267,8 @@ def _bake_custom_mesh_to_mod(skeleton: Skeleton, skin: np.ndarray, clip: dict, m
         ini_parts.append("\n".join(lines))
 
     ini_parts.append(MOD_INI_TAIL)
+    if face_morph_tail:
+        ini_parts.append(face_morph_tail)
     write_atomic(mod_dir / "mod.ini", "".join(ini_parts).encode("utf-8"))
     return summary
 
@@ -1066,7 +1282,12 @@ def compact_skin_and_clip(skin: np.ndarray, clip: dict, compact: bool = False) -
         return skin, clip
     stride = 2
     sub = skin[::stride]
-    slim_clip = {**clip, "frame_count": int(sub.shape[0]), "fps": float(clip["fps"]) / stride}
+    n_sub = int(sub.shape[0])
+    slim_clip = {**clip, "frame_count": n_sub, "fps": float(clip["fps"]) / stride}
+    if isinstance(clip.get("morphs"), dict):
+        slim_clip["morphs"] = {ch: vals[::stride][:n_sub] for ch, vals in clip["morphs"].items()}
+    if clip.get("_gaze_yaw") is not None:
+        slim_clip["_gaze_yaw"] = np.asarray(clip["_gaze_yaw"])[::stride][:n_sub]
     return sub, slim_clip
 
 
@@ -1234,7 +1455,8 @@ def bake_slots_to_mod(skeleton: Skeleton, clips: Dict[int, dict], mod_dir: Path,
     ini_path = mod_dir / "mod.ini"
     ini = ini_path.read_text(encoding="utf-8")
     resources = re.findall(r"^\[ResourcePose_(\w+)\]$", ini, flags=re.M)
-    extra_bytes = 0
+    has_main_morph = "[ResourceMorph_Main]" in ini
+    extra_bytes = int(summary.get("morph_bytes", 0))
     for slot in order[1:]:
         if progress:
             progress(f"槽位 {slot}：{clips[slot]['name']}")
@@ -1247,6 +1469,10 @@ def bake_slots_to_mod(skeleton: Skeleton, clips: Dict[int, dict], mod_dir: Path,
             target = mod_dir / "Buffers" / f"Pose_{name}_S{slot}.buf"
             (temp / "Buffers" / f"Pose_{name}.buf").replace(target)
             extra_bytes += target.stat().st_size
+        if has_main_morph and (temp / "Buffers" / "Morph_Main.buf").is_file():
+            m_target = mod_dir / "Buffers" / f"Morph_Main_S{slot}.buf"
+            (temp / "Buffers" / "Morph_Main.buf").replace(m_target)
+            extra_bytes += m_target.stat().st_size
         shutil.rmtree(temp)
         summary["slots"][slot] = clips[slot]["name"]
     summary["extra_bytes"] = extra_bytes
@@ -1258,10 +1484,20 @@ def bake_slots_to_mod(skeleton: Skeleton, clips: Dict[int, dict], mod_dir: Path,
             lines += [f"{indent}if $anim_slot == {slot}", f"{indent}    ResourceActivePose = ref ResourcePose_{name}_S{slot}", f"{indent}endif"]
         return "\n".join(lines)
     ini = re.sub(r"^([ 	]*)ResourceActivePose = ref ResourcePose_(\w+)$", select, ini, flags=re.M)
+    if has_main_morph and len(order) > 1:
+        def select_morph(match):
+            indent = match.group(1)
+            lines = [match.group(0)]
+            for slot in order[1:]:
+                lines += [f"{indent}if $anim_slot == {slot}", f"{indent}    ResourceActiveMorph = ref ResourceMorph_Main_S{slot}", f"{indent}endif"]
+            return "\n".join(lines)
+        ini = re.sub(r"^([ 	]*)ResourceActiveMorph = ref ResourceMorph_Main$", select_morph, ini, flags=re.M)
     extra = []
     for slot in order[1:]:
         for name in resources:
             extra.append(f"[ResourcePose_{name}_S{slot}]\ntype = StructuredBuffer\nstride = 80\nfilename = Buffers/Pose_{name}_S{slot}.buf\n\n")
+        if has_main_morph:
+            extra.append(f"[ResourceMorph_Main_S{slot}]\ntype = Buffer\nformat = DXGI_FORMAT_R32G32B32A32_FLOAT\nfilename = Buffers/Morph_Main_S{slot}.buf\n\n")
     slot_tpl = SLOT_KEY_INI if host_anim_enabled else SLOT_KEY_PARTNER_ONLY_INI
     for slot in order:
         c = baked_meta[slot]

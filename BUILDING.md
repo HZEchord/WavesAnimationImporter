@@ -14,7 +14,7 @@
 ## 從原始碼執行
 
 ```powershell
-py -3.13 -m pip install PySide6 numpy
+py -3.13 -m pip install PySide6 numpy Pillow
 ```
 
 ```powershell

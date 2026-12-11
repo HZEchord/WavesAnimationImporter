@@ -36,7 +36,7 @@ from stage_panel import StagePanel
 from overlay_panel import OverlayPanel
 
 APP_TITLE = "鳴潮動畫匯入器"
-VERSION = "0.9.0"
+VERSION = "0.9.5"
 
 # 對齊 EndfieldAnimationImporter (launcher_window.inc + ui/index.html) 的深色科技配色
 STYLE = """
@@ -666,12 +666,17 @@ class MainWindow(QMainWindow):
         self.hair_check.setChecked(bool(lib.settings["hair_physics"]))
         self.hair_check.clicked.connect(self.save_settings)
 
+        self.foot_ik_check = QCheckBox("腳底防穿地與水平防滑步雙骨 Leg IK（跨身高 1:1 配對與匯入新動作時自動貼合地面）")
+        self.foot_ik_check.setChecked(bool(lib.settings.get("foot_ik", True)))
+        self.foot_ik_check.clicked.connect(self.save_settings)
+
         self.compact_check = QCheckBox("長動畫（>30秒）智慧 15fps 緩衝區瘦身（省 50% 記憶體與載入時間，GPU 自動樞軸正交補幀）")
         self.compact_check.setChecked(bool(lib.settings.get("compact_buffers", True)))
         self.compact_check.clicked.connect(self.save_settings)
 
         phys_lay.addWidget(self.chest_check)
         phys_lay.addWidget(self.hair_check)
+        phys_lay.addWidget(self.foot_ik_check)
         phys_lay.addWidget(self.compact_check)
 
         paths_box = QGroupBox("外部工具與模組路徑")
@@ -1245,6 +1250,7 @@ class MainWindow(QMainWindow):
         self.lib.settings["blender_path"] = self.blender_edit.text().strip().strip('"')
         self.lib.settings["hair_physics"] = self.hair_check.isChecked()
         self.lib.settings["chest_physics"] = self.chest_check.isChecked()
+        self.lib.settings["foot_ik"] = self.foot_ik_check.isChecked()
         self.lib.settings["compact_buffers"] = self.compact_check.isChecked()
         self.lib.save()
         self.refresh_blender_hint()

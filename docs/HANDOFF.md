@@ -20,13 +20,13 @@
 
 | 項目 | 位置 |
 |---|---|
-| 專案根目錄 | `D:\git\WuWaLoungePoseLauncher`（不是 git repo） |
-| Python | `py -3.13`，已裝 numpy、PySide6-Essentials、PyInstaller |
-| XXMI / WWMI | `D:\git\XXMI-Launcher\WWMI`，Mods 在其下的 `Mods` |
-| 遊戲 | `D:\SteamLibrary\steamapps\common\Wuthering Waves\Wuthering Waves Game` |
+| 專案根目錄 | `D:\Dev\WavesAnimationImporter` |
+| Python | `py -3.13`，已裝 numpy、PySide6、PyInstaller |
+| XXMI / WWMI | `D:\Dev\XXMI-Launcher\WWMI`，Mods 在其下的 `Mods` |
+| 遊戲 | `D:\Games\SteamLibrary\steamapps\common\Wuthering Waves\Wuthering Waves Game` |
 | FModel | `C:\Tools\FModel`，匯出在 `C:\Tools\FModel\Output\Exports`，模型格式 glTF 2.0 |
 | Blender | `C:\Tools\blender-4.2.23-windows-x64\blender.exe`（匯入 FBX 用） |
-| 既有畫面傾印 | `D:\git\XXMI-Launcher\WWMI\FrameAnalysis-2026-12-10-023444`（男漂泊者，測試仍會用到，勿刪） |
+| 既有畫面傾印 | `D:\Dev\XXMI-Launcher\WWMI\FrameAnalysis-2026-12-10-023444`（男漂泊者，測試仍會用到，勿刪） |
 
 WWMI 按鍵（`d3dx.ini`）：F10 重新載入模組、小鍵盤 0 開關獵取模式、F8 畫面傾印、F9 顯示原始畫面。
 模組自己的按鍵：F7 開關動畫、F6 從頭播放。
@@ -300,4 +300,15 @@ FModel 匯出步驟：Packages → Search，輸入 `Model/R2T1<名稱>Md10011.ua
   - 已部署至 `D:\git\XXMI-Launcher\WWMI\Mods`：
     1. `WuWaBodyAnim`（**男漂泊者 + EAI 生成白名單：守岸人、長離、卡提希亞**，全員皆帶槽位 `1=WAVEFILE / 2=Lamb / 3=極樂淨土`，共 `734.0 MB`）。
     2. `WuWaBodyAnim_shouanren`（秧秧位置：守岸人＋長離／卡提希亞輪流切換，三支舞齊備，從原本 `1,726.8 MB` 降至 **`629.9 MB`**，部署僅需 5.8 秒）。
+
+## 22. 補充（2026-12-11）：v0.7.0 ～ v0.9.5 與重灌後環境遷移
+
+- **架構演進（v0.7.0 → v0.9.5）**：
+  - **免 FModel 封包直讀與外觀 Mod 匯入**：`launcher/pak_reader.py`（配合 `skeletons/wuwa_keys.json`）直接掃描並解析《鳴潮》`.pak`／`HD/*.pak` 與純 NumPy `BC7Prep` 解碼；`launcher/wwmi_mod_import.py` 支援匯入社群 WWMI 外觀 Mod。
+  - **雙人互動舞台與遊戲內懸浮面板**：`launcher/stage_panel.py` 為主控與生成角色提供 2D 站位拖曳與免重烘更新；`launcher/overlay_panel.py` 提供 `Alt+Num0` 無邊框置頂半透明控制面板與 `Ctrl+Alt+Insert` 第一人稱隱藏主控；`launcher/paired_interaction.py` 實作 9 組雙臂解析解 IK 互動姿勢與夥伴自動視線。
+  - **臉部表情、防浮空 Leg IK、3D 舞台預覽與 BGM 同步**：`launcher/face_morph.py` + `mod/WuWaBodyAnim/Shaders/FaceMorphOverride.hlsl` 驅動 16 通道 `UMorphTarget` 表情／口型／自動眨眼／眼神；`launcher/retarget.py` 加入 `foot_ik` 防浮空與防滑步；`launcher/preview_dialog.py` 支援雙人 3D 舞台輪廓預覽；`launcher/bgm_player.py` 以 `winmm.dll`＋唯讀 `GetAsyncKeyState` 偵測 `F5` / `F7` / `Alt+Num1~9` 同步播放 BGM。
+  - **彈簧物理向量化**：`launcher/body_anim.py` 的 `simulate_springs` 改用拓撲分層批次計算與 `_orthonormalize_batch`，維持 `SIM_VERSION = 3` 快取相容性。
+- **系統重灌與路徑遷移（2026-12-11）**：
+  - 專案與 XXMI 路徑從 `D:\git\*` 遷至 `D:\Dev\*`；遊戲路徑遷至 `D:\Games\SteamLibrary\steamapps\common\Wuthering Waves\Wuthering Waves Game`。
+  - `tests/test_body_anim.py`、`tests/test_fmodel_char.py`、`tools/build_wwmi_xxmi.py` 已改為相對兄弟目錄查找，不再寫死 `D:\git`。
 

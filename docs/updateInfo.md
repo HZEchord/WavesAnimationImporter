@@ -1,3 +1,21 @@
+## 0.9.5（2026-12-11）
+
+- **16 通道臉部表情、唱歌口型、自動自然眨眼與眼神視線系統**（`launcher/face_morph.py`、`mod/WuWaBodyAnim/Shaders/FaceMorphOverride.hlsl`、`launcher/vmd_motion.py`、`launcher/pak_reader.py`、`launcher/body_anim.py`、`launcher/group_bake.py`）：
+  - 從角色 `USkeletalMesh` 擷取稀疏臉部 `UMorphTarget` 位移表（`MorphIndices.buf` / `MorphDeltas.buf`），僅保存有實際位移的臉部／眼球頂點。
+  - 匯入 VMD 時自動解析 23-byte 表情軌（`あいうえお`、微笑、笑眼、眨眼、單眼眨、眉型情緒等）與眼球骨（`両目` / `左目` / `右目`）；若動作未含閉眼或笑眼軌，烘焙時自動合成柔和週期眨眼。
+  - 既有自訂網格角色若尚未含 `MorphIndices.buf`，烘焙時可自動從本機遊戲 `.pak` 補齊表情表。
+- **內建雙人互動姿勢擴充至 9 組與夥伴眼神自動凝視**（`launcher/paired_interaction.py`、`launcher/stage_panel.py`）：
+  - 新增並肩十指牽手、面對面雙手牽手、單手溫柔捧臉、雙人舞扶腰牽手、單手壁咚凝視，並依生成角色相對站位自動微調夥伴瞳孔視線看向主控。
+- **跨身高 1:1 防浮空與水平防滑步雙骨 Leg IK**（`launcher/retarget.py`、`launcher/body_launcher.py`、`launcher/library.py`）：
+  - 重定向與設定頁新增 `foot_ik` 開關（預設開啟），在跨身高 1:1 配對或匯入新動作時自動貼合地面並維持腿段長度守恆。
+- **啟動器內 3D 雙人／多人互動舞台預覽**（`launcher/preview_dialog.py`、`launcher/stage_panel.py`）：
+  - 支援主控與生成角色同台 3D 預覽（含滑鼠旋轉／俯仰／平移／縮放、自訂角色輕量輪廓點雲與雙臂 IK 接觸檢視）。
+- **舞蹈 BGM 音訊綁定與遊戲快捷鍵毫秒級同步**（`launcher/bgm_player.py`、`launcher/stage_panel.py`、`launcher/overlay_panel.py`）：
+  - 透過 Windows 內建 `winmm.dll` 原生播放 `.mp3` / `.wav` / `.m4a` / `.flac`（支援自動配對同名音訊），並以 `GetAsyncKeyState` 唯讀偵測 `F5` / `F7` / `Alt+數字鍵盤 1～9` 同步重播、暫停或切歌；主舞台與 `Alt+Num0` 懸浮面板皆可控制。
+- **物理彈簧模擬拓撲分層向量化加速**（`launcher/body_anim.py`）：
+  - 同層物理骨改以 NumPy 批次向量化與 `_orthonormalize_batch` 解算，與既有烘焙快取（`SIM_VERSION = 3`）完全相容。
+- **驗證狀態**：通過全部單元測試（新增 `tests/test_optimizations_1to5.py`，含 `d3dcompiler_47` 實測編譯 `FaceMorphOverride.hlsl`）。
+
 ## 0.9.0（2026-12-11）
 
 - **全角色胸骨二次物理覆蓋**（`launcher/body_anim.py`、`launcher/library.py`）：支援全體型胸骨與 `ZSpring_Spine_*` 彈簧胸骨命名，開放所有角色套用胸骨輕微晃動物理。

@@ -71,8 +71,10 @@ class GroupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.lib.set_partners("rover_male", [{"character": "yangyang"}])      # 不是 FModel 角色
         self.lib.set_partners("rover_male", [{"character": "shouanren", "right": 80, "forward": 0, "yaw": 0}])
-        with self.assertRaises(RuntimeError):
-            self.lib.apply(main["id"], progress=quiet)                           # 夥伴還沒有動畫
+        self.lib.apply(main["id"], progress=quiet)                               # 夥伴無動作時自動補上內建自然呼吸待機
+        idle_slots = self.lib.slots_of("shouanren")
+        self.assertIn(1, idle_slots)
+        self.assertEqual(self.lib.get(idle_slots[1])["source"], "__builtin_idle__")
         guest = self.lib.import_motion(VMD, character="shouanren", progress=quiet)
         self.lib.set_slot(guest["id"], 1)
         notes = self.lib.apply(main["id"], progress=quiet)

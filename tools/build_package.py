@@ -12,7 +12,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 NAME = "WavesAnimationImporter"
 HOSTS = ("rover_male", "yangyang")          # 只附宿主的骨架資料；由 FModel 匯入的角色不隨套件散布
-RESOURCES = ["mod/WuWaBodyAnim/Shaders/BodyPoseOverride.hlsl", "tools/blender_extract_motion.py"]
+RESOURCES = [
+    "mod/WuWaBodyAnim/Shaders/BodyPoseOverride.hlsl",
+    "mod/WuWaBodyAnim/Shaders/FaceMorphOverride.hlsl",
+    "tools/blender_extract_motion.py",
+]
 README = """鳴潮動畫匯入器（WavesAnimationImporter） {version}
 
 把 FBX / VMD 動作套到鳴潮的角色上，只在自己的畫面上看得到。
@@ -25,9 +29,9 @@ README = """鳴潮動畫匯入器（WavesAnimationImporter） {version}
 使用
   1. 解壓整個資料夾，開啟 {name}.exe
   2. 第一次開啟會跳出「首次設定」，照步驟做完（路徑也可以到「設定」手動填）
-  3. 選角色，按「匯入 FBX / VMD…」選動作檔
-  4. 選一支動畫，指定動作槽位，按「套用到遊戲」
-  5. 回到遊戲按 F10 重新載入模組
+  3. 在「雙人舞台・生成角色」選主控姿勢（含 9 組內建雙人互動 IK 姿勢）、面前生成角色與動作檔（可綁定 .mp3/.wav 音樂同步播歌）
+  4. 可先按「3D 雙人舞台預覽」免進遊戲檢查兩人站位、雙手接觸點與模型輪廓，確認無誤後按「套用舞台到遊戲」
+  5. 回到遊戲按 F10 重新載入模組（支援 VMD 唱歌口型、臉部表情、自動自然眨眼與眼神視線對應）
 
 遊戲內按鍵
   Alt+數字鍵盤 0（或 Ctrl+Alt+0） 呼出／收起遊戲置頂懸浮控制面板

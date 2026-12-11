@@ -3,9 +3,9 @@
   "id": "local.wuwa.animation-importer",
   "name": "WavesAnimationImporter",
   "author": "Local Research",
-  "version": "0.9.0",
+  "version": "0.9.5",
   "entry": "launcher/body_launcher.py",
   "loader": "XXMI Launcher + WWMI (DirectX 11)",
-  "dependencies": ["Python 3.13", "PySide6", "numpy"],
+  "dependencies": ["Python 3.13", "PySide6", "numpy", "Pillow"],
   "description": "把 FBX / VMD 動作套到《鳴潮》角色上的 WWMI 模組產生器；只產生模組檔案，不注入遊戲行程。"
 }

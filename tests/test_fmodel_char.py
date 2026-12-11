@@ -105,8 +105,9 @@ class FModelCharacterTests(unittest.TestCase):
 
     def test_wwmi_loader_and_eailive2_bridge(self):
         # 1. 驗證本機 XXMI / WWMI 載入器自動偵測
-        st = wwmi_loader.inspect_wwmi_status(r"D:\git\XXMI-Launcher\WWMI\Mods")
-        if Path(r"D:\git\XXMI-Launcher").is_dir():
+        xxmi_dir = ROOT.parent / "XXMI-Launcher"
+        st = wwmi_loader.inspect_wwmi_status(str(xxmi_dir / "WWMI" / "Mods"))
+        if xxmi_dir.is_dir():
             self.assertTrue(st["ready"])
             self.assertTrue(st["xxmi_version"])
             self.assertTrue(st["wwmi_version"])

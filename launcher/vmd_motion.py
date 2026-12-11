@@ -124,16 +124,22 @@ class VmdMotion:
         if count > MAX_KEYS or pos + count * 111 > len(data):
             raise ValueError("VMD 骨骼關鍵幀數量不合理")
         self.tracks: Dict[str, Track] = {}
+        self.eye_tracks: Dict[str, Track] = {}
         self.ignored: Dict[str, int] = {}
         for _ in range(count):
             name = _decode(data[pos:pos + 15])
             frame, px, py, pz, qx, qy, qz, qw = struct.unpack_from("<I3f4f", data, pos + 15)
             curve = data[pos + 47:pos + 63]                          # 64 位元組中的前 16 個即四條曲線的控制點
             pos += 111
+            values = (px, py, pz, qx, qy, qz, qw)
+            if name in ("両目", "左目", "右目"):
+                if all(np.isfinite(values)):
+                    et = self.eye_tracks.setdefault(name, Track())
+                    et.frames.append(frame); et.offsets.append((px, py, pz)); et.rotations.append((qx, qy, qz, qw)); et.curves.append(curve)
+                continue
             if name not in INDEX:
                 self.ignored[name] = self.ignored.get(name, 0) + 1
                 continue
-            values = (px, py, pz, qx, qy, qz, qw)
             if not all(np.isfinite(values)) or max(abs(px), abs(py), abs(pz)) > 1e5:
                 raise ValueError(f"{name} 的關鍵幀含無效數值")
             track = self.tracks.setdefault(name, Track())
@@ -142,12 +148,35 @@ class VmdMotion:
             raise ValueError("VMD 內沒有可用的身體骨骼動作（可能是鏡頭或表情檔）")
         for track in self.tracks.values():
             track.finish()
+        for et in self.eye_tracks.values():
+            et.finish()
         self.first = int(min(t.f[0] for t in self.tracks.values()))
         self.last = int(max(t.f[-1] for t in self.tracks.values()))
-        # 略過表情、鏡頭、燈光、陰影，讀 IK 開關
+        # 讀取 23-byte 臉部表情／口型關鍵幀，再略過鏡頭、燈光、陰影，讀 IK 開關
+        self.morph_keys: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
         self.ik_switch: Dict[str, List[Tuple[int, bool]]] = {}
         try:
-            for size in (23, 61, 28, 9):
+            (m_cnt,) = struct.unpack_from("<I", data, pos); pos += 4
+            if m_cnt <= MAX_KEYS and pos + m_cnt * 23 <= len(data):
+                raw_morphs: Dict[str, Tuple[List[int], List[float]]] = {}
+                for _ in range(m_cnt):
+                    mname = _decode(data[pos:pos + 15])
+                    mframe, mweight = struct.unpack_from("<If", data, pos + 15)
+                    pos += 23
+                    if mname and np.isfinite(mweight):
+                        mf_list, mw_list = raw_morphs.setdefault(mname, ([], []))
+                        mf_list.append(int(mframe))
+                        mw_list.append(float(mweight))
+                for mname, (mf_list, mw_list) in raw_morphs.items():
+                    order = np.argsort(np.asarray(mf_list, dtype=np.int64), kind="stable")
+                    f_arr = np.asarray(mf_list, dtype=np.float64)[order]
+                    w_arr = np.asarray(mw_list, dtype=np.float64)[order]
+                    keep = np.ones(len(f_arr), dtype=bool)
+                    keep[:-1] = f_arr[1:] != f_arr[:-1]
+                    self.morph_keys[mname] = (f_arr[keep], w_arr[keep])
+            else:
+                pos += m_cnt * 23
+            for size in (61, 28, 9):
                 (n,) = struct.unpack_from("<I", data, pos); pos += 4 + n * size
             (n,) = struct.unpack_from("<I", data, pos); pos += 4
             for _ in range(n):
@@ -162,8 +191,7 @@ class VmdMotion:
     def load(cls, path: Path) -> "VmdMotion":
         return cls(Path(path).read_bytes())
 
-    def _sample_track(self, name: str, frames: np.ndarray):
-        track = self.tracks.get(name)
+    def _sample_any_track(self, track: Optional[Track], frames: np.ndarray):
         n = len(frames)
         if track is None:
             return np.zeros((n, 3)), np.tile([0, 0, 0, 1.0], (n, 1))
@@ -178,6 +206,53 @@ class VmdMotion:
             offset[:, ch] = track.offset[left, ch] + (track.offset[right, ch] - track.offset[left, ch]) * w
         w = bezier(u, c[:, 3], c[:, 7], c[:, 11], c[:, 15])
         return offset, slerp(track.rotation[left], track.rotation[right], w)
+
+    def _sample_track(self, name: str, frames: np.ndarray):
+        return self._sample_any_track(self.tracks.get(name), frames)
+
+    def _sample_morphs(self, frames: np.ndarray) -> Dict[str, np.ndarray]:
+        import face_morph
+
+        F = len(frames)
+        channels: Dict[str, np.ndarray] = {}
+        for mname, (mf, mw) in self.morph_keys.items():
+            targets = face_morph.map_vmd_morph_name(mname)
+            if not targets or len(mf) == 0:
+                continue
+            vals = np.full(F, mw[0], dtype=np.float64) if len(mf) == 1 else np.interp(frames, mf, mw)
+            vals = np.clip(vals, 0.0, 1.0)
+            if float(np.max(vals)) <= 1e-4:
+                continue
+            for ch_name, scale in targets:
+                prev = channels.get(ch_name)
+                cur = np.clip(vals * float(scale), 0.0, 1.0)
+                channels[ch_name] = cur if prev is None else np.clip(prev + cur, 0.0, 1.0)
+
+        if self.eye_tracks:
+            eye_rot = np.tile(np.eye(3, dtype=np.float64), (F, 1, 1))
+            if "両目" in self.eye_tracks:
+                _, q_both = self._sample_any_track(self.eye_tracks["両目"], frames)
+                eye_rot = quat_to_matrix(q_both)
+            lr_tracks = [self.eye_tracks[k] for k in ("左目", "右目") if k in self.eye_tracks]
+            if lr_tracks:
+                gaze_dirs = []
+                for et in lr_tracks:
+                    _, q_e = self._sample_any_track(et, frames)
+                    r_e = eye_rot @ quat_to_matrix(q_e)
+                    gaze_dirs.append(r_e @ np.array([0.0, 0.0, -1.0]))
+                g = np.mean(gaze_dirs, axis=0)
+            else:
+                g = eye_rot @ np.array([0.0, 0.0, -1.0])
+            # MMD: +X 為角色左方、-Z 為角色正前方
+            yaw_deg = np.degrees(np.arctan2(g[:, 0], np.maximum(-g[:, 2], 1e-6)))
+            pl = np.clip(yaw_deg / 18.0, 0.0, 1.0)
+            pr = np.clip(-yaw_deg / 18.0, 0.0, 1.0)
+            if float(np.max(pl)) > 1e-4:
+                channels["Pupil_L"] = np.maximum(channels.get("Pupil_L", np.zeros(F)), pl)
+            if float(np.max(pr)) > 1e-4:
+                channels["Pupil_R"] = np.maximum(channels.get("Pupil_R", np.zeros(F)), pr)
+
+        return {k: v.astype(np.float32) for k, v in channels.items() if float(np.max(v)) > 1e-4}
 
     def _ik_enabled(self, name: str, frames: np.ndarray) -> np.ndarray:
         enabled = np.ones(len(frames), dtype=bool)
@@ -244,4 +319,8 @@ class VmdMotion:
 
         rest = np.tile(np.eye(4), (N, 1, 1))
         rest[:, :3, 3] = REST
-        return {"names": np.array(NAMES), "parents": np.array(PARENTS), "rest": rest, "frames": world, "fps": FPS}
+        morphs = self._sample_morphs(frames)
+        out = {"names": np.array(NAMES), "parents": np.array(PARENTS), "rest": rest, "frames": world, "fps": FPS}
+        if morphs:
+            out["morphs"] = morphs
+        return out

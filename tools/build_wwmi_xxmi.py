@@ -19,7 +19,7 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-EAI_PATCH = Path(r"D:\git\EndfieldAnimationImporter\third_party\efmi\patch_live_buffers.py")
+EAI_PATCH = ROOT.parent / "EndfieldAnimationImporter" / "third_party" / "efmi" / "patch_live_buffers.py"
 
 
 def find_msbuild(configured: str = "") -> str:

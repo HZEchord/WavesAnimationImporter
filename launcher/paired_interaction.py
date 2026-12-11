@@ -32,6 +32,26 @@ INTERACTION_PRESETS: Dict[str, Tuple[str, Dict[str, float]]] = {
         "🕺 內建互動：並肩單手攬腰",
         {"right": 42.0, "forward": 6.0, "up": 0.0, "yaw": 0.0},
     ),
+    "hold_hands": (
+        "👫 內建互動：並肩十指牽手",
+        {"right": 48.0, "forward": 4.0, "up": 0.0, "yaw": 0.0},
+    ),
+    "double_hand_hold": (
+        "💞 內建互動：面對面雙手牽手",
+        {"right": 0.0, "forward": 46.0, "up": 0.0, "yaw": 180.0},
+    ),
+    "cheek_cup": (
+        "🥰 內建互動：單手溫柔捧臉",
+        {"right": 0.0, "forward": 46.0, "up": 0.0, "yaw": 180.0},
+    ),
+    "dance_frame": (
+        "💃 內建互動：雙人舞扶腰牽手",
+        {"right": 0.0, "forward": 48.0, "up": 0.0, "yaw": 180.0},
+    ),
+    "kabedon": (
+        "🧱 內建互動：單手壁咚凝視",
+        {"right": 0.0, "forward": 45.0, "up": 0.0, "yaw": 180.0},
+    ),
 }
 
 
@@ -267,10 +287,19 @@ def generate_host_interaction_clip(
     breath = np.sin(2.0 * np.pi * 0.35 * t_sec) * np.radians(1.1)
 
     # 上半身微傾與視線自然看向夥伴頭部
+    spine_pitch_deg = 1.5
+    head_look_w = 0.38
+    if action in ("double_hand_hold", "cheek_cup"):
+        spine_pitch_deg = 3.8
+        head_look_w = 0.45
+    elif action == "kabedon":
+        spine_pitch_deg = 6.2
+        head_look_w = 0.52
+
     for bone_name, look_weight, pitch_bias_deg in (
-        ("Bip001Spine1", 0.12, 1.5),
+        ("Bip001Spine1", 0.12, spine_pitch_deg),
         ("Bip001Neck", 0.22, 0.0),
-        ("Bip001Head", 0.38, 0.0),
+        ("Bip001Head", head_look_w, 0.0),
     ):
         if bone_name not in h_idx:
             continue
@@ -332,6 +361,58 @@ def generate_host_interaction_clip(
         else:
             target_L = waist_center - 11.5 * lat - 3.0 * p_fwd + user_offset[None, :]
             wrap_L = _safe_norm(lat * 0.75 + p_fwd * 0.65)
+    elif action == "hold_hands":
+        h_pelvis = host_sk.bind[h_idx["Bip001Pelvis"], :3, 3]
+        partner_on_right = float(np.mean(p_pelvis - h_pelvis[None, :], axis=0) @ h_right) >= 0.0
+        p_lh = p_pos[:, p_idx["Bip001LHand"]] if "Bip001LHand" in p_idx else (waist_center - 16.0 * p_right)
+        p_rh = p_pos[:, p_idx["Bip001RHand"]] if "Bip001RHand" in p_idx else (waist_center + 16.0 * p_right)
+        # 挑夥伴離主控較近的那隻手牽住
+        d_l = float(np.mean(np.linalg.norm(p_lh - h_pelvis[None, :], axis=-1)))
+        d_r = float(np.mean(np.linalg.norm(p_rh - h_pelvis[None, :], axis=-1)))
+        near_hand = p_lh if d_l <= d_r else p_rh
+        sway = (0.9 * np.sin(2.0 * np.pi * 0.45 * t_sec))[:, None] * h_fwd[None, :]
+        if partner_on_right:
+            target_R = near_hand - 2.2 * lat + 1.2 * p_up + sway + user_offset[None, :]
+            wrap_R = _safe_norm(lat * 0.65 - h_up[None, :] * 0.55 + h_fwd[None, :] * 0.35)
+        else:
+            target_L = near_hand + 2.2 * lat + 1.2 * p_up + sway + user_offset[None, :]
+            wrap_L = _safe_norm(-lat * 0.65 - h_up[None, :] * 0.55 + h_fwd[None, :] * 0.35)
+    elif action == "double_hand_hold":
+        p_lh = p_pos[:, p_idx["Bip001LHand"]] if "Bip001LHand" in p_idx else (waist_center - 16.0 * p_right)
+        p_rh = p_pos[:, p_idx["Bip001RHand"]] if "Bip001RHand" in p_idx else (waist_center + 16.0 * p_right)
+        # 依主控左右側配對夥伴的雙手，絕不交叉打結；若夥伴手垂太低則微提至舒適牽手高度
+        lh_side = float(np.mean(p_lh - p_pelvis, axis=0) @ h_right)
+        rh_side = float(np.mean(p_rh - p_pelvis, axis=0) @ h_right)
+        hand_on_host_left, hand_on_host_right = (p_lh, p_rh) if lh_side <= rh_side else (p_rh, p_lh)
+        meet_L = 0.68 * hand_on_host_left + 0.32 * (waist_center - 14.0 * lat + 4.0 * p_up)
+        meet_R = 0.68 * hand_on_host_right + 0.32 * (waist_center + 14.0 * lat + 4.0 * p_up)
+        target_L = meet_L - 3.0 * h_fwd[None, :] + 2.0 * p_up + user_offset[None, :]
+        target_R = meet_R - 3.0 * h_fwd[None, :] + 2.0 * p_up + user_offset[None, :]
+        wrap_L = _safe_norm(h_fwd[None, :] * 0.72 + lat * 0.45 - h_up[None, :] * 0.35)
+        wrap_R = _safe_norm(h_fwd[None, :] * 0.72 - lat * 0.45 - h_up[None, :] * 0.35)
+    elif action == "cheek_cup":
+        caress = (0.7 * np.sin(2.0 * np.pi * 0.55 * t_sec))[:, None] * p_up
+        # 右手溫柔捧住夥伴左臉頰，左手自然輕扶夥伴右腰側
+        target_R = p_head + 7.8 * lat - 2.2 * p_up - 4.5 * h_fwd[None, :] + caress + user_offset[None, :]
+        wrap_R = _safe_norm(h_fwd[None, :] * 0.72 - lat * 0.48 + p_up * 0.42)
+        target_L = waist_center - 13.5 * lat - 5.0 * h_fwd[None, :] - 3.0 * p_up + user_offset[None, :]
+        wrap_L = _safe_norm(h_fwd[None, :] * 0.60 + lat * 0.70 - h_up[None, :] * 0.30)
+    elif action == "dance_frame":
+        p_lh = p_pos[:, p_idx["Bip001LHand"]] if "Bip001LHand" in p_idx else (waist_center - 16.0 * p_right)
+        p_rh = p_pos[:, p_idx["Bip001RHand"]] if "Bip001RHand" in p_idx else (waist_center + 16.0 * p_right)
+        lh_side = float(np.mean(p_lh - p_pelvis, axis=0) @ h_right)
+        rh_side = float(np.mean(p_rh - p_pelvis, axis=0) @ h_right)
+        hand_on_host_left = p_lh if lh_side <= rh_side else p_rh
+        # 右手扶夥伴腰背、左手舉至標準華爾滋牽手高度
+        waltz_clasp = 0.38 * hand_on_host_left + 0.62 * (p_spine - 23.0 * lat + 15.0 * p_up - 6.0 * h_fwd[None, :])
+        target_L = waltz_clasp + user_offset[None, :]
+        wrap_L = _safe_norm(h_fwd[None, :] * 0.55 + h_up[None, :] * 0.65 - lat * 0.35)
+        target_R = waist_center + 11.5 * lat + 1.5 * h_fwd[None, :] + user_offset[None, :]
+        wrap_R = _safe_norm(h_fwd[None, :] * 0.65 - lat * 0.75)
+    elif action == "kabedon":
+        # 右掌撐在夥伴臉龐側後方（壁咚手位），上半身微前傾低頭凝視
+        target_R = p_head + 19.5 * lat + 4.5 * p_up + 3.5 * h_fwd[None, :] + user_offset[None, :]
+        wrap_R = _safe_norm(h_up[None, :] * 0.82 + h_fwd[None, :] * 0.45)
 
     if target_L is not None:
         modified_set.update(_solve_two_bone_arm(world, local, host_sk, "L", target_L, wrap_L, h_right, h_up, h_fwd))
@@ -356,3 +437,84 @@ def generate_host_interaction_clip(
         "frame_count": F,
         "tracks": tracks,
     }
+
+
+def compute_partner_gaze_yaw(
+    host_sk: body_anim.Skeleton,
+    partner_sk: body_anim.Skeleton,
+    partner_clip: dict,
+    placement: dict,
+) -> np.ndarray:
+    """計算雙人互動時夥伴每幀看向主控臉部的水平視線偏角（度，正值=往左看 Pupil_L、負值=往右看 Pupil_R）。"""
+    p_world_local = partner_sk.fk(partner_sk.locals_from_clip(partner_clip))
+    F = int(p_world_local.shape[0])
+    if "Bip001Head" not in partner_sk.index or "Bip001Head" not in host_sk.index:
+        return np.zeros(F, dtype=np.float32)
+
+    P = group_bake.placement_matrix(
+        right_cm=float(placement.get("right", 0.0)),
+        forward_cm=float(placement.get("forward", 48.0)),
+        up_cm=float(placement.get("up", 0.0)),
+        yaw_deg=float(placement.get("yaw", 180.0)),
+    )
+    pw = np.einsum("ij,fnjk->fnik", P, p_world_local)
+    head_i = partner_sk.index["Bip001Head"]
+    p_bind_pos = {name: partner_sk.bind[i, :3, 3] for name, i in partner_sk.index.items()}
+    p_basis = retarget.body_basis(p_bind_pos)
+    bind_right, bind_fwd = p_basis[:, 0], p_basis[:, 2]
+    r_bind_head_T = retarget.rotation_of(partner_sk.bind[head_i]).T
+
+    delta_head = pw[:, head_i, :3, :3] @ r_bind_head_T
+    head_left = -np.einsum("fij,j->fi", delta_head, bind_right)
+    head_fwd = np.einsum("fij,j->fi", delta_head, bind_fwd)
+
+    host_head = host_sk.bind[host_sk.index["Bip001Head"], :3, 3]
+    to_host = _safe_norm(host_head[None, :] - pw[:, head_i, :3, 3])
+    fwd_dot = np.sum(to_host * head_fwd, axis=-1)
+    left_dot = np.sum(to_host * head_left, axis=-1)
+    raw_yaw = np.degrees(np.arctan2(left_dot, np.maximum(fwd_dot, 1e-4)))
+    vis = np.clip((fwd_dot - 0.10) / 0.35, 0.0, 1.0)
+    return np.clip(raw_yaw * vis, -18.0, 18.0).astype(np.float32)
+
+
+def generate_natural_idle_clip(sk: body_anim.Skeleton, frames: int = 120, fps: float = 30.0) -> dict:
+    """為任意角色骨架程序化生成 4 秒無縫循環「自然呼吸放鬆站姿」（雙手從 A-pose 自然垂放身側、胸口輕微呼吸與頭部微擺），
+    讓使用者即使完全沒有外部 .vmd/.fbx 動作檔，也能直接把角色生成在面前進行雙手摸頭／摟腰／牽手互動！"""
+    import struct
+    import vmd_motion
+
+    header = b"Vocaloid Motion Data 0002\x00\x00\x00\x00\x00" + b"NaturalIdle".ljust(20, b"\x00")
+    curve64 = bytes([20] * 8 + [107] * 8) + bytes(48)
+    recs = []
+
+    def add_b(name: str, f: int, pos=(0.0, 0.0, 0.0), rx: float = 0.0, ry: float = 0.0, rz: float = 0.0):
+        cx, sx = np.cos(rx / 2.0), np.sin(rx / 2.0)
+        cy, sy = np.cos(ry / 2.0), np.sin(ry / 2.0)
+        cz, sz = np.cos(rz / 2.0), np.sin(rz / 2.0)
+        qx = sx * cy * cz - cx * sy * sz
+        qy = cx * sy * cz + sx * cy * sz
+        qz = cx * cy * sz - sx * sy * cz
+        qw = cx * cy * cz + sx * sy * sz
+        recs.append(name.encode("shift_jis").ljust(15, b"\x00")[:15] + struct.pack("<I3f4f", f, *pos, qx, qy, qz, qw) + curve64)
+
+    total_f = max(int(frames), 30)
+    step = max(1, total_f // 8)
+    key_frames = sorted(set(list(range(0, total_f, step)) + [total_f - 1]))
+    for f in key_frames:
+        ph = 2.0 * np.pi * f / float(total_f)
+        br = np.sin(ph)
+        add_b("センター", f, (0.0, 0.04 * br, 0.0))
+        add_b("上半身", f, rx=np.radians(1.2 * br), rz=np.radians(0.6 * br))
+        add_b("上半身2", f, rx=np.radians(1.5 * br))
+        add_b("首", f, rx=np.radians(-0.8 * br), ry=np.radians(1.2 * br))
+        add_b("頭", f, rx=np.radians(-0.6 * br), ry=np.radians(1.0 * br))
+        add_b("左腕", f, rz=np.radians(-37.0 + 0.8 * br), rx=np.radians(3.0))
+        add_b("右腕", f, rz=np.radians(37.0 - 0.8 * br), rx=np.radians(3.0))
+        add_b("左ひじ", f, ry=np.radians(-8.0), rx=np.radians(-6.0))
+        add_b("右ひじ", f, ry=np.radians(8.0), rx=np.radians(-6.0))
+
+    vmd_bytes = header + struct.pack("<I", len(recs)) + b"".join(recs) + struct.pack("<5I", 0, 0, 0, 0, 0)
+    src = vmd_motion.VmdMotion(vmd_bytes).sample()
+    clip, _ = retarget.retarget(src, sk, name="自然呼吸待機", loop=True, in_place=True, foot_ik=True)
+    clip["fps"] = float(fps)
+    return clip

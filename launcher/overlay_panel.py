@@ -155,10 +155,12 @@ class OverlayPanel(QWidget):
         self._live_timer.timeout.connect(self._auto_write_spawn_config)
 
         self._build_ui()
+        self.stage.bgmStateChanged.connect(self._refresh_bgm_row)
         self.register_hotkeys()
         app = QApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.unregister_hotkeys)
+            app.aboutToQuit.connect(self.stage.stop_bgm_playback)
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -278,6 +280,29 @@ class OverlayPanel(QWidget):
             btn.clicked.connect(lambda _=False, v=vals: self._apply_preset(*v))
             preset_row.addWidget(btn)
         b_lay.addLayout(preset_row)
+
+        # 3.5) 舞蹈 BGM 快捷播放列
+        bgm_bar = QHBoxLayout()
+        bgm_bar.setSpacing(5)
+        self.bgm_info_label = QLabel("🎵 BGM：未綁定")
+        self.bgm_info_label.setObjectName("overlayStatus")
+        self.bgm_play_btn = QPushButton("▶")
+        self.bgm_play_btn.setFixedWidth(34)
+        self.bgm_play_btn.setToolTip("播放／暫停目前動作綁定的音樂（遊戲內 F7）")
+        self.bgm_play_btn.clicked.connect(self.stage.toggle_bgm_playback)
+        self.bgm_restart_btn = QPushButton("⏮")
+        self.bgm_restart_btn.setFixedWidth(34)
+        self.bgm_restart_btn.setToolTip("從 0:00 重頭播放音樂（遊戲內 F5）")
+        self.bgm_restart_btn.clicked.connect(self.stage.restart_bgm_playback)
+        self.bgm_stop_btn = QPushButton("■")
+        self.bgm_stop_btn.setFixedWidth(34)
+        self.bgm_stop_btn.setToolTip("停止音樂")
+        self.bgm_stop_btn.clicked.connect(self.stage.stop_bgm_playback)
+        bgm_bar.addWidget(self.bgm_info_label, 1)
+        bgm_bar.addWidget(self.bgm_play_btn)
+        bgm_bar.addWidget(self.bgm_restart_btn)
+        bgm_bar.addWidget(self.bgm_stop_btn)
+        b_lay.addLayout(bgm_bar)
 
         # 4) 執行按鈕列
         act_row = QHBoxLayout()
@@ -439,8 +464,19 @@ class OverlayPanel(QWidget):
             ):
                 s.setEnabled(has_char)
                 s.setValue(src.value(), emit=False)
+            self._refresh_bgm_row()
         finally:
             self._syncing = False
+
+    def _refresh_bgm_row(self) -> None:
+        bgm_path, _ = self.stage.current_bound_bgm()
+        cur = bgm_path or self.stage.bgm_player.current_path
+        playing = self.stage.bgm_player.is_playing()
+        self.bgm_info_label.setText(f"🎵 BGM：{cur.name}" if cur else "🎵 BGM：未綁定")
+        self.bgm_play_btn.setText("⏸" if playing else "▶")
+        self.bgm_play_btn.setEnabled(cur is not None)
+        self.bgm_restart_btn.setEnabled(cur is not None)
+        self.bgm_stop_btn.setEnabled(cur is not None and (playing or self.stage.bgm_player.is_paused()))
 
     def _on_hide_host_toggled(self, checked: bool) -> None:
         if self._syncing:

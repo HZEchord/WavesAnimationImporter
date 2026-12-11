@@ -102,7 +102,7 @@ stride = {blend_stride}
 filename = Meshes/P{n}_Blend.buf
 
 [CommandList_P{n}_SetMesh]
-ib = ResourceP{n}Index
+{morph_cmd}ib = ResourceP{n}Index
 vb0 = ResourceP{n}Position
 vb1 = ResourceP{n}Vector
 vb2 = ResourceP{n}Texcoord
@@ -272,6 +272,7 @@ def add_partners(mod_dir: Path, host: dict, primary_slots: List[int], partners: 
                  progress=None, compact: bool = False, mod_name: str = "", spawn_enabled: bool = True,
                  hide_host: bool = False) -> dict:
     """partners: [{"skeleton", "name", "clips": {槽位: clip}, "right", "forward", "up", "yaw", "mode"|"alternate"}]。"""
+    import face_morph
     import fmodel_char
 
     if len(partners) > MAX_PARTNERS:
@@ -310,6 +311,7 @@ def add_partners(mod_dir: Path, host: dict, primary_slots: List[int], partners: 
         "global $spawn_nudge_yaw = 0.0",
     ]
     shared_tex_pool: Dict[Tuple[str, int], str] = {}
+    max_partner_morph_verts = 0
     summary = {"partners": [], "bytes": 0}
 
     for n, partner in enumerate(partners, start=1):
@@ -328,7 +330,12 @@ def add_partners(mod_dir: Path, host: dict, primary_slots: List[int], partners: 
         for name in MESH_FILES:
             shutil.copyfile(sk.mesh_dir / name, mod_dir / "Meshes" / f"P{n}_{name}")
         shutil.copyfile(sk.mesh_dir / ("Blend8.buf" if blend_stride == 8 else "Blend16.buf"), mod_dir / "Meshes" / f"P{n}_Blend.buf")
-        decl.append(PARTNER_MESH_INI.format(n=n, name=partner["name"], blend_stride=blend_stride))
+        p_morph_verts = face_morph.morph_vertex_count(sk.mesh_dir)
+        if p_morph_verts > 0:
+            max_partner_morph_verts = max(max_partner_morph_verts, p_morph_verts)
+            shutil.copyfile(sk.mesh_dir / "MorphIndices.buf", mod_dir / "Meshes" / f"P{n}_MorphIndices.buf")
+            shutil.copyfile(sk.mesh_dir / "MorphDeltas.buf", mod_dir / "Meshes" / f"P{n}_MorphDeltas.buf")
+            extra_globals.append(f"global $p{n}_pos_inited = 0")
 
         def texture(dds_name: str, role: str) -> str:
             src = sk.mesh_dir / "Textures" / dds_name
@@ -387,9 +394,77 @@ def add_partners(mod_dir: Path, host: dict, primary_slots: List[int], partners: 
                 summary["bytes"] += len(payload)
                 decl.append(f"[ResourcePose_P{n}_Section{pid}_C{source}]\ntype = StructuredBuffer\nstride = 80\n"
                             f"filename = Buffers/Pose_P{n}_Section{pid}_C{source}.buf\n\n")
+            if p_morph_verts > 0:
+                m_weights = face_morph.build_morph_weights(
+                    bake_clip,
+                    bake_clip["frame_count"],
+                    bake_clip["fps"],
+                    auto_blink=True,
+                    gaze_yaw_deg=bake_clip.get("_gaze_yaw"),
+                    gentle_smile=float(bake_clip.get("_gentle_smile", 0.0)),
+                )
+                m_payload = m_weights.tobytes()
+                body_anim.write_atomic(mod_dir / "Buffers" / f"Morph_P{n}_C{source}.buf", m_payload)
+                summary["bytes"] += len(m_payload)
+                decl.append(f"[ResourceMorph_P{n}_C{source}]\ntype = Buffer\nformat = DXGI_FORMAT_R32G32B32A32_FLOAT\n"
+                            f"filename = Buffers/Morph_P{n}_C{source}.buf\n\n")
 
         # 這個夥伴各槽位的幀數、fps、循環 + GPU 動態空間偏移 (x2, y2, z2, w2)
         default = baked_clip_meta[plan[first_slot]]
+        morph_cmd = ""
+        if p_morph_verts > 0:
+            pos_floats = int((sk.mesh_dir / "Position.buf").stat().st_size // 4)
+            decl.append(
+                f"[ResourceP{n}BasePosFloat]\ntype = Buffer\nformat = DXGI_FORMAT_R32_FLOAT\nfilename = Meshes/P{n}_Position.buf\n\n"
+                f"[ResourceP{n}MorphIndices]\ntype = Buffer\nformat = DXGI_FORMAT_R32_UINT\nfilename = Meshes/P{n}_MorphIndices.buf\n\n"
+                f"[ResourceP{n}MorphDeltas]\ntype = Buffer\nformat = DXGI_FORMAT_R32G32B32A32_FLOAT\nfilename = Meshes/P{n}_MorphDeltas.buf\n\n"
+                f"[ResourceP{n}PosRW]\ntype = RWBuffer\nformat = R32_FLOAT\narray = {pos_floats}\n\n"
+            )
+            m_lines = [
+                f"if $p{n}_pos_inited == 0",
+                f"    ResourceP{n}PosRW = copy ResourceP{n}Position",
+                f"    $p{n}_pos_inited = 1",
+                "endif",
+                "local $bak_mz = z",
+                "local $bak_my1 = y1",
+                "local $bak_mz1 = z1",
+                "local $bak_mw1 = w1",
+                f"z = {p_morph_verts}",
+                f"ResourceActiveMorph = ref ResourceMorph_P{n}_C{plan[first_slot]}",
+                f"y1 = ($anim_base / $anim_fps + (time - $anim_start) * $anim_speed) * {default['fps']:g}",
+                f"z1 = {default['frame_count']}",
+                f"w1 = {1 if default['loop'] else 0}",
+            ]
+            for slot in primary_slots[1:]:
+                mc = baked_clip_meta[plan[slot]]
+                m_lines += [
+                    f"if $anim_slot == {slot}",
+                    f"    ResourceActiveMorph = ref ResourceMorph_P{n}_C{plan[slot]}",
+                    f"    y1 = ($anim_base / $anim_fps + (time - $anim_start) * $anim_speed) * {mc['fps']:g}",
+                    f"    z1 = {mc['frame_count']}",
+                    f"    w1 = {1 if mc['loop'] else 0}",
+                    "endif",
+                ]
+            m_lines += [
+                f"cs-u0 = ref ResourceP{n}PosRW",
+                f"cs-t101 = ref ResourceP{n}BasePosFloat",
+                f"cs-t102 = ref ResourceP{n}MorphIndices",
+                f"cs-t103 = ref ResourceP{n}MorphDeltas",
+                "cs-t104 = ref ResourceActiveMorph",
+                "run = CustomShaderFaceMorph",
+                "cs-u0 = null",
+                "cs-t101 = null",
+                "cs-t102 = null",
+                "cs-t103 = null",
+                "cs-t104 = null",
+                "z = $bak_mz",
+                "y1 = $bak_my1",
+                "z1 = $bak_mz1",
+                "w1 = $bak_mw1",
+                f"ResourceP{n}Position = copy ResourceP{n}PosRW",
+            ]
+            morph_cmd = "\n".join(m_lines) + "\n"
+        decl.append(PARTNER_MESH_INI.format(n=n, name=partner["name"], blend_stride=blend_stride, morph_cmd=morph_cmd))
         lines = [
             f"    if $pose_actor == {n}",
             f"        y1 = ($anim_base / $anim_fps + (time - $anim_start) * $anim_speed) * {default['fps']:g}",
@@ -502,6 +577,26 @@ def add_partners(mod_dir: Path, host: dict, primary_slots: List[int], partners: 
         choices = ", ".join(str(v) for v in spawns + [0])
         decl.append("; Alt+→ / Alt+← 亦可輪流切換生成的未擁有角色" + NL + "[KeyCycleSpawnedArrow]" + NL + "Key = NO_CTRL ALT VK_RIGHT" + NL
                     + "Back = NO_CTRL ALT VK_LEFT" + NL + "type = cycle" + NL + f"$spawn_sel = {choices}" + NL + NL)
+
+    if max_partner_morph_verts > 0:
+        if body_anim.FACE_SHADER_FILE.is_file():
+            (mod_dir / "Shaders").mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(body_anim.FACE_SHADER_FILE, mod_dir / "Shaders" / body_anim.FACE_SHADER_FILE.name)
+        req_groups = max(64, (max_partner_morph_verts + 63) // 64)
+        if "[ResourceActiveMorph]" not in ini:
+            decl.append("[ResourceActiveMorph]\n\n")
+        if "[CustomShaderFaceMorph]" in ini:
+            def _bump_dispatch(m):
+                cur_g = int(m.group(2))
+                return f"{m.group(1)}dispatch = {max(cur_g, req_groups)}, 1, 1"
+            ini = re.sub(r"(\[CustomShaderFaceMorph\][\s\S]{0,200}?)dispatch = (\d+), 1, 1", _bump_dispatch, ini)
+        else:
+            decl.append(
+                "[CustomShaderFaceMorph]\n"
+                "cs = Shaders/FaceMorphOverride.hlsl\n"
+                "vs = null\nps = null\nhs = null\nds = null\ngs = null\n"
+                f"dispatch = {req_groups}, 1, 1\n\n"
+            )
 
     ini = ini.replace("global $pose_actor = 0", "global $pose_actor = 0" + NL + NL.join(extra_globals))
     if hide_host:

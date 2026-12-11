@@ -20,10 +20,12 @@ from PySide6.QtWidgets import (
     QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
+import bgm_player
 import body_anim
 import group_bake
 import library
 import paired_interaction
+import preview_dialog
 
 
 class FineStepSlider(QWidget):
@@ -284,6 +286,8 @@ class StageMapWidget(QWidget):
 class StagePanel(QWidget):
     """EAI 式「雙人舞台・面前生成」頁面。"""
 
+    bgmStateChanged = Signal()
+
     def __init__(
         self,
         lib: library.Library,
@@ -313,9 +317,19 @@ class StagePanel(QWidget):
         self._pending_partner_motions: Dict[str, Dict[int, str]] = {}
         self._pending_host_motion: Dict[str, str] = {}
         self._draft_partners: List[Optional[dict]] = [None] * group_bake.MAX_PARTNERS
+        self._active_bgm_slot = 1
+        self.bgm_player = bgm_player.BgmPlayer(self)
+        self.bgm_player.set_volume(int(self.lib.settings.get("bgm_volume", 75)))
+        self.bgm_poller = bgm_player.BgmKeySyncPoller(
+            on_restart_f5=self._on_game_hotkey_f5,
+            on_toggle_f7=self._on_game_hotkey_f7,
+            on_slot_key=self._on_game_hotkey_slot,
+            parent=self,
+        )
 
         self._build_ui()
         self.reload_all()
+        self.bgm_poller.set_enabled(bool(self.lib.settings.get("bgm_sync_keys", True)))
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -545,6 +559,44 @@ class StagePanel(QWidget):
         self.partner_motion_hint.setWordWrap(True)
         self.partner_motion_hint.setObjectName("mutedHint")
         mf_lay.addWidget(self.partner_motion_hint)
+
+        bgm_row = QHBoxLayout()
+        bgm_row.setSpacing(6)
+        self.bgm_name_label = QLabel("🎵 音樂：未綁定")
+        self.bgm_name_label.setObjectName("mutedHint")
+        self.bgm_bind_btn = QPushButton("🎵 綁定音樂…")
+        self.bgm_bind_btn.setToolTip("為目前選取的舞蹈動作綁定 .mp3 / .wav 音樂檔（同資料夾同名音訊會自動配對）")
+        self.bgm_bind_btn.clicked.connect(self._browse_bgm_for_current_motion)
+        self.bgm_clear_btn = QPushButton("✕")
+        self.bgm_clear_btn.setObjectName("fineStepBtn")
+        self.bgm_clear_btn.setFixedWidth(30)
+        self.bgm_clear_btn.setToolTip("解除此動作的音樂綁定")
+        self.bgm_clear_btn.clicked.connect(self._clear_bgm_for_current_motion)
+        self.bgm_play_btn = QPushButton("▶ 播放")
+        self.bgm_play_btn.clicked.connect(self.toggle_bgm_playback)
+        self.bgm_stop_btn = QPushButton("■")
+        self.bgm_stop_btn.setObjectName("fineStepBtn")
+        self.bgm_stop_btn.setFixedWidth(30)
+        self.bgm_stop_btn.setToolTip("停止播放音樂")
+        self.bgm_stop_btn.clicked.connect(self.stop_bgm_playback)
+        self.bgm_vol_slider = QSlider(Qt.Horizontal)
+        self.bgm_vol_slider.setRange(0, 100)
+        self.bgm_vol_slider.setFixedWidth(72)
+        self.bgm_vol_slider.setToolTip("舞蹈 BGM 音量")
+        self.bgm_vol_slider.valueChanged.connect(self._on_bgm_volume_changed)
+        bgm_row.addWidget(self.bgm_name_label, 1)
+        bgm_row.addWidget(self.bgm_bind_btn)
+        bgm_row.addWidget(self.bgm_clear_btn)
+        bgm_row.addWidget(self.bgm_play_btn)
+        bgm_row.addWidget(self.bgm_stop_btn)
+        bgm_row.addWidget(self.bgm_vol_slider)
+        mf_lay.addLayout(bgm_row)
+
+        self.bgm_sync_check = QCheckBox("🎵 跟隨遊戲內 F5（重頭）／F7（暫停）／Alt+小鍵盤 1~9（切槽位）同步播歌")
+        self.bgm_sync_check.setToolTip("唯讀偵測按鍵，不攔截遊戲操作、不碰遊戲記憶體；在遊戲內按 F5 重播動作時自動從 0:00 同步播歌！")
+        self.bgm_sync_check.toggled.connect(self._on_bgm_sync_toggled)
+        mf_lay.addWidget(self.bgm_sync_check)
+
         left_lay.addWidget(motion_frame)
         left_lay.addStretch(1)
 
@@ -599,6 +651,10 @@ class StagePanel(QWidget):
         self.stage_summary_label = QLabel()
         self.stage_summary_label.setWordWrap(True)
 
+        self.preview_stage_btn = QPushButton("👁 3D 雙人舞台預覽")
+        self.preview_stage_btn.setToolTip("免進遊戲！在 3D 視窗中同時預覽主控與所有生成角色的站位、雙手 IK 接觸落點與服裝點雲輪廓")
+        self.preview_stage_btn.clicked.connect(self.preview_stage_3d)
+
         self.live_place_btn = QPushButton("⚡ 僅更新站位（0.01 秒免重烘）")
         self.live_place_btn.setObjectName("tealAction")
         self.live_place_btn.setToolTip("若角色與動作未變更、只調整了位置或角度，點此瞬間更新 SpawnConfig.ini，免重算緩衝區！")
@@ -609,6 +665,7 @@ class StagePanel(QWidget):
         self.apply_stage_btn.clicked.connect(self.apply_stage)
 
         act_lay.addWidget(self.stage_summary_label, 1)
+        act_lay.addWidget(self.preview_stage_btn)
         act_lay.addWidget(self.live_place_btn)
         act_lay.addWidget(self.apply_stage_btn)
         root.addWidget(action_bar)
@@ -624,6 +681,8 @@ class StagePanel(QWidget):
         self._refresh_pair_combo()
         self.hide_host_check.setChecked(bool(self.lib.settings.get("hide_host", False)))
         self.paired_1to1_check.setChecked(bool(self.lib.settings.get("paired_1to1", False)))
+        self.bgm_vol_slider.setValue(int(self.lib.settings.get("bgm_volume", 75)))
+        self.bgm_sync_check.setChecked(bool(self.lib.settings.get("bgm_sync_keys", True)))
         off_r, off_f, off_u = self.lib.contact_offset()
         self.contact_r_spin.setValue(off_r)
         self.contact_f_spin.setValue(off_f)
@@ -841,6 +900,7 @@ class StagePanel(QWidget):
             self.partner_inplace_check.setEnabled(True)
             self.partner_motion_hint.setText("此槽位未額外指定動作，切換至此槽位時將播放這位角色的預設動作。")
         self._loading = False
+        self._refresh_bgm_ui()
 
     def _commit_draft_partners_to_settings(self) -> List[dict]:
         """把目前畫面上非空的生成角色欄位同步寫回 Library.settings['partners'][host_id]。"""
@@ -867,7 +927,8 @@ class StagePanel(QWidget):
 
         active = [p for p in self._draft_partners if p and p.get("character")]
         host_tok = self.host_motion_combo.currentData() or "native"
-        self.host_preview_btn.setEnabled(host_tok != "native" and not paired_interaction.is_pose_token(host_tok))
+        self.host_preview_btn.setEnabled(host_tok != "native" and (not paired_interaction.is_pose_token(host_tok) or bool(active)))
+        self.preview_stage_btn.setEnabled(host_tok != "native" or bool(active))
         hide_tag = " · 隱藏主控(第一人稱)" if self.hide_host_check.isChecked() else ""
         host_desc = ("保持遊戲原動作" if host_tok == "native" else self.host_motion_combo.currentText().split("　")[0]) + hide_tag
         if active:
@@ -880,6 +941,7 @@ class StagePanel(QWidget):
         else:
             self.stage_summary_label.setText(f"舞台配置｜主控：{host_name}［{host_desc}］（尚未選擇面前生成的角色）")
             self.live_place_btn.setEnabled(False)
+        self._refresh_bgm_ui()
 
     # ------------------------------------------------------------------
     # UI 事件處理
@@ -1193,7 +1255,134 @@ class StagePanel(QWidget):
         tok = self.host_motion_combo.currentData() or "native"
         if tok == "native":
             return
+        if paired_interaction.is_pose_token(tok):
+            self.preview_stage_3d()
+            return
         self._resolve_and_preview(host_id, tok, in_place=False, loop=True)
+
+    def preview_stage_3d(self) -> None:
+        """開啟 3D 雙人／多人舞台預覽視窗（若選中了尚未轉換骨架的原始動作檔，先自動轉換再彈出視窗）。"""
+        host_id = self.current_host_id()
+        host_tok = self.host_motion_combo.currentData() or "native"
+        active_partners = self._commit_draft_partners_to_settings()
+        is_pose = paired_interaction.is_pose_token(host_tok)
+        if host_tok == "native" and not active_partners:
+            self._error("請先選擇至少一位要生成的角色，或為主控選擇動作後再預覽舞台。")
+            return
+        if is_pose and not active_partners:
+            self._error("預覽內建雙手互動姿勢前，請先在欄位 #1 選擇一位面前生成的角色！")
+            return
+
+        cur_slot = int(self.anim_slot_combo.currentData() or 1)
+        inplace_pref = self.partner_inplace_check.isChecked()
+        loop_pref = self.partner_loop_check.isChecked()
+        use_1to1 = bool(self.paired_1to1_check.isChecked())
+
+        partner_tokens: List[tuple] = []
+        needs_job = host_tok.startswith("file:")
+        for p in active_partners:
+            cid = p["character"]
+            tok = self._effective_partner_slot_token(cid, cur_slot) or self._effective_partner_slot_token(cid, 1)
+            if not tok:
+                choices = self.lib.motion_choices_for(cid)
+                tok = choices[0]["token"] if choices else ""
+            if tok.startswith("file:"):
+                needs_job = True
+            partner_tokens.append((p, tok))
+
+        def open_dialog(resolved_host_cid: str, resolved_partners: List[tuple]) -> None:
+            host_sk = self.lib.skeleton_of(host_id)
+            host_name = self.lib.character(host_id)["name"]
+            hide_host = bool(self.hide_host_check.isChecked())
+            partner_clips_loaded = []
+            for idx, (p, p_clip_id) in enumerate(resolved_partners, start=1):
+                p_sk = self.lib.skeleton_of(p["character"])
+                if p_clip_id:
+                    p_clip = self.lib.clip_for_bake(p_clip_id, p_sk)
+                else:
+                    p_clip = {"format": body_anim.FORMAT_NAME, "version": 1, "name": "靜止站姿", "fps": 30.0, "loop": True, "frame_count": 1, "tracks": {}}
+                partner_clips_loaded.append((idx, p, p_sk, p_clip))
+
+            if is_pose and partner_clips_loaded:
+                _, p0, p0_sk, p0_clip = partner_clips_loaded[0]
+                host_clip = paired_interaction.generate_host_interaction_clip(
+                    host_sk=host_sk,
+                    partner_sk=p0_sk,
+                    partner_clip=p0_clip,
+                    action=paired_interaction.pose_action_of(host_tok),
+                    placement=p0,
+                    contact_offset_cm=self.lib.contact_offset(),
+                )
+            elif resolved_host_cid:
+                host_clip = self.lib.clip_for_bake(resolved_host_cid, host_sk)
+            else:
+                host_clip = {"format": body_anim.FORMAT_NAME, "version": 1, "name": "主控原點", "fps": 30.0, "loop": True, "frame_count": 1, "tracks": {}}
+
+            actors = [
+                preview_dialog.build_stage_actor(
+                    name=f"主控：{host_name}",
+                    skeleton=host_sk,
+                    clip=host_clip,
+                    palette_index=0,
+                    ghost=hide_host,
+                )
+            ]
+            for idx, p, p_sk, p_clip in partner_clips_loaded:
+                is_alt = (p.get("mode") == "alternate")
+                actors.append(
+                    preview_dialog.build_stage_actor(
+                        name=f"#{idx} {self.lib.character(p['character'])['name']}",
+                        skeleton=p_sk,
+                        clip=p_clip,
+                        right_cm=0.0 if is_alt else float(p.get("right", 0.0)),
+                        forward_cm=0.0 if is_alt else float(p.get("forward", 120.0)),
+                        up_cm=0.0 if is_alt else float(p.get("up", 0.0)),
+                        yaw_deg=0.0 if is_alt else float(p.get("yaw", 180.0)),
+                        palette_index=idx,
+                    )
+                )
+            base_fps = float(partner_clips_loaded[0][3]["fps"]) if partner_clips_loaded else float(host_clip["fps"])
+            title_names = " × ".join([host_name] + [self.lib.character(p["character"])["name"] for _, p, _, _ in partner_clips_loaded])
+            dlg = preview_dialog.StagePreviewDialog(title_names, actors, fps=base_fps, loop=True, parent=self)
+            dlg.exec()
+
+        if not needs_job:
+            h_cid = host_tok[5:] if host_tok.startswith("clip:") else ""
+            p_res = [(p, tok[5:] if tok.startswith("clip:") else "") for p, tok in partner_tokens]
+            open_dialog(h_cid, p_res)
+            return
+
+        def job(progress):
+            h_cid = ""
+            if host_tok.startswith("clip:") or host_tok.startswith("file:"):
+                h_cid = self.lib.resolve_motion_token(
+                    host_id, host_tok, in_place=False, loop=True, progress=progress,
+                    paired_1to1=use_1to1, scale_reference_character=host_id,
+                )
+            p_res = []
+            for p, tok in partner_tokens:
+                cid = p["character"]
+                c_id = self.lib.resolve_motion_token(
+                    cid, tok, in_place=inplace_pref, loop=loop_pref, progress=progress,
+                    paired_1to1=use_1to1, scale_reference_character=host_id,
+                ) if tok else ""
+                if c_id:
+                    self.lib.set_slot(c_id, cur_slot if self._effective_partner_slot_token(cid, cur_slot) == tok else 1)
+                p_res.append((p, c_id))
+            return h_cid, p_res
+
+        def done(result):
+            h_cid, p_res = result
+            if h_cid:
+                self._pending_host_motion[host_id] = f"clip:{h_cid}"
+            for p, c_id in p_res:
+                if c_id:
+                    self._pending_partner_motions.setdefault(p["character"], {})[cur_slot] = f"clip:{c_id}"
+            self._load_host_stage(host_id)
+            self._sync_library()
+            open_dialog(h_cid, p_res)
+
+        self._run_job(job, done)
 
     def _preview_partner_motion(self) -> None:
         p = self._draft_partners[self._active_partner_idx]
@@ -1240,6 +1429,147 @@ class StagePanel(QWidget):
             self._say("\n".join(notes))
         except Exception as error:
             self._error(str(error))
+
+    # ------------------------------------------------------------------
+    # 舞蹈 BGM 音訊綁定與遊戲熱鍵同步播放
+    # ------------------------------------------------------------------
+    def current_motion_source_and_loop(self) -> tuple[str, bool]:
+        """取得目前舞台焦點動作的原始檔名／路徑與循環設定（優先取目前欄位生成角色，若無則取主控動作）。"""
+        p = self._draft_partners[self._active_partner_idx]
+        if p and p.get("character"):
+            tok = self.partner_motion_combo.currentData() or ""
+            if tok.startswith("clip:"):
+                e = self.lib.get(tok[5:])
+                return str(e.get("source") or e["name"]), bool(e.get("loop", True))
+            if tok.startswith("file:"):
+                return tok[5:], bool(self.partner_loop_check.isChecked())
+        host_tok = self.host_motion_combo.currentData() or "native"
+        if host_tok.startswith("clip:"):
+            e = self.lib.get(host_tok[5:])
+            return str(e.get("source") or e["name"]), bool(e.get("loop", True))
+        if host_tok.startswith("file:"):
+            return host_tok[5:], True
+        return "", True
+
+    def current_bound_bgm(self) -> tuple[Optional[Path], bool]:
+        src, loop = self.current_motion_source_and_loop()
+        if src:
+            found = self.lib.bgm_for_source(src)
+            if found is not None:
+                return found, loop
+        return self.lib.bgm_for_slot(self.current_host_id(), int(self.anim_slot_combo.currentData() or 1))
+
+    def _refresh_bgm_ui(self) -> None:
+        src, _ = self.current_motion_source_and_loop()
+        bgm_path, _ = self.current_bound_bgm()
+        has_motion = bool(src)
+        self.bgm_bind_btn.setEnabled(has_motion)
+        self.bgm_clear_btn.setEnabled(has_motion and bgm_path is not None)
+        if bgm_path is not None:
+            self.bgm_name_label.setText(f"🎵 音樂：{bgm_path.name}")
+            self.bgm_name_label.setToolTip(str(bgm_path))
+        elif has_motion:
+            self.bgm_name_label.setText("🎵 音樂：（未綁定 — 點右方綁定 .mp3/.wav）")
+            self.bgm_name_label.setToolTip("")
+        else:
+            self.bgm_name_label.setText("🎵 音樂：（請先選擇動作）")
+            self.bgm_name_label.setToolTip("")
+
+        playing = self.bgm_player.is_playing()
+        self.bgm_play_btn.setText("⏸ 暫停" if playing else "▶ 播放")
+        self.bgm_play_btn.setEnabled(bgm_path is not None or self.bgm_player.current_path is not None)
+        self.bgm_stop_btn.setEnabled(self.bgm_player.current_path is not None and (playing or self.bgm_player.is_paused()))
+        self.bgmStateChanged.emit()
+
+    def _browse_bgm_for_current_motion(self) -> None:
+        src, _ = self.current_motion_source_and_loop()
+        if not src:
+            self._error("請先選擇一支動作，再為它綁定音樂檔。")
+            return
+        path_str, _ = QFileDialog.getOpenFileName(
+            self, "選擇這支舞蹈動作的配樂", "", "音樂檔 (*.mp3 *.wav *.m4a *.flac *.ogg)"
+        )
+        if not path_str:
+            return
+        audio = Path(path_str)
+        self.lib.set_bgm_for_source(src, audio)
+        self._say(f"已將音樂「{audio.name}」綁定至動作「{Path(src).stem}」。")
+        self._refresh_bgm_ui()
+
+    def _clear_bgm_for_current_motion(self) -> None:
+        src, _ = self.current_motion_source_and_loop()
+        if not src:
+            return
+        self.lib.set_bgm_for_source(src, None)
+        self.bgm_player.stop()
+        self._refresh_bgm_ui()
+
+    def toggle_bgm_playback(self) -> None:
+        bgm_path, loop = self.current_bound_bgm()
+        if bgm_path is not None and self.bgm_player.current_path != bgm_path:
+            self.bgm_player.play(bgm_path, loop=loop, volume=self.bgm_vol_slider.value())
+        else:
+            if self.bgm_player.current_path is None and bgm_path is not None:
+                self.bgm_player.play(bgm_path, loop=loop, volume=self.bgm_vol_slider.value())
+            else:
+                self.bgm_player.toggle_pause()
+        self._refresh_bgm_ui()
+
+    def restart_bgm_playback(self) -> None:
+        bgm_path, loop = self.current_bound_bgm()
+        target = bgm_path or self.bgm_player.current_path
+        if target is not None and target.is_file():
+            self.bgm_player.play(target, loop=loop, volume=self.bgm_vol_slider.value())
+        self._refresh_bgm_ui()
+
+    def stop_bgm_playback(self) -> None:
+        self.bgm_player.stop()
+        self._refresh_bgm_ui()
+
+    def _on_bgm_volume_changed(self, val: int) -> None:
+        self.bgm_player.set_volume(val)
+        if not self._loading:
+            self.lib.settings["bgm_volume"] = int(val)
+            self.lib.save()
+
+    def _on_bgm_sync_toggled(self, checked: bool) -> None:
+        self.bgm_poller.set_enabled(checked)
+        if not self._loading:
+            self.lib.settings["bgm_sync_keys"] = bool(checked)
+            self.lib.save()
+
+    def _on_game_hotkey_f5(self) -> None:
+        bgm_path, loop = self.lib.bgm_for_slot(self.current_host_id(), self._active_bgm_slot)
+        if bgm_path is None:
+            bgm_path, loop = self.current_bound_bgm()
+        if bgm_path is not None:
+            self.bgm_player.play(bgm_path, loop=loop, volume=self.bgm_vol_slider.value())
+            self._refresh_bgm_ui()
+
+    def _on_game_hotkey_f7(self) -> None:
+        if self.bgm_player.current_path is not None:
+            self.bgm_player.toggle_pause()
+            self._refresh_bgm_ui()
+        else:
+            self._on_game_hotkey_f5()
+
+    def _on_game_hotkey_slot(self, slot: int) -> None:
+        host_id = self.current_host_id()
+        if (
+            self._active_bgm_slot == slot
+            and self.bgm_player.is_playing()
+            and not self.lib.host_keeps_native_pose(host_id)
+        ):
+            self.bgm_player.pause()
+            self._refresh_bgm_ui()
+            return
+        self._active_bgm_slot = slot
+        bgm_path, loop = self.lib.bgm_for_slot(host_id, slot)
+        if bgm_path is not None:
+            self.bgm_player.play(bgm_path, loop=loop, volume=self.bgm_vol_slider.value())
+        else:
+            self.bgm_player.stop()
+        self._refresh_bgm_ui()
 
     def apply_stage(self) -> None:
         problem = self.lib.mods_dir_problem()

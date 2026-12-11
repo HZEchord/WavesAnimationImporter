@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import sys
 from typing import Callable, Dict, List, Optional, Protocol, Tuple
 import zlib
 
@@ -486,6 +487,14 @@ class KuroPakStore:
 
     def close(self) -> None:
         self._aes.close()
+        if self._oodle is not None:
+            handle = getattr(self._oodle, "_handle", None)
+            self._oodle = None
+            if handle and sys.platform == "win32":
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                k32.FreeLibrary.argtypes = [ctypes.c_void_p]
+                k32.FreeLibrary.restype = ctypes.c_int
+                k32.FreeLibrary(ctypes.c_void_p(handle))
 
 
 class DirectoryAssetStore:
@@ -1531,10 +1540,9 @@ def import_character_from_store(
     model_dir_vfs = vfs_no_ext.rsplit("/", 1)[0] if "/" in vfs_no_ext else ""
 
     progress(f"直讀角色骨架與網格：{Path(vfs_no_ext).name}…")
-    sk = parse_skeletal_mesh(
-        store.read_file(f"{vfs_no_ext}.uasset", progress=progress),
-        store.read_file(f"{vfs_no_ext}.uexp", progress=progress),
-    )
+    ua_bytes = store.read_file(f"{vfs_no_ext}.uasset", progress=progress)
+    ue_bytes = store.read_file(f"{vfs_no_ext}.uexp", progress=progress)
+    sk = parse_skeletal_mesh(ua_bytes, ue_bytes)
     bones = sk["bones"]
     parents = [b["parent"] for b in bones]
     tex_dir = Path(skeleton_dir) / "meshes" / char_id / "Textures"
@@ -1619,7 +1627,7 @@ def import_character_from_store(
         vertex_offset += nv
         index_offset += ic
 
-    return fmodel_char.write_character_bundle(
+    bundle = fmodel_char.write_character_bundle(
         char_id=char_id,
         display_name=display_name,
         skeleton_dir=skeleton_dir,
@@ -1640,6 +1648,21 @@ def import_character_from_store(
         texture_count=len(converted_textures),
         progress=progress,
     )
+    try:
+        import face_morph
+
+        active_secs = [s for s in sk["sections"] if not s["disabled"] and s["num_vertices"] > 0 and s["index_count"] > 0]
+        extracted_morphs = face_morph.extract_uasset_morph_buffers(ua_bytes, ue_bytes, active_secs, vertex_offset)
+        if extracted_morphs is not None:
+            idx_b, del_b, m_cnt = extracted_morphs
+            mesh_out_dir = Path(skeleton_dir) / "meshes" / char_id
+            body_anim.write_atomic(mesh_out_dir / "MorphIndices.buf", idx_b)
+            body_anim.write_atomic(mesh_out_dir / "MorphDeltas.buf", del_b)
+            bundle["morph_vertices"] = m_cnt
+            progress(f"已擷取臉部表情／口型 MorphTarget（{m_cnt} 臉部頂點，16 通道）")
+    except Exception:
+        pass
+    return bundle
 
 
 def import_characters_batch_from_paks(

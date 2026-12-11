@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import string
+import sys
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -273,6 +274,8 @@ def find_game(extra: Optional[List[Path]] = None, xxmi_hint: Optional[Path] = No
 def find_oodle_dll(extra_dirs: Optional[List[Path]] = None) -> Optional[Path]:
     """尋找本機可用的 Oodle 解壓 DLL（oodle-data-shared.dll 或 oo2core_*_win64.dll）。"""
     search_dirs: List[Path] = [Path(d) for d in (extra_dirs or []) if d]
+    app_root = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
+    search_dirs.extend([app_root / "userdata" / "bin", app_root / "tools"])
     appdata = os.environ.get("APPDATA", "")
     if appdata:
         search_dirs.append(Path(appdata) / "FModel")

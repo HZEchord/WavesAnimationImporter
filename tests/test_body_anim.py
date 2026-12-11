@@ -9,7 +9,7 @@ import body_anim  # noqa: E402
 from body_anim import Skeleton, matrix_to_quat, quat_to_matrix, FORMAT_NAME  # noqa: E402
 
 MAP = PROJECT_ROOT / "skeletons" / "rover_male_bone_map.json"
-DUMP = Path(r"D:\git\XXMI-Launcher\WWMI\FrameAnalysis-2026-12-10-023444")
+DUMP = PROJECT_ROOT.parent / "XXMI-Launcher" / "WWMI" / "FrameAnalysis-2026-12-10-023444"
 
 
 def bind_clip(frames=2):
