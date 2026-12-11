@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "launcher"))
@@ -127,6 +128,28 @@ class FModelCharacterTests(unittest.TestCase):
             live_bridge.publish_live_buffer(buf, b"wrong_size")
         self.assertEqual(live_bridge.clean_live_buffers(self.root), 1)
         self.assertFalse(live_file.exists())
+
+    def test_wwmi_spawn_winerror_740_falls_back_to_runas(self):
+        err740 = OSError(740, "elevation required")
+        err740.winerror = 740
+        fake_exe = Path(r"C:\Fake\XXMI Launcher.exe")
+        fake_shell32 = mock.MagicMock()
+        fake_shell32.ShellExecuteW.return_value = 42
+
+        with (
+            mock.patch.object(wwmi_loader.sys, "platform", "win32"),
+            mock.patch.object(wwmi_loader.subprocess, "Popen", side_effect=err740),
+            mock.patch.object(wwmi_loader.ctypes, "WinDLL", return_value=fake_shell32),
+        ):
+            wwmi_loader._spawn_detached(fake_exe, ["--nogui", "--xxmi", "WWMI"])
+            fake_shell32.ShellExecuteW.assert_called_once_with(
+                None, "runas", str(fake_exe), "--nogui --xxmi WWMI", str(fake_exe.parent), 1
+            )
+
+            fake_shell32.ShellExecuteW.return_value = 5
+            with self.assertRaises(RuntimeError) as ctx:
+                wwmi_loader._spawn_detached(fake_exe, ["--nogui", "--xxmi", "WWMI"])
+            self.assertIn("UAC", str(ctx.exception))
 
 
 if __name__ == "__main__":

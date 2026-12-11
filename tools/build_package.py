@@ -6,7 +6,7 @@
 不含遊戲檔案、模型匯出與任何動作檔。
 """
 from __future__ import annotations
-import json, re, shutil, subprocess, sys
+import json, os, re, shutil, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -57,7 +57,26 @@ def main() -> int:
     if manifest["version"] != version:
         raise SystemExit(f"module.json 的版本（{manifest['version']}）與啟動器（{version}）不一致")
     dist, work = ROOT / "dist", ROOT / "build"
-    shutil.rmtree(dist / NAME, ignore_errors=True)
+    app_dir = dist / NAME
+    preserved_ud = work / "_preserved_userdata"
+    if preserved_ud.exists():
+        shutil.rmtree(preserved_ud, ignore_errors=True)
+    dist_motions = app_dir / "motions"
+    if dist_motions.exists() or dist_motions.is_symlink():
+        if dist_motions.is_symlink() or (hasattr(dist_motions, "is_junction") and dist_motions.is_junction()):
+            os.rmdir(dist_motions)
+        elif dist_motions.is_dir() and (ROOT / "motions").is_dir():
+            for src in dist_motions.rglob("*"):
+                if src.is_file():
+                    rel = src.relative_to(dist_motions)
+                    dst = ROOT / "motions" / rel
+                    if not dst.exists():
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src, dst)
+    if (app_dir / "userdata").is_dir():
+        work.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(app_dir / "userdata"), str(preserved_ud))
+    shutil.rmtree(app_dir, ignore_errors=True)
     command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir", "--name", NAME,
                "--distpath", str(dist), "--workpath", str(work), "--specpath", str(work),
                "--paths", str(ROOT / "launcher"),
@@ -77,6 +96,11 @@ def main() -> int:
         bundled_chars_path.write_text(json.dumps(clean_chars, ensure_ascii=False, indent=1), encoding="utf-8")
     (dist / NAME / "使用說明.txt").write_text(README.format(version=version, name=NAME), encoding="utf-8-sig")
     archive = shutil.make_archive(str(dist / f"{NAME}-{version}"), "zip", root_dir=dist, base_dir=NAME)
+    if preserved_ud.is_dir():
+        shutil.move(str(preserved_ud), str(app_dir / "userdata"))
+    if sys.platform == "win32" and (ROOT / "motions").is_dir() and not (app_dir / "motions").exists():
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(app_dir / "motions"), str(ROOT / "motions")],
+                       check=False, capture_output=True)
     size = Path(archive).stat().st_size / 1048576
     print(f"已打包：{archive}（{size:.1f} MB）")
     return 0

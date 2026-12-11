@@ -6,12 +6,13 @@
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 
 def candidate_xxmi_roots(mods_dir: str = "", configured_root: str = "") -> List[Path]:
@@ -130,14 +131,36 @@ def inspect_wwmi_status(mods_dir: str = "", configured_root: str = "") -> dict:
     }
 
 
+def _spawn_detached(exe: Path, args: Sequence[str] = ()) -> None:
+    cmd = [str(exe), *args]
+    flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+    try:
+        subprocess.Popen(cmd, cwd=str(exe.parent), creationflags=flags)
+    except OSError as err:
+        if sys.platform == "win32" and getattr(err, "winerror", None) == 740:
+            arg_str = subprocess.list2cmdline(list(args)) if args else None
+            shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+            shell32.ShellExecuteW.argtypes = [
+                ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
+                ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int,
+            ]
+            shell32.ShellExecuteW.restype = ctypes.c_void_p
+            rc = int(shell32.ShellExecuteW(None, "runas", str(exe), arg_str, str(exe.parent), 1) or 0)
+            if rc <= 32:
+                if rc == 5:
+                    raise RuntimeError("已取消系統管理員權限（UAC）確認，未啟動 XXMI Launcher。") from err
+                raise RuntimeError(f"以系統管理員權限啟動 XXMI Launcher 失敗（錯誤碼：{rc}）。") from err
+            return
+        raise
+
+
 def launch_game_with_wwmi(mods_dir: str = "", configured_root: str = "") -> str:
     """像 EAI.Launcher 一樣直接透過 XXMI 無視窗模式啟動《鳴潮》並掛載 WWMI。"""
     status = inspect_wwmi_status(mods_dir, configured_root)
     if not status["ready"] or not status["launcher_exe"]:
         raise RuntimeError(status["summary"])
     exe = Path(status["launcher_exe"])
-    flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
-    subprocess.Popen([str(exe), "--nogui", "--xxmi", "WWMI"], cwd=str(exe.parent), creationflags=flags)
+    _spawn_detached(exe, ["--nogui", "--xxmi", "WWMI"])
     return f"已呼叫 XXMI 載入器啟動《鳴潮》（WWMI {status['wwmi_version']}，超時等待 {status['process_timeout']} 秒）…"
 
 
@@ -146,6 +169,5 @@ def open_xxmi_gui(mods_dir: str = "", configured_root: str = "") -> str:
     if not status["launcher_exe"]:
         raise RuntimeError(status["summary"])
     exe = Path(status["launcher_exe"])
-    flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
-    subprocess.Popen([str(exe)], cwd=str(exe.parent), creationflags=flags)
+    _spawn_detached(exe)
     return f"已開啟 XXMI Launcher 設定視窗（{exe}）。"
