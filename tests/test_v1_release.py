@@ -490,6 +490,80 @@ class V1ReleaseTests(unittest.TestCase):
                 self.assertFalse(low.endswith(".py") or low.endswith(".pyc"), f"Unexpected Python in ZIP: {n}")
                 self.assertNotIn("_internal/", low, f"Unexpected PyInstaller _internal in ZIP: {n}")
 
+    def test_07_standalone_packaged_exe_loads_and_seeds_userdata_skeletons(self) -> None:
+        standalone = self.tmp / "standalone_app"
+        standalone.mkdir()
+        exe_copy = standalone / "WavesAnimationImporter.exe"
+        shutil.copy2(RUST_EXE, exe_copy)
+
+        # Build synthetic WWMI mod ZIP using only embedded yangyang base (no skeletons/ folder on disk)
+        wmod = self.tmp / "StandaloneModSrc"
+        (wmod / "Meshes").mkdir(parents=True)
+        (wmod / "Textures").mkdir()
+        nv = 12
+        (wmod / "Meshes" / "Position.buf").write_bytes(struct.pack("<3f", 0.0, 0.0, 1.0) * nv)
+        (wmod / "Meshes" / "Vector.buf").write_bytes(bytes([127, 0, 0, 127, 0, 0, 127, 127]) * nv)
+        (wmod / "Meshes" / "Texcoord.buf").write_bytes(b"\x00" * (8 * nv))
+        (wmod / "Meshes" / "Color.buf").write_bytes(b"\xff\xff\xff\xff" * nv)
+        (wmod / "Meshes" / "Blend.buf").write_bytes(bytes([0, 1, 0, 0, 200, 55, 0, 0]) * nv)
+        (wmod / "Meshes" / "Index.buf").write_bytes(struct.pack("<12I", *range(nv)))
+        (wmod / "mod.ini").write_text(
+            "; Standalone WWMI synthetic mod\n"
+            "[ResourcePos]\nfilename = Meshes/Position.buf\n"
+            "[ResourceVec]\nfilename = Meshes/Vector.buf\n"
+            "[ResourceUV]\nstride = 8\nfilename = Meshes/Texcoord.buf\n"
+            "[ResourceCol]\nfilename = Meshes/Color.buf\n"
+            "[ResourceBlend]\nstride = 8\nfilename = Meshes/Blend.buf\n"
+            "[ResourceIB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = Meshes/Index.buf\n"
+            "[TextureOverrideComponent0]\nhash = deadbeef\n"
+            "; [mesh:Component 0 Body]\ndrawindexed = 12, 0, 0\n",
+            encoding="utf-8",
+        )
+        mod_zip = self.tmp / "StandaloneMod.zip"
+        with zipfile.ZipFile(mod_zip, "w") as zf:
+            for p in wmod.rglob("*"):
+                if p.is_file():
+                    zf.write(p, f"StandaloneMod/{p.relative_to(wmod).as_posix()}")
+
+        imp = subprocess.run(
+            [
+                str(exe_copy),
+                "library-cmd",
+                "--op",
+                "import-wwmi-mod",
+                "--args",
+                json.dumps({
+                    "source": str(mod_zip),
+                    "base": "yangyang",
+                    "char_id": "standalone_mod",
+                    "name": "獨立測試外裝",
+                    "host": "yangyang",
+                }),
+            ],
+            cwd=str(standalone),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        self.assertEqual(imp.returncode, 0, imp.stderr)
+        self.assertTrue((standalone / "userdata" / "skeletons" / "characters.json").is_file())
+
+        smoke = subprocess.run(
+            [str(exe_copy), "gui-smoke"],
+            cwd=str(standalone),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        self.assertEqual(smoke.returncode, 0, smoke.stderr)
+        data = json.loads(smoke.stdout)
+        self.assertTrue(data["ok"])
+        self.assertGreaterEqual(data["characters"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

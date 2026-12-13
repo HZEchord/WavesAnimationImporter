@@ -15,7 +15,7 @@
 
 ## 啟動
 
-1. 雙擊 `dist\WavesAnimationImporter\WavesAnimationImporter.exe`（或從倉庫根目錄雙擊 `start_importer.bat`）。
+1. 直接雙擊 `dist\WavesAnimationImporter\WavesAnimationImporter.exe` 啟動。
 2. 第一次開啟會跳出「首次設定」：
    - 按「自動下載」從官方發布頁取得 XXMI Launcher 可攜版（約 60 MB，放在 `tools\XXMI-Launcher`）。已經有的人按「我已經有了…」選資料夾。
    - 按「開啟 XXMI」，在它的視窗選 WWMI 並安裝，回來按「重新檢查」。這一步必須自己操作。

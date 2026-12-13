@@ -85,6 +85,10 @@ try {
     $zip.Dispose()
 }
 
+if (Test-Path $StagingRoot) {
+    Remove-Item -Path $StagingRoot -Recurse -Force
+}
+
 # In-place update of dist\WavesAnimationImporter (preserve userdata and motions NTFS Junction)
 $DistApp = Join-Path $DistRoot "WavesAnimationImporter"
 if (Test-Path $DistApp) {

@@ -620,11 +620,12 @@ impl Library {
         fs::create_dir_all(&data_dir)?;
         fs::create_dir_all(&clips_dir)?;
 
-        let default_data_dir = app_root.join("userdata");
-        let skeletons_write_dir = if data_dir == default_data_dir {
-            app_root.join("skeletons")
+        let app_skeletons = app_root.join("skeletons");
+        let data_skeletons = data_dir.join("skeletons");
+        let skeletons_write_dir = if data_skeletons.is_dir() || !app_skeletons.is_dir() {
+            data_skeletons
         } else {
-            data_dir.join("skeletons")
+            app_skeletons.clone()
         };
 
         let settings_path = data_dir.join("settings.json");
@@ -796,6 +797,40 @@ impl Library {
                     }
                 }
             }
+        }
+        // Embedded fallbacks for standalone single-EXE folders without external skeletons/
+        if !self.skeletons_write_dir.join("hosts.json").is_file() {
+            let hosts = crate::embedded::hosts_json()?;
+            write_atomic(&self.skeletons_write_dir.join("hosts.json"), hosts.as_bytes())?;
+        }
+        if !self.skeletons_write_dir.join("wuwa_keys.json").is_file() {
+            let keys = crate::embedded::wuwa_keys_json()?;
+            write_atomic(&self.skeletons_write_dir.join("wuwa_keys.json"), keys.as_bytes())?;
+        }
+        for id in ["rover_male", "yangyang"] {
+            let bmap_path = self.skeletons_write_dir.join(format!("{id}_bone_map.json"));
+            if !bmap_path.is_file() {
+                if let Some((bmap, coll, props)) = crate::embedded::builtin_skeleton_jsons(id)? {
+                    write_atomic(&bmap_path, bmap.as_bytes())?;
+                    write_atomic(
+                        &self.skeletons_write_dir.join(format!("{id}_bone_map.colliders.json")),
+                        coll.as_bytes(),
+                    )?;
+                    write_atomic(
+                        &self.skeletons_write_dir.join(format!("{id}_bone_map.props.json")),
+                        props.as_bytes(),
+                    )?;
+                }
+            }
+        }
+        if !self.skeletons_write_dir.join("characters.json").is_file() {
+            let seeded = CharactersFile {
+                characters: load_characters(&app_sdir, None),
+            };
+            write_atomic(
+                &self.skeletons_write_dir.join("characters.json"),
+                serde_json::to_string_pretty(&seeded)?.as_bytes(),
+            )?;
         }
         Ok(())
     }
