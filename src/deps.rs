@@ -1,0 +1,745 @@
+use anyhow::{anyhow, bail, Context, Result};
+use regex::Regex;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::c_void;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use zip::ZipArchive;
+
+pub const USER_AGENT: &str = "WavesAnimationImporter-Setup";
+pub const XXMI_API: &str =
+    "https://api.github.com/repos/SpectrumQT/XXMI-Launcher/releases/latest";
+pub const XXMI_DOWNLOAD_PREFIX: &str =
+    "https://github.com/SpectrumQT/XXMI-Launcher/releases/download/";
+pub const XXMI_PAGE: &str = "https://github.com/SpectrumQT/XXMI-Launcher/releases/latest";
+pub const FMODEL_PAGE: &str = "https://fmodel.app/";
+pub const OODLE_DOWNLOAD_PREFIX: &str =
+    "https://github.com/WorkingRobot/OodleUE/releases/download/";
+pub const OODLE_WIN64_ZIP: &str =
+    "https://github.com/WorkingRobot/OodleUE/releases/download/2026-06-04-1357/clang-cl-x64-release.zip";
+pub const WUWA_KEYS_URL: &str = "https://yarik0chka.github.io/wuwa-keys/keys.json";
+pub const ALLOWED_PREFIXES: &[&str] = &[
+    "https://api.github.com/repos/SpectrumQT/",
+    XXMI_DOWNLOAD_PREFIX,
+    OODLE_DOWNLOAD_PREFIX,
+    WUWA_KEYS_URL,
+];
+
+pub const GAME_EXE_REL: &str = "Client/Binaries/Win64/Client-Win64-Shipping.exe";
+
+const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
+const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
+const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
+const WINHTTP_QUERY_CONTENT_LENGTH: u32 = 5;
+const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
+
+#[link(name = "winhttp")]
+extern "system" {
+    fn WinHttpOpen(
+        psz_agent_w: *const u16,
+        dw_access_type: u32,
+        psz_proxy_w: *const u16,
+        psz_proxy_bypass_w: *const u16,
+        dw_flags: u32,
+    ) -> *mut c_void;
+    fn WinHttpSetTimeouts(
+        h_internet: *mut c_void,
+        n_resolve_timeout: i32,
+        n_connect_timeout: i32,
+        n_send_timeout: i32,
+        n_receive_timeout: i32,
+    ) -> i32;
+    fn WinHttpConnect(
+        h_session: *mut c_void,
+        pswz_server_name: *const u16,
+        n_server_port: u16,
+        dw_reserved: u32,
+    ) -> *mut c_void;
+    fn WinHttpOpenRequest(
+        h_connect: *mut c_void,
+        pwsz_verb: *const u16,
+        pwsz_object_name: *const u16,
+        pwsz_version: *const u16,
+        pwsz_referrer: *const u16,
+        ppwsz_accept_types: *const *const u16,
+        dw_flags: u32,
+    ) -> *mut c_void;
+    fn WinHttpSendRequest(
+        h_request: *mut c_void,
+        lpsz_headers: *const u16,
+        dw_headers_length: u32,
+        lp_optional: *const c_void,
+        dw_optional_length: u32,
+        dw_total_length: u32,
+        dw_context: usize,
+    ) -> i32;
+    fn WinHttpReceiveResponse(h_request: *mut c_void, lp_reserved: *mut c_void) -> i32;
+    fn WinHttpQueryHeaders(
+        h_request: *mut c_void,
+        dw_info_level: u32,
+        pwsz_name: *const u16,
+        lp_buffer: *mut c_void,
+        lpdw_buffer_length: *mut u32,
+        lpdw_index: *mut u32,
+    ) -> i32;
+    fn WinHttpQueryDataAvailable(
+        h_request: *mut c_void,
+        lpdw_number_of_bytes_available: *mut u32,
+    ) -> i32;
+    fn WinHttpReadData(
+        h_request: *mut c_void,
+        lp_buffer: *mut c_void,
+        dw_number_of_bytes_to_read: u32,
+        lpdw_number_of_bytes_read: *mut u32,
+    ) -> i32;
+    fn WinHttpCloseHandle(h_internet: *mut c_void) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetDiskFreeSpaceExW(
+        lp_directory_name: *const u16,
+        lp_free_bytes_available_to_caller: *mut u64,
+        lp_total_number_of_bytes: *mut u64,
+        lp_total_number_of_free_bytes: *mut u64,
+    ) -> i32;
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+struct WinHttpHandle(*mut c_void);
+impl Drop for WinHttpHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                WinHttpCloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn check_allowed_url(url: &str) -> Result<(&str, &str)> {
+    if !ALLOWED_PREFIXES.iter().any(|p| url.starts_with(p)) {
+        bail!("不在允許清單裡的位址：{url}");
+    }
+    let rest = url
+        .strip_prefix("https://")
+        .context("只支援 HTTPS 安全連線")?;
+    let (host, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    Ok((host, path))
+}
+
+fn http_get_stream(
+    url: &str,
+    timeout_ms: i32,
+    mut on_chunk: impl FnMut(&[u8], u64) -> Result<()>,
+) -> Result<()> {
+    let (host, path) = check_allowed_url(url)?;
+    let agent_w = to_wide(USER_AGENT);
+    let mut sess_ptr = unsafe {
+        WinHttpOpen(
+            agent_w.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    if sess_ptr.is_null() {
+        sess_ptr = unsafe {
+            WinHttpOpen(
+                agent_w.as_ptr(),
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            )
+        };
+    }
+    if sess_ptr.is_null() {
+        bail!("WinHttpOpen 失敗：{}", std::io::Error::last_os_error());
+    }
+    let session = WinHttpHandle(sess_ptr);
+    unsafe {
+        WinHttpSetTimeouts(session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+    }
+
+    let host_w = to_wide(host);
+    let conn_ptr = unsafe { WinHttpConnect(session.0, host_w.as_ptr(), 443, 0) };
+    if conn_ptr.is_null() {
+        bail!("連不上 {url}：{}", std::io::Error::last_os_error());
+    }
+    let conn = WinHttpHandle(conn_ptr);
+
+    let verb_w = to_wide("GET");
+    let path_w = to_wide(path);
+    let req_ptr = unsafe {
+        WinHttpOpenRequest(
+            conn.0,
+            verb_w.as_ptr(),
+            path_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        )
+    };
+    if req_ptr.is_null() {
+        bail!("建立 HTTP 請求失敗：{url}");
+    }
+    let req = WinHttpHandle(req_ptr);
+
+    let sent = unsafe {
+        WinHttpSendRequest(req.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0)
+    };
+    if sent == 0 {
+        bail!("傳送請求失敗 ({url})：{}", std::io::Error::last_os_error());
+    }
+    if unsafe { WinHttpReceiveResponse(req.0, std::ptr::null_mut()) } == 0 {
+        bail!("接收回應失敗 ({url})：{}", std::io::Error::last_os_error());
+    }
+
+    let mut status_code: u32 = 0;
+    let mut len = std::mem::size_of::<u32>() as u32;
+    let ok_status = unsafe {
+        WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            &mut status_code as *mut u32 as *mut c_void,
+            &mut len,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok_status != 0 && !(200..=299).contains(&status_code) {
+        bail!("伺服器回傳 HTTP {status_code}：{url}");
+    }
+
+    let mut total_len: u32 = 0;
+    let mut cl_len = std::mem::size_of::<u32>() as u32;
+    let _ = unsafe {
+        WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            &mut total_len as *mut u32 as *mut c_void,
+            &mut cl_len,
+            std::ptr::null_mut(),
+        )
+    };
+
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let mut avail: u32 = 0;
+        if unsafe { WinHttpQueryDataAvailable(req.0, &mut avail) } == 0 {
+            bail!("檢查網路資料失敗：{}", std::io::Error::last_os_error());
+        }
+        if avail == 0 {
+            break;
+        }
+        let to_read = (avail as usize).min(buf.len()) as u32;
+        let mut read_now: u32 = 0;
+        if unsafe {
+            WinHttpReadData(
+                req.0,
+                buf.as_mut_ptr() as *mut c_void,
+                to_read,
+                &mut read_now,
+            )
+        } == 0
+        {
+            bail!("讀取網路資料失敗：{}", std::io::Error::last_os_error());
+        }
+        if read_now == 0 {
+            break;
+        }
+        on_chunk(&buf[..read_now as usize], total_len as u64)?;
+    }
+    Ok(())
+}
+
+pub fn fetch_text(url: &str) -> Result<String> {
+    let mut out = Vec::new();
+    http_get_stream(url, 30_000, |chunk, _| {
+        out.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+pub fn download(
+    url: &str,
+    dest: &Path,
+    sha256_expected: &str,
+    mut fraction: Option<&mut dyn FnMut(f64)>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<PathBuf> {
+    if let Some(par) = dest.parent() {
+        fs::create_dir_all(par)?;
+    }
+    let tmp_name = format!(
+        "{}.part",
+        dest.file_name().and_then(|s| s.to_str()).unwrap_or("dl")
+    );
+    let tmp = dest.with_file_name(tmp_name);
+    let res = (|| -> Result<PathBuf> {
+        let mut file = File::create(&tmp)?;
+        let mut hasher = Sha256::new();
+        let mut done: u64 = 0;
+        http_get_stream(url, 60_000, |chunk, total| {
+            if cancelled() {
+                bail!("已取消下載");
+            }
+            file.write_all(chunk)?;
+            hasher.update(chunk);
+            done += chunk.len() as u64;
+            if let Some(cb) = fraction.as_deref_mut() {
+                if total > 0 {
+                    cb(done as f64 / total as f64);
+                }
+            }
+            Ok(())
+        })?;
+        file.flush()?;
+        drop(file);
+        if !sha256_expected.is_empty() {
+            let got = format!("{:x}", hasher.finalize());
+            if got.to_lowercase() != sha256_expected.to_lowercase() {
+                bail!(
+                    "下載的檔案與官方公布的 SHA-256 不符，已捨棄：{}",
+                    dest.file_name().and_then(|s| s.to_str()).unwrap_or("")
+                );
+            }
+        }
+        if dest.exists() {
+            let _ = fs::remove_file(dest);
+        }
+        fs::rename(&tmp, dest)?;
+        Ok(dest.to_path_buf())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+pub fn safe_extract(archive: &Path, target: &Path) -> Result<()> {
+    let f = File::open(archive).with_context(|| format!("無法開啟壓縮檔 {}", archive.display()))?;
+    let mut za = ZipArchive::new(f).context("無效的 ZIP 壓縮檔")?;
+    for i in 0..za.len() {
+        let entry = za.by_index(i)?;
+        let raw_name = entry.name();
+        if raw_name.contains('\\') || raw_name.starts_with('/') {
+            bail!("壓縮檔裡有不安全的路徑，已拒絕解壓：{raw_name}");
+        }
+        let p = Path::new(raw_name);
+        if p.is_absolute()
+            || p.components()
+                .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
+        {
+            bail!("壓縮檔裡有不安全的路徑，已拒絕解壓：{raw_name}");
+        }
+    }
+    fs::create_dir_all(target)?;
+    let canon_target = target.canonicalize().unwrap_or_else(|_| target.to_path_buf());
+    for i in 0..za.len() {
+        let mut entry = za.by_index(i)?;
+        let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            bail!("壓縮檔包含不安全路徑");
+        };
+        let out_path = target.join(&rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path)?;
+        } else {
+            if let Some(par) = out_path.parent() {
+                fs::create_dir_all(par)?;
+            }
+            if let Ok(canon_par) = out_path.parent().unwrap().canonicalize() {
+                if !canon_par.starts_with(&canon_target) {
+                    bail!("壓縮檔寫出路徑超出目標目錄");
+                }
+            }
+            let mut out = File::create(&out_path)?;
+            std::io::copy(&mut entry, &mut out)?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct XxmiAsset {
+    pub tag: String,
+    pub name: String,
+    pub url: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+pub fn pick_xxmi_asset(release: &serde_json::Value) -> Result<XxmiAsset> {
+    let assets = release
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("GitHub release JSON 缺少 assets"))?;
+    for asset in assets {
+        let name = asset
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let url = asset
+            .get("browser_download_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let n_low = name.to_ascii_lowercase();
+        if n_low.contains("portable") && n_low.ends_with(".zip") {
+            if !url.starts_with(XXMI_DOWNLOAD_PREFIX) {
+                bail!("發布頁給的下載位址不是官方位置：{url}");
+            }
+            let digest = asset.get("digest").and_then(|v| v.as_str()).unwrap_or("");
+            let sha256 = digest
+                .strip_prefix("sha256:")
+                .unwrap_or("")
+                .to_string();
+            return Ok(XxmiAsset {
+                tag: release
+                    .get("tag_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                name: name.to_string(),
+                url: url.to_string(),
+                size: asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+                sha256,
+            });
+        }
+    }
+    bail!("在 XXMI Launcher 最新的發布裡找不到可攜版 ZIP。請到發布頁手動下載。")
+}
+
+pub fn xxmi_latest() -> Result<XxmiAsset> {
+    let raw = fetch_text(XXMI_API)?;
+    let val: serde_json::Value = serde_json::from_str(&raw)?;
+    pick_xxmi_asset(&val)
+}
+
+pub fn is_xxmi_root(root: &Path) -> bool {
+    root.join("Resources")
+        .join("Bin")
+        .join("XXMI Launcher.exe")
+        .is_file()
+}
+
+pub fn install_xxmi(
+    target: &Path,
+    progress: &dyn Fn(&str),
+    fraction: Option<&mut dyn FnMut(f64)>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<PathBuf> {
+    if is_xxmi_root(target) {
+        return Ok(target.to_path_buf());
+    }
+    if target.exists() && fs::read_dir(target)?.next().is_some() {
+        bail!(
+            "{} 不是空的，也不是 XXMI Launcher 的資料夾。請換一個位置。",
+            target.display()
+        );
+    }
+    let asset = xxmi_latest()?;
+    progress(&format!(
+        "下載 {}（{:.0} MB）…",
+        asset.name,
+        asset.size as f64 / 1_048_576.0
+    ));
+    let arc_parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let archive = download(
+        &asset.url,
+        &arc_parent.join(&asset.name),
+        &asset.sha256,
+        fraction,
+        cancelled,
+    )?;
+    progress("解壓縮…");
+    let ex_res = safe_extract(&archive, target);
+    let _ = fs::remove_file(&archive);
+    ex_res?;
+    if is_xxmi_root(target) {
+        return Ok(target.to_path_buf());
+    }
+    let inner: Vec<PathBuf> = fs::read_dir(target)?
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| p.is_dir() && is_xxmi_root(p))
+        .collect();
+    if inner.len() != 1 {
+        bail!("解壓後找不到 XXMI Launcher.exe，壓縮檔的結構可能改了。請到發布頁手動下載。");
+    }
+    Ok(inner.into_iter().next().unwrap())
+}
+
+pub fn steam_libraries(vdf_text: &str) -> Vec<PathBuf> {
+    let re = Regex::new(r#""path"\s+"([^"]+)""#).unwrap();
+    re.captures_iter(vdf_text)
+        .map(|c| PathBuf::from(c[1].replace("\\\\", "\\")))
+        .collect()
+}
+
+pub fn find_game(extra: &[PathBuf], xxmi_hint: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = extra.to_vec();
+    if let Some(hint) = xxmi_hint {
+        let mut cur_opt = Some(hint);
+        while let Some(cur) = cur_opt {
+            let cfg_file = cur.join("XXMI Launcher Config.json");
+            if cfg_file.is_file() {
+                if let Ok(raw) = fs::read_to_string(&cfg_file) {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        if let Some(gf) = val
+                            .pointer("/Importers/WWMI/Importer/game_folder")
+                            .and_then(|v| v.as_str())
+                        {
+                            if !gf.is_empty() {
+                                let p = PathBuf::from(gf);
+                                candidates.push(p.join("Wuthering Waves Game"));
+                                candidates.push(p);
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            cur_opt = cur.parent();
+        }
+    }
+
+    for env_key in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Ok(base) = std::env::var(env_key) {
+            let vdf = Path::new(&base)
+                .join("Steam")
+                .join("steamapps")
+                .join("libraryfolders.vdf");
+            if vdf.is_file() {
+                if let Ok(txt) = fs::read_to_string(&vdf) {
+                    for lib in steam_libraries(&txt) {
+                        candidates.push(
+                            lib.join("steamapps")
+                                .join("common")
+                                .join("Wuthering Waves")
+                                .join("Wuthering Waves Game"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    for letter in 'C'..='Z' {
+        let drive = PathBuf::from(format!("{letter}:\\"));
+        if !drive.is_dir() {
+            continue;
+        }
+        candidates.push(
+            drive
+                .join("SteamLibrary")
+                .join("steamapps")
+                .join("common")
+                .join("Wuthering Waves")
+                .join("Wuthering Waves Game"),
+        );
+        candidates.push(drive.join("Wuthering Waves").join("Wuthering Waves Game"));
+        candidates.push(
+            drive
+                .join("Games")
+                .join("Wuthering Waves")
+                .join("Wuthering Waves Game"),
+        );
+        candidates.push(
+            drive
+                .join("Program Files")
+                .join("Wuthering Waves")
+                .join("Wuthering Waves Game"),
+        );
+        candidates.push(
+            drive
+                .join("Program Files")
+                .join("Epic Games")
+                .join("WutheringWavesj3oFh")
+                .join("Wuthering Waves Game"),
+        );
+    }
+
+    for c in candidates {
+        if c.join(GAME_EXE_REL).is_file() {
+            return Some(c);
+        }
+        let nested = c.join("Wuthering Waves Game");
+        if nested.join(GAME_EXE_REL).is_file() {
+            return Some(nested);
+        }
+    }
+    None
+}
+
+pub fn app_root_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+pub fn find_oodle_dll(extra_dirs: &[PathBuf]) -> Option<PathBuf> {
+    let mut search_dirs: Vec<PathBuf> = extra_dirs.to_vec();
+    let exe_root = app_root_dir();
+    search_dirs.push(exe_root.join("userdata").join("bin"));
+    search_dirs.push(exe_root.join("tools"));
+    if let Ok(cwd) = std::env::current_dir() {
+        search_dirs.push(cwd.join("userdata").join("bin"));
+        search_dirs.push(cwd.join("tools"));
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        search_dirs.push(PathBuf::from(appdata).join("FModel"));
+    }
+    search_dirs.push(PathBuf::from(r"C:\Tools\FModel\Output\.data"));
+
+    let mut seen = HashSet::new();
+    for folder in search_dirs {
+        let key = folder.to_string_lossy().to_ascii_lowercase();
+        if !seen.insert(key) || !folder.is_dir() {
+            continue;
+        }
+        let direct = folder.join("oodle-data-shared.dll");
+        if direct.is_file() {
+            return Some(direct);
+        }
+        if let Ok(rd) = fs::read_dir(&folder) {
+            let mut hits: Vec<PathBuf> = rd
+                .filter_map(|e| e.ok().map(|x| x.path()))
+                .filter(|p| {
+                    p.is_file()
+                        && p.file_name()
+                            .and_then(|s| s.to_str())
+                            .map(|n| {
+                                let low = n.to_ascii_lowercase();
+                                low.starts_with("oo2core_") && low.ends_with("_win64.dll")
+                            })
+                            .unwrap_or(false)
+                })
+                .collect();
+            hits.sort();
+            hits.reverse();
+            if let Some(first) = hits.into_iter().next() {
+                return Some(first);
+            }
+        }
+    }
+    None
+}
+
+pub fn ensure_oodle_dll(
+    target_dir: &Path,
+    extra_dirs: &[PathBuf],
+    progress: &dyn Fn(&str),
+) -> Result<PathBuf> {
+    let mut dirs = vec![target_dir.to_path_buf()];
+    dirs.extend_from_slice(extra_dirs);
+    if let Some(found) = find_oodle_dll(&dirs) {
+        return Ok(found);
+    }
+    progress("首次直讀遊戲 Pak：正在下載 Oodle 解壓元件（oodle-data-shared.dll，約 0.5 MB）…");
+    let archive = download(
+        OODLE_WIN64_ZIP,
+        &target_dir.join("oodle-win64.zip"),
+        "",
+        None,
+        &|| false,
+    )?;
+    let res = (|| -> Result<PathBuf> {
+        let f = File::open(&archive)?;
+        let mut za = ZipArchive::new(f)?;
+        for i in 0..za.len() {
+            let mut entry = za.by_index(i)?;
+            if entry.name().ends_with("oodle-data-shared.dll") {
+                fs::create_dir_all(target_dir)?;
+                let dest = target_dir.join("oodle-data-shared.dll");
+                let mut out = File::create(&dest)?;
+                std::io::copy(&mut entry, &mut out)?;
+                return Ok(dest);
+            }
+        }
+        bail!("Oodle 壓縮包內找不到 oodle-data-shared.dll")
+    })();
+    let _ = fs::remove_file(&archive);
+    res
+}
+
+pub fn refresh_wuwa_keys(dest_json: &Path) -> Result<serde_json::Value> {
+    let raw_remote = fetch_text(WUWA_KEYS_URL)?;
+    let remote: serde_json::Value = serde_json::from_str(&raw_remote)?;
+    let merged: serde_json::Value = if dest_json.is_file() {
+        fs::read_to_string(dest_json)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    } else {
+        serde_json::json!({})
+    };
+
+    let main_key = remote
+        .get("mainKey")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| merged.get("mainKey").and_then(|v| v.as_str()))
+        .unwrap_or("");
+
+    let mut by_guid: BTreeMap<String, String> = BTreeMap::new();
+    for src in [&merged, &remote] {
+        if let Some(arr) = src.get("dynamicKeys").and_then(|v| v.as_array()) {
+            for item in arr {
+                let g = item
+                    .get("guid")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_ascii_uppercase()
+                    .replace('-', "");
+                let k = item.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                if !g.is_empty() && !k.is_empty() {
+                    by_guid.insert(g, k.to_string());
+                }
+            }
+        }
+    }
+    let dyn_list: Vec<serde_json::Value> = by_guid
+        .into_iter()
+        .map(|(g, k)| serde_json::json!({"guid": g, "key": k}))
+        .collect();
+    let out = serde_json::json!({"mainKey": main_key, "dynamicKeys": dyn_list});
+    if let Some(par) = dest_json.parent() {
+        fs::create_dir_all(par)?;
+    }
+    fs::write(dest_json, serde_json::to_string_pretty(&out)?)?;
+    Ok(out)
+}
+
+pub fn free_space_mb(folder: &Path) -> f64 {
+    let mut probe = folder.to_path_buf();
+    while !probe.exists() {
+        let Some(p) = probe.parent() else {
+            break;
+        };
+        probe = p.to_path_buf();
+    }
+    let w = to_wide(&probe.to_string_lossy());
+    let mut avail: u64 = 0;
+    let mut total: u64 = 0;
+    let mut free: u64 = 0;
+    let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut avail, &mut total, &mut free) };
+    if ok != 0 {
+        avail as f64 / 1_048_576.0
+    } else {
+        0.0
+    }
+}

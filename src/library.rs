@@ -1,0 +1,2316 @@
+use crate::bake::{
+    bake_slots_to_mod, load_host_by_id, write_atomic, HostProfile, MAX_SLOTS, MOD_NAME,
+};
+use crate::deps::{app_root_dir, find_game};
+use crate::fbx::load_fbx_motion;
+use crate::fmodel_char::{
+    discover_fmodel_exports, import_fmodel_glb, switch_character_host, BundleSummary,
+    CharacterEntry, CharactersFile, PART_KINDS,
+};
+use crate::group_bake::{add_partners, write_spawn_config, PartnerMode, PartnerSpec, MAX_PARTNERS};
+use crate::live_bridge::clean_live_buffers;
+use crate::paired::{
+    compute_partner_gaze_yaw, find_preset, generate_host_interaction_clip,
+    generate_natural_idle_clip, Placement,
+};
+use crate::pak_reader::{
+    discover_pak_characters, ensure_character_morph_buffers, import_character_from_store,
+    KuroPakStore, PakCharacterCandidate, ROLE_PREFIX,
+};
+use crate::retarget::{leg_height_scale, retarget, RetargetOptions};
+use crate::skeleton::{Clip, SectionDef, Skeleton, FORMAT_NAME};
+use crate::vmd::VmdMotion;
+use crate::wwmi_mod_import::{guess_base_character, import_wwmi_mod};
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
+
+pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "ogg", "flac", "m4a", "aac", "wma"];
+pub const MIN_TRIM_SECONDS: f64 = 0.2;
+const MAX_PAIR_ZIP_BYTES: u64 = 128 * 1024 * 1024;
+static CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct PartnerConfigEntry {
+    pub character: String,
+    #[serde(default)]
+    pub right: f64,
+    #[serde(default = "default_forward")]
+    pub forward: f64,
+    #[serde(default)]
+    pub up: f64,
+    #[serde(default = "default_yaw")]
+    pub yaw: f64,
+    #[serde(default)]
+    pub alternate: bool,
+    #[serde(default = "default_mode")]
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub slots: BTreeMap<String, String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+fn default_forward() -> f64 {
+    48.0
+}
+fn default_yaw() -> f64 {
+    180.0
+}
+fn default_mode() -> String {
+    "spawn".to_string()
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Settings {
+    #[serde(default)]
+    pub wwmi_mods_dir: String,
+    #[serde(default)]
+    pub blender_path: String,
+    #[serde(default)]
+    pub game_dir: String,
+    #[serde(default)]
+    pub fmodel_exports_dir: String,
+    #[serde(default)]
+    pub xxmi_root: String,
+    #[serde(default)]
+    pub setup_done: bool,
+    #[serde(default)]
+    pub motion_dirs: Vec<String>,
+    #[serde(default = "default_true")]
+    pub hair_physics: bool,
+    #[serde(default = "default_true")]
+    pub chest_physics: bool,
+    #[serde(default = "default_true")]
+    pub foot_ik: bool,
+    #[serde(default = "default_true")]
+    pub compact_buffers: bool,
+    #[serde(default = "default_true")]
+    pub spawn_enabled: bool,
+    #[serde(default)]
+    pub hide_host: bool,
+    #[serde(default)]
+    pub paired_1to1: bool,
+    #[serde(default)]
+    pub contact_offset: [f64; 3],
+    #[serde(default)]
+    pub bgm_map: BTreeMap<String, String>,
+    #[serde(default = "default_bgm_vol")]
+    pub bgm_volume: i32,
+    #[serde(default = "default_true")]
+    pub bgm_sync_keys: bool,
+    #[serde(default)]
+    pub host_native_pose: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub host_pose_action: BTreeMap<String, String>,
+    #[serde(default)]
+    pub applied: BTreeMap<String, String>,
+    #[serde(default)]
+    pub slots: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
+    pub partners: BTreeMap<String, Vec<PartnerConfigEntry>>,
+    #[serde(default = "default_character")]
+    pub character: String,
+    #[serde(default)]
+    pub bone_overrides: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_bgm_vol() -> i32 {
+    70
+}
+fn default_character() -> String {
+    "rover_male".to_string()
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            wwmi_mods_dir: String::new(),
+            blender_path: String::new(),
+            game_dir: String::new(),
+            fmodel_exports_dir: String::new(),
+            xxmi_root: String::new(),
+            setup_done: false,
+            motion_dirs: Vec::new(),
+            hair_physics: true,
+            chest_physics: true,
+            foot_ik: true,
+            compact_buffers: true,
+            spawn_enabled: true,
+            hide_host: false,
+            paired_1to1: false,
+            contact_offset: [0.0, 0.0, 0.0],
+            bgm_map: BTreeMap::new(),
+            bgm_volume: 70,
+            bgm_sync_keys: true,
+            host_native_pose: BTreeMap::new(),
+            host_pose_action: BTreeMap::new(),
+            applied: BTreeMap::new(),
+            slots: BTreeMap::new(),
+            partners: BTreeMap::new(),
+            character: "rover_male".to_string(),
+            bone_overrides: BTreeMap::new(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ClipEntry {
+    pub id: String,
+    pub name: String,
+    pub character: String,
+    pub kind: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub frames: usize,
+    #[serde(default = "default_fps")]
+    pub fps: f64,
+    #[serde(default)]
+    pub duration: f64,
+    #[serde(rename = "loop", default = "default_true")]
+    pub loop_anim: bool,
+    #[serde(default)]
+    pub in_place: bool,
+    #[serde(default)]
+    pub paired_1to1: bool,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub imported: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim: Option<[f64; 2]>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+fn default_fps() -> f64 {
+    30.0
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LibraryIndex {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub clips: Vec<ClipEntry>,
+}
+
+fn default_version() -> u32 {
+    1
+}
+
+impl Default for LibraryIndex {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            clips: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct StagePair {
+    pub id: String,
+    pub name: String,
+    #[serde(alias = "character", default)]
+    pub host_id: String,
+    #[serde(alias = "host_native_pose", default)]
+    pub host_keep_native: bool,
+    #[serde(default)]
+    pub host_pose_action: String,
+    #[serde(default)]
+    pub hide_host: bool,
+    #[serde(default = "default_true")]
+    pub spawn_enabled: bool,
+    #[serde(default)]
+    pub paired_1to1: bool,
+    #[serde(default)]
+    pub contact_offset: [f64; 3],
+    #[serde(default)]
+    pub host_slots: BTreeMap<String, String>,
+    #[serde(default)]
+    pub partners: Vec<PartnerConfigEntry>,
+    #[serde(alias = "created", default)]
+    pub saved: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PairsFile {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub pairs: Vec<StagePair>,
+}
+
+impl Default for PairsFile {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            pairs: Vec::new(),
+        }
+    }
+}
+
+pub fn load_characters(
+    app_skeleton_dir: &Path,
+    data_skeleton_dir: Option<&Path>,
+) -> Vec<CharacterEntry> {
+    let mut order: Vec<String> = Vec::new();
+    let mut by_id: HashMap<String, CharacterEntry> = HashMap::new();
+
+    let builtin = [
+        CharacterEntry {
+            id: "rover_male".into(),
+            name: "漂泊者（男）".into(),
+            bone_map: "rover_male_bone_map.json".into(),
+            mod_name: "WuWaBodyAnim".into(),
+            custom_mesh: false,
+            host: String::new(),
+            source_kind: None,
+            base_character: None,
+            skeleton_dir: String::new(),
+        },
+        CharacterEntry {
+            id: "yangyang".into(),
+            name: "秧秧".into(),
+            bone_map: "yangyang_bone_map.json".into(),
+            mod_name: "WuWaBodyAnim_yangyang".into(),
+            custom_mesh: false,
+            host: String::new(),
+            source_kind: None,
+            base_character: None,
+            skeleton_dir: String::new(),
+        },
+    ];
+    for c in builtin {
+        order.push(c.id.clone());
+        by_id.insert(c.id.clone(), c);
+    }
+
+    let mut dirs = vec![app_skeleton_dir.to_path_buf()];
+    if let Some(d) = data_skeleton_dir {
+        if d != app_skeleton_dir {
+            dirs.push(d.to_path_buf());
+        }
+    }
+    for sdir in dirs {
+        let cf = sdir.join("characters.json");
+        if !cf.is_file() {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&cf) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<CharactersFile>(&raw) else {
+            continue;
+        };
+        for mut c in parsed.characters {
+            c.skeleton_dir = sdir.to_string_lossy().into_owned();
+            if !by_id.contains_key(&c.id) {
+                order.push(c.id.clone());
+            }
+            by_id.insert(c.id.clone(), c);
+        }
+    }
+
+    order
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id))
+        .collect()
+}
+
+pub fn normalize_bgm_key(name: &str) -> String {
+    let stem = Path::new(name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(name);
+    let mut out = String::new();
+    for ch in stem.to_ascii_lowercase().chars() {
+        if ch.is_alphanumeric() {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+pub fn find_matching_bgm(source_name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let key = normalize_bgm_key(source_name);
+    if key.is_empty() {
+        return None;
+    }
+    let mut files = Vec::new();
+    for dir in dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        if let Ok(rd) = fs::read_dir(dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.is_file() {
+                    if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
+                        if AUDIO_EXTENSIONS
+                            .iter()
+                            .any(|&ae| ae.eq_ignore_ascii_case(ext))
+                        {
+                            files.push(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    files.sort();
+    for p in &files {
+        let fname = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if normalize_bgm_key(fname) == key {
+            return Some(p.clone());
+        }
+    }
+    None
+}
+
+fn short_id_hex(seed: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(seed.as_bytes());
+    let digest = hasher.finalize();
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3], digest[4]
+    )
+}
+
+fn unique_salt_u64() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64;
+    let seq = CLIP_SEQ.fetch_add(1, Ordering::Relaxed);
+    nanos ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+fn now_stamp() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let z = days as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let yr = y + if m <= 2 { 1 } else { 0 };
+    format!("{yr:04}-{m:02}-{d:02} {hour:02}:{min:02}")
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for ent in fs::read_dir(src)? {
+        let ent = ent?;
+        let p = ent.path();
+        let target = dst.join(ent.file_name());
+        if p.is_dir() {
+            copy_dir_recursive(&p, &target)?;
+        } else {
+            fs::copy(&p, &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn mod_ini_contains_hash(mod_dir: &Path, hashes_lower: &[String]) -> bool {
+    if hashes_lower.is_empty() || !mod_dir.is_dir() {
+        return false;
+    }
+    let Ok(rd) = fs::read_dir(mod_dir) else {
+        return false;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if p.is_file()
+            && p.extension()
+                .and_then(|s| s.to_str())
+                .map(|e| e.eq_ignore_ascii_case("ini"))
+                .unwrap_or(false)
+        {
+            if let Ok(txt) = fs::read_to_string(&p) {
+                let low = txt.to_ascii_lowercase();
+                if hashes_lower.iter().any(|h| low.contains(h)) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn deploy(
+    build_dir: &Path,
+    mods_dir: &Path,
+    active_mod_name: &str,
+    mutual_vb0_hashes: &[String],
+) -> Result<PathBuf> {
+    if !mods_dir.is_dir() {
+        fs::create_dir_all(mods_dir)?;
+    }
+
+    let hashes_low: Vec<String> = mutual_vb0_hashes
+        .iter()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+
+    if let Ok(rd) = fs::read_dir(mods_dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if name == active_mod_name {
+                continue;
+            }
+            if name == format!("DISABLED_{active_mod_name}") {
+                let _ = fs::remove_dir_all(&p);
+                continue;
+            }
+            if name.starts_with("WuWaArmAnim") {
+                let disabled = mods_dir.join(format!("DISABLED_{name}"));
+                if disabled.exists() {
+                    let _ = fs::remove_dir_all(&disabled);
+                }
+                let _ = fs::rename(&p, &disabled);
+                continue;
+            }
+            if name.starts_with("WuWaBodyAnim") && !name.starts_with("DISABLED_") {
+                if !hashes_low.is_empty() && mod_ini_contains_hash(&p, &hashes_low) {
+                    let disabled = mods_dir.join(format!("DISABLED_{name}"));
+                    if disabled.exists() {
+                        let _ = fs::remove_dir_all(&disabled);
+                    }
+                    let _ = fs::rename(&p, &disabled);
+                }
+            }
+        }
+    }
+
+    let _ = clean_live_buffers(mods_dir);
+    let dst = mods_dir.join(active_mod_name);
+    let staging = mods_dir.join(format!(".staging_{}_{}", active_mod_name, std::process::id()));
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    copy_dir_recursive(build_dir, &staging)?;
+    if dst.exists() {
+        let _ = clean_live_buffers(&dst);
+        fs::remove_dir_all(&dst)?;
+    }
+    fs::rename(&staging, &dst)?;
+    Ok(dst)
+}
+
+pub fn resolve_default_app_root() -> PathBuf {
+    let exe_root = app_root_dir();
+    if exe_root.join("skeletons").is_dir() || exe_root.join("userdata").is_dir() {
+        return exe_root;
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.join("skeletons").is_dir() || cwd.join("userdata").is_dir() {
+            return cwd;
+        }
+    }
+    exe_root
+}
+
+pub fn dir_size_bytes(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if p.is_dir() {
+            total += dir_size_bytes(&p);
+        } else if let Ok(m) = ent.metadata() {
+            total += m.len();
+        }
+    }
+    total
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ApplySummary {
+    pub frames: usize,
+    pub fps: f64,
+    pub sections: usize,
+    pub bytes: u64,
+    pub disabled_conflicts: Vec<String>,
+}
+
+pub struct Library {
+    pub app_root: PathBuf,
+    pub data_dir: PathBuf,
+    pub clips_dir: PathBuf,
+    pub skeletons_write_dir: PathBuf,
+    pub settings: Settings,
+    pub index: LibraryIndex,
+    pub pairs: PairsFile,
+    pub characters: Vec<CharacterEntry>,
+}
+
+impl Library {
+    pub fn open(app_root: Option<&Path>, data_dir: Option<&Path>) -> Result<Self> {
+        let app_root = app_root
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(resolve_default_app_root);
+        let data_dir = data_dir
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| app_root.join("userdata"));
+        let clips_dir = data_dir.join("clips");
+        fs::create_dir_all(&data_dir)?;
+        fs::create_dir_all(&clips_dir)?;
+
+        let default_data_dir = app_root.join("userdata");
+        let skeletons_write_dir = if data_dir == default_data_dir {
+            app_root.join("skeletons")
+        } else {
+            data_dir.join("skeletons")
+        };
+
+        let settings_path = data_dir.join("settings.json");
+        let settings: Settings = if settings_path.is_file() {
+            serde_json::from_str(&fs::read_to_string(&settings_path)?)?
+        } else {
+            Settings::default()
+        };
+
+        let lib_path = data_dir.join("library.json");
+        let index: LibraryIndex = if lib_path.is_file() {
+            serde_json::from_str(&fs::read_to_string(&lib_path)?)?
+        } else {
+            LibraryIndex::default()
+        };
+
+        let pairs_path = data_dir.join("pairs.json");
+        let pairs: PairsFile = if pairs_path.is_file() {
+            serde_json::from_str(&fs::read_to_string(&pairs_path)?)?
+        } else {
+            PairsFile::default()
+        };
+
+        let characters = load_characters(&app_root.join("skeletons"), Some(&skeletons_write_dir));
+
+        let mut lib = Self {
+            app_root,
+            data_dir,
+            clips_dir,
+            skeletons_write_dir,
+            settings,
+            index,
+            pairs,
+            characters,
+        };
+        if lib.character_by_id(&lib.settings.character).is_none() {
+            lib.settings.character = "rover_male".to_string();
+        }
+        Ok(lib)
+    }
+
+    pub fn reload_characters(&mut self) {
+        self.characters = load_characters(
+            &self.app_root.join("skeletons"),
+            Some(&self.skeletons_write_dir),
+        );
+    }
+
+    pub fn save(&self) -> Result<()> {
+        fs::create_dir_all(&self.data_dir)?;
+        write_atomic(
+            &self.data_dir.join("settings.json"),
+            serde_json::to_string_pretty(&self.settings)?.as_bytes(),
+        )?;
+        write_atomic(
+            &self.data_dir.join("library.json"),
+            serde_json::to_string_pretty(&self.index)?.as_bytes(),
+        )?;
+        write_atomic(
+            &self.data_dir.join("pairs.json"),
+            serde_json::to_string_pretty(&self.pairs)?.as_bytes(),
+        )?;
+        Ok(())
+    }
+
+    pub fn character_by_id(&self, char_id: &str) -> Option<&CharacterEntry> {
+        self.characters.iter().find(|c| c.id == char_id)
+    }
+
+    pub fn target_host_of(&self, char_id: &str) -> String {
+        if let Some(c) = self.character_by_id(char_id) {
+            if !c.host.is_empty() {
+                return c.host.clone();
+            }
+        }
+        char_id.to_string()
+    }
+
+    pub fn springs_enabled(&self) -> bool {
+        self.settings.hair_physics || self.settings.chest_physics
+    }
+
+    pub fn skeleton_of(&self, char_id: &str) -> Result<Skeleton> {
+        let mut sk = if let Some(c) = self.character_by_id(char_id) {
+            if !c.skeleton_dir.is_empty() {
+                let p = Path::new(&c.skeleton_dir).join(&c.bone_map);
+                if p.is_file() {
+                    Skeleton::load_file(&p)?
+                } else {
+                    Skeleton::load_any(char_id)?
+                }
+            } else {
+                let d1 = self.skeletons_write_dir.join(&c.bone_map);
+                let d2 = self.app_root.join("skeletons").join(&c.bone_map);
+                if d1.is_file() {
+                    Skeleton::load_file(&d1)?
+                } else if d2.is_file() {
+                    Skeleton::load_file(&d2)?
+                } else {
+                    Skeleton::load_any(char_id)?
+                }
+            }
+        } else {
+            Skeleton::load_any(char_id)?
+        };
+        sk.spring_exclude.clear();
+        if !self.settings.hair_physics {
+            sk.spring_exclude.insert("hair".to_string());
+            sk.spring_exclude.insert("cloth".to_string());
+        }
+        if !self.settings.chest_physics {
+            sk.spring_exclude.insert("chest".to_string());
+        }
+        Ok(sk)
+    }
+
+    pub fn resolved_game_dir(&self) -> Option<PathBuf> {
+        if !self.settings.game_dir.is_empty() {
+            let p = PathBuf::from(&self.settings.game_dir);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        let hint = if self.settings.xxmi_root.is_empty() {
+            None
+        } else {
+            Some(Path::new(self.settings.xxmi_root.as_str()))
+        };
+        find_game(&[], hint)
+    }
+
+    fn ensure_writable_skeleton_seed(&self, base_char_id: Option<&str>) -> Result<()> {
+        let app_sdir = self.app_root.join("skeletons");
+        fs::create_dir_all(&self.skeletons_write_dir)?;
+        if self.skeletons_write_dir != app_sdir {
+            for fn_name in ["characters.json", "hosts.json", "wuwa_keys.json"] {
+                let src = app_sdir.join(fn_name);
+                let dst = self.skeletons_write_dir.join(fn_name);
+                if src.is_file() && !dst.is_file() {
+                    fs::copy(&src, &dst)?;
+                }
+            }
+            if let Some(bcid) = base_char_id {
+                if let Some(bc) = self.character_by_id(bcid) {
+                    let bdir = if !bc.skeleton_dir.is_empty() {
+                        PathBuf::from(&bc.skeleton_dir)
+                    } else {
+                        app_sdir.clone()
+                    };
+                    if bdir != self.skeletons_write_dir {
+                        let stem = Path::new(&bc.bone_map)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("");
+                        if !stem.is_empty() {
+                            if let Ok(rd) = fs::read_dir(&bdir) {
+                                for ent in rd.flatten() {
+                                    let p = ent.path();
+                                    let fname = ent.file_name().to_string_lossy().into_owned();
+                                    if p.is_file() && fname.starts_with(stem) {
+                                        let dst = self.skeletons_write_dir.join(&fname);
+                                        if !dst.is_file() {
+                                            let _ = fs::copy(&p, &dst);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn discover_pak_characters(&self) -> Result<Vec<PakCharacterCandidate>> {
+        let gdir = self
+            .resolved_game_dir()
+            .context("找不到《鳴潮》遊戲資料夾，請先在系統設定指定遊戲位置")?;
+        let custom_ids: Vec<String> = self
+            .characters
+            .iter()
+            .filter(|c| c.custom_mesh)
+            .map(|c| c.id.clone())
+            .collect();
+        discover_pak_characters(
+            &gdir,
+            &self.skeletons_write_dir,
+            &custom_ids,
+            Some(&self.app_root.join("tools")),
+        )
+    }
+
+    pub fn import_pak_characters(
+        &mut self,
+        targets: &[(String, String, String)],
+        host_id: &str,
+        progress: &dyn Fn(&str),
+    ) -> Result<Vec<BundleSummary>> {
+        let gdir = self
+            .resolved_game_dir()
+            .context("找不到《鳴潮》遊戲資料夾，請先在系統設定指定遊戲位置")?;
+        self.ensure_writable_skeleton_seed(None)?;
+        let tools_dir = self.app_root.join("tools");
+        let mut store = KuroPakStore::new(
+            &gdir,
+            &self.skeletons_write_dir,
+            Some(&tools_dir),
+            None,
+            true,
+            ROLE_PREFIX,
+            progress,
+        )?;
+        let mut out = Vec::new();
+        for (vfs_path, cid, dname) in targets {
+            let s = import_character_from_store(
+                &mut store,
+                vfs_path,
+                cid,
+                dname,
+                &self.skeletons_write_dir,
+                host_id,
+                progress,
+            )?;
+            out.push(s);
+        }
+        self.reload_characters();
+        Ok(out)
+    }
+
+    pub fn import_wwmi_mod_character(
+        &mut self,
+        source_path: &Path,
+        base_character: Option<&str>,
+        char_id: Option<&str>,
+        display_name: Option<&str>,
+        host_id: Option<&str>,
+        progress: &dyn Fn(&str),
+    ) -> Result<BundleSummary> {
+        let eff_base = match base_character.filter(|s| !s.trim().is_empty()) {
+            Some(b) => b.to_string(),
+            None => guess_base_character(source_path, &self.characters),
+        };
+        self.ensure_writable_skeleton_seed(Some(&eff_base))?;
+        let gdir = self.resolved_game_dir();
+        let s = import_wwmi_mod(
+            source_path,
+            Some(&eff_base),
+            &self.skeletons_write_dir,
+            char_id,
+            display_name,
+            host_id,
+            gdir.as_deref(),
+            None,
+            progress,
+        )?;
+        self.reload_characters();
+        self.settings.character = s.character.id.clone();
+        self.save()?;
+        Ok(s)
+    }
+
+    pub fn import_fmodel_character(
+        &mut self,
+        glb_path: &Path,
+        char_id: &str,
+        display_name: &str,
+        host_id: &str,
+        progress: &dyn Fn(&str),
+    ) -> Result<BundleSummary> {
+        self.ensure_writable_skeleton_seed(None)?;
+        let s = import_fmodel_glb(
+            glb_path,
+            char_id,
+            display_name,
+            &self.skeletons_write_dir,
+            host_id,
+            progress,
+        )?;
+        self.reload_characters();
+        self.settings.character = char_id.to_string();
+        self.save()?;
+        Ok(s)
+    }
+
+    pub fn discover_fmodel_characters(&self) -> Vec<serde_json::Value> {
+        if self.settings.fmodel_exports_dir.is_empty() {
+            return Vec::new();
+        }
+        discover_fmodel_exports(
+            Path::new(&self.settings.fmodel_exports_dir),
+            &self.characters,
+        )
+    }
+
+    pub fn set_character_host(&mut self, char_id: &str, new_host_id: &str) -> Result<CharacterEntry> {
+        let sdir = self
+            .character_by_id(char_id)
+            .filter(|c| !c.skeleton_dir.is_empty())
+            .map(|c| PathBuf::from(&c.skeleton_dir))
+            .unwrap_or_else(|| self.skeletons_write_dir.clone());
+        let updated = switch_character_host(char_id, new_host_id, &sdir)?;
+        self.reload_characters();
+        Ok(updated)
+    }
+
+    pub fn parts_of(&self, char_id: &str) -> Result<Vec<SectionDef>> {
+        let sk = self.skeleton_of(char_id)?;
+        if !sk.custom_mesh {
+            return Ok(Vec::new());
+        }
+        Ok(sk.sections)
+    }
+
+    pub fn set_part_kinds(&mut self, char_id: &str, kinds: &BTreeMap<usize, String>) -> Result<usize> {
+        let valid: HashSet<&str> = PART_KINDS.iter().map(|&(k, _)| k).collect();
+        for v in kinds.values() {
+            if !valid.contains(v.as_str()) {
+                bail!("不支援的部位分類：{v}");
+            }
+        }
+        let c = self
+            .character_by_id(char_id)
+            .cloned()
+            .with_context(|| format!("找不到角色：{char_id}"))?;
+        let sk_dir = if !c.skeleton_dir.is_empty() {
+            PathBuf::from(&c.skeleton_dir)
+        } else {
+            self.skeletons_write_dir.clone()
+        };
+        let bmap_path = sk_dir.join(&c.bone_map);
+        let mut val: serde_json::Value = serde_json::from_str(&fs::read_to_string(&bmap_path)?)?;
+        let mut changed = 0usize;
+        if let Some(secs) = val.get_mut("sections").and_then(|v| v.as_array_mut()) {
+            for s in secs {
+                let sec_idx = s.get("section").and_then(|v| v.as_u64()).map(|n| n as usize);
+                if let Some(si) = sec_idx {
+                    if let Some(new_kind) = kinds.get(&si) {
+                        let cur_kind = s.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                        if cur_kind == new_kind.as_str() {
+                            continue;
+                        }
+                        if let Some(obj) = s.as_object_mut() {
+                            if !obj.contains_key("auto_kind") {
+                                if let Some(old) = obj.get("kind").cloned() {
+                                    obj.insert("auto_kind".into(), old);
+                                }
+                            }
+                            obj.insert("kind".into(), serde_json::json!(new_kind));
+                            changed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if changed > 0 {
+            write_atomic(&bmap_path, serde_json::to_string_pretty(&val)?.as_bytes())?;
+            self.reload_characters();
+        }
+        Ok(changed)
+    }
+
+    pub fn slots_of(&self, char_id: &str) -> BTreeMap<usize, String> {
+        let mut out = BTreeMap::new();
+        if let Some(m) = self.settings.slots.get(char_id) {
+            for (k, v) in m {
+                if let Ok(slot) = k.parse::<usize>() {
+                    if (1..=MAX_SLOTS).contains(&slot) && !v.is_empty() {
+                        out.insert(slot, v.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn slot_of(&self, clip_id: &str) -> usize {
+        for slot_map in self.settings.slots.values() {
+            for (k, v) in slot_map {
+                if v == clip_id {
+                    if let Ok(s) = k.parse::<usize>() {
+                        return s;
+                    }
+                }
+            }
+        }
+        0
+    }
+
+    pub fn set_slot(&mut self, char_id: &str, slot: usize, clip_id: Option<&str>) -> Result<()> {
+        if slot > MAX_SLOTS {
+            bail!("快捷槽位必須在 0..={MAX_SLOTS} 之間");
+        }
+        let m = self.settings.slots.entry(char_id.to_string()).or_default();
+        if let Some(cid) = clip_id.filter(|s| !s.is_empty()) {
+            m.retain(|_, v| v != cid);
+            if slot >= 1 {
+                m.insert(slot.to_string(), cid.to_string());
+            }
+        } else if slot >= 1 {
+            m.remove(&slot.to_string());
+        }
+        self.save()
+    }
+
+    pub fn partner_candidates(&self, host_id: &str) -> Vec<CharacterEntry> {
+        self.characters
+            .iter()
+            .filter(|c| c.custom_mesh && c.id != host_id)
+            .cloned()
+            .collect()
+    }
+
+    pub fn partners_of(&self, char_id: &str) -> Vec<PartnerConfigEntry> {
+        self.settings
+            .partners
+            .get(char_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn set_partners(&mut self, char_id: &str, entries: Vec<PartnerConfigEntry>) -> Result<()> {
+        if entries.len() > MAX_PARTNERS {
+            bail!("同框／生成角色最多 {MAX_PARTNERS} 位");
+        }
+        if entries.is_empty() {
+            self.settings.partners.remove(char_id);
+        } else {
+            self.settings.partners.insert(char_id.to_string(), entries);
+        }
+        self.save()
+    }
+
+    pub fn get_entry(&self, clip_id: &str) -> Result<&ClipEntry> {
+        self.index
+            .clips
+            .iter()
+            .find(|c| c.id == clip_id)
+            .with_context(|| format!("找不到動作：{clip_id}"))
+    }
+
+    pub fn trim_of(&self, clip_id: &str) -> Result<(f64, f64)> {
+        let e = self.get_entry(clip_id)?;
+        Ok(match e.trim {
+            Some([s, t]) => (s, t),
+            None => (0.0, e.duration),
+        })
+    }
+
+    pub fn set_trim(&mut self, clip_id: &str, start: f64, end: f64) -> Result<(f64, f64)> {
+        let dur = self.get_entry(clip_id)?.duration;
+        let s = start.max(0.0).min(dur);
+        let e = end.max(0.0).min(dur);
+        if e - s < MIN_TRIM_SECONDS {
+            bail!("片段至少要 {MIN_TRIM_SECONDS} 秒");
+        }
+        let entry = self
+            .index
+            .clips
+            .iter_mut()
+            .find(|c| c.id == clip_id)
+            .unwrap();
+        if s <= 1e-6 && e >= dur - 1e-6 {
+            entry.trim = None;
+        } else {
+            let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
+            entry.trim = Some([r3(s), r3(e)]);
+        }
+        self.save()?;
+        self.trim_of(clip_id)
+    }
+
+    pub fn bone_overrides_for(&self, sig: &str) -> BTreeMap<String, String> {
+        self.settings
+            .bone_overrides
+            .get(sig)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn set_bone_overrides(&mut self, sig: &str, ov: BTreeMap<String, String>) -> Result<()> {
+        if ov.is_empty() {
+            self.settings.bone_overrides.remove(sig);
+        } else {
+            self.settings.bone_overrides.insert(sig.to_string(), ov);
+        }
+        self.save()
+    }
+
+    pub fn motion_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+        let mut add = |p: PathBuf| {
+            if p.is_dir() && !dirs.iter().any(|d| d == &p) {
+                dirs.push(p);
+            }
+        };
+        add(self.app_root.join("motions"));
+        if let Ok(cwd) = std::env::current_dir() {
+            add(cwd.join("motions"));
+        }
+        for raw in &self.settings.motion_dirs {
+            add(PathBuf::from(raw));
+        }
+        dirs
+    }
+
+    pub fn available_motions(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for root in self.motion_dirs() {
+            let mut stack = vec![root];
+            while let Some(d) = stack.pop() {
+                if let Ok(rd) = fs::read_dir(&d) {
+                    for ent in rd.flatten() {
+                        let p = ent.path();
+                        if p.is_dir() {
+                            stack.push(p);
+                        } else if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
+                            if matches!(ext.to_ascii_lowercase().as_str(), "vmd" | "fbx" | "json") {
+                                if seen.insert(p.clone()) {
+                                    out.push(p);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    pub fn source_signature(src_path: &Path) -> Result<String> {
+        let ext = src_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let mut names = match ext.as_str() {
+            "vmd" => VmdMotion::load(src_path)?.tracks.keys().cloned().collect(),
+            "fbx" => load_fbx_motion(src_path)?.names,
+            _ => Vec::new(),
+        };
+        names.sort();
+        names.dedup();
+        Ok(short_id_hex(&names.join("|")))
+    }
+
+    fn unique_name(&self, desired: &str, skip_id: Option<&str>, char_id: &str) -> String {
+        let existing: HashSet<&str> = self
+            .index
+            .clips
+            .iter()
+            .filter(|e| e.character == char_id && skip_id != Some(e.id.as_str()))
+            .map(|e| e.name.as_str())
+            .collect();
+        if !existing.contains(desired) {
+            return desired.to_string();
+        }
+        let mut n = 2usize;
+        loop {
+            let cand = format!("{desired} ({n})");
+            if !existing.contains(cand.as_str()) {
+                return cand;
+            }
+            n += 1;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_clip_entry(
+        &mut self,
+        clip: &Clip,
+        desired_name: &str,
+        src_fname: &str,
+        kind: &str,
+        in_place: bool,
+        paired_1to1: bool,
+        detail: String,
+        char_id: &str,
+    ) -> Result<ClipEntry> {
+        let final_name = self.unique_name(desired_name, None, char_id);
+        let salt = unique_salt_u64();
+        let mut cid = short_id_hex(&format!(
+            "{char_id}|{src_fname}|{final_name}|{}|{salt}",
+            self.index.clips.len()
+        ));
+        while self.index.clips.iter().any(|c| c.id == cid) {
+            cid = short_id_hex(&format!("{cid}|{}", unique_salt_u64()));
+        }
+        let clip_file = self.clips_dir.join(format!("{cid}.json"));
+        write_atomic(&clip_file, clip.to_json_string()?.as_bytes())?;
+
+        let dur = if clip.fps > 0.0 {
+            clip.frame_count as f64 / clip.fps
+        } else {
+            0.0
+        };
+        let entry = ClipEntry {
+            id: cid,
+            name: final_name,
+            character: char_id.to_string(),
+            kind: kind.to_string(),
+            source: src_fname.to_string(),
+            frames: clip.frame_count,
+            fps: clip.fps,
+            duration: dur,
+            loop_anim: clip.loop_anim,
+            in_place,
+            paired_1to1,
+            detail,
+            imported: now_stamp(),
+            trim: None,
+            extra: BTreeMap::new(),
+        };
+        self.index.clips.push(entry.clone());
+        Ok(entry)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn import_motion_multi(
+        &mut self,
+        source_path: &Path,
+        targets: &[String],
+        name_in: Option<&str>,
+        loop_anim: bool,
+        in_place: bool,
+        overrides: Option<&HashMap<String, String>>,
+        fixed_scale: Option<f64>,
+        preserve_origin: bool,
+        scale_reference_character: Option<&str>,
+        slot: usize,
+    ) -> Result<Vec<ClipEntry>> {
+        let ext = source_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let stem = source_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("clip");
+        let base_name = name_in.filter(|s| !s.trim().is_empty()).unwrap_or(stem);
+        let src_fname = source_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(stem);
+
+        let target_list: Vec<String> = if targets.is_empty() {
+            vec![self.settings.character.clone()]
+        } else {
+            targets.to_vec()
+        };
+
+        let mut added = Vec::new();
+        if ext == "json" {
+            for char_id in &target_list {
+                let sk = self.skeleton_of(char_id)?;
+                let mut clip = Clip::load_file(source_path, Some(&sk))?;
+                let eff_name = if let Some(n) = name_in.filter(|s| !s.trim().is_empty()) {
+                    n.to_string()
+                } else if !clip.name.is_empty() {
+                    clip.name.clone()
+                } else {
+                    stem.to_string()
+                };
+                clip.loop_anim = loop_anim;
+                let detail = format!("{} 條軌道", clip.tracks.len());
+                let entry = self.add_clip_entry(
+                    &clip, &eff_name, src_fname, "JSON", false, false, detail, char_id,
+                )?;
+                added.push(entry);
+            }
+        } else {
+            let src = match ext.as_str() {
+                "vmd" => VmdMotion::load(source_path)?.sample()?,
+                "fbx" => load_fbx_motion(source_path)?,
+                _ => bail!("不支援的動作檔格式：{}", source_path.display()),
+            };
+            let kind_str = if ext == "fbx" { "FBX" } else { "VMD" };
+            let eff_scale = if fixed_scale.is_some() {
+                fixed_scale
+            } else if let Some(ref_cid) = scale_reference_character.filter(|s| !s.is_empty()) {
+                let ref_sk = self.skeleton_of(ref_cid)?;
+                Some(leg_height_scale(&src, &ref_sk, overrides)?)
+            } else {
+                None
+            };
+            let paired_tag = eff_scale.is_some() || preserve_origin;
+
+            for char_id in &target_list {
+                if let Some(existing) = self.index.clips.iter().rev().find(|e| {
+                    e.character == *char_id
+                        && e.source.eq_ignore_ascii_case(src_fname)
+                        && e.in_place == in_place
+                        && e.paired_1to1 == paired_tag
+                }) {
+                    added.push(existing.clone());
+                    continue;
+                }
+
+                let sk = self.skeleton_of(char_id)?;
+                let desired = if paired_tag {
+                    format!("{base_name} [1:1]")
+                } else {
+                    base_name.to_string()
+                };
+                let opts = RetargetOptions {
+                    name: &desired,
+                    loop_anim,
+                    in_place,
+                    align_directions: true,
+                    overrides,
+                    fixed_scale: eff_scale,
+                    preserve_origin,
+                    foot_ik: self.settings.foot_ik,
+                };
+                let (clip, info) = retarget(&src, &sk, &opts).map_err(|e| anyhow!(e.message))?;
+                let active_bones = clip
+                    .tracks
+                    .values()
+                    .filter(|t| t.rotation.as_ref().map(|r| !r.is_empty()).unwrap_or(false))
+                    .count();
+                let det = format!(
+                    "有動作的骨頭 {active_bones} 根，對應 {} 根骨頭，尺寸換算 ×{:.2}",
+                    info.mapped.len(),
+                    info.height_scale
+                );
+                let entry = self.add_clip_entry(
+                    &clip,
+                    &desired,
+                    src_fname,
+                    kind_str,
+                    in_place,
+                    paired_tag,
+                    det,
+                    char_id,
+                )?;
+                added.push(entry);
+            }
+        }
+
+        if slot >= 1 {
+            for e in &added {
+                self.set_slot(&e.character, slot, Some(&e.id))?;
+            }
+        }
+        self.save()?;
+        Ok(added)
+    }
+
+    pub fn rename_clip(&mut self, clip_id: &str, new_name: &str) -> Result<String> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            bail!("名稱不能是空的");
+        }
+        let char_id = self.get_entry(clip_id)?.character.clone();
+        let final_name = self.unique_name(trimmed, Some(clip_id), &char_id);
+        let entry = self
+            .index
+            .clips
+            .iter_mut()
+            .find(|c| c.id == clip_id)
+            .unwrap();
+        entry.name = final_name.clone();
+        let p = self.clips_dir.join(format!("{clip_id}.json"));
+        if p.is_file() {
+            let mut val: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p)?)?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("name".into(), serde_json::json!(final_name));
+            }
+            write_atomic(&p, serde_json::to_string(&val)?.as_bytes())?;
+        }
+        self.save()?;
+        Ok(final_name)
+    }
+
+    pub fn set_loop(&mut self, clip_id: &str, loop_anim: bool) -> Result<()> {
+        let entry = self
+            .index
+            .clips
+            .iter_mut()
+            .find(|c| c.id == clip_id)
+            .with_context(|| format!("找不到動作：{clip_id}"))?;
+        entry.loop_anim = loop_anim;
+        let p = self.clips_dir.join(format!("{clip_id}.json"));
+        if p.is_file() {
+            let mut val: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p)?)?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("loop".into(), serde_json::json!(loop_anim));
+            }
+            write_atomic(&p, serde_json::to_string(&val)?.as_bytes())?;
+        }
+        self.save()
+    }
+
+    pub fn export_clip(&self, clip_id: &str, target: &Path) -> Result<()> {
+        let entry = self.get_entry(clip_id)?;
+        let p = self.clips_dir.join(format!("{clip_id}.json"));
+        let mut val: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p)?)?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("name".into(), serde_json::json!(entry.name));
+            obj.insert("loop".into(), serde_json::json!(entry.loop_anim));
+        }
+        if let Some(par) = target.parent() {
+            fs::create_dir_all(par)?;
+        }
+        write_atomic(target, serde_json::to_string(&val)?.as_bytes())
+    }
+
+    pub fn delete_clip(&mut self, clip_id: &str) -> Result<()> {
+        self.index.clips.retain(|c| c.id != clip_id);
+        let p = self.clips_dir.join(format!("{clip_id}.json"));
+        if p.is_file() {
+            let _ = fs::remove_file(&p);
+        }
+        for (_, cid) in self.settings.applied.iter_mut() {
+            if cid == clip_id {
+                *cid = String::new();
+            }
+        }
+        for (_, slot_map) in self.settings.slots.iter_mut() {
+            slot_map.retain(|_, v| v != clip_id);
+        }
+        self.save()
+    }
+
+    pub fn clip_for_bake(&self, clip_id: &str, sk: &Skeleton) -> Result<Clip> {
+        let entry = self.get_entry(clip_id)?;
+        let p = self.clips_dir.join(format!("{clip_id}.json"));
+        let mut clip = Clip::load_file(&p, Some(sk))?;
+        clip.name = entry.name.clone();
+        clip.loop_anim = entry.loop_anim;
+        if let Some([start_s, end_s]) = entry.trim {
+            let first = ((start_s * clip.fps).round() as usize).min(clip.frame_count.saturating_sub(1));
+            let last = ((end_s * clip.fps).round() as usize)
+                .min(clip.frame_count)
+                .max(first + 1);
+            if first > 0 || last < clip.frame_count {
+                let len = last - first;
+                for tr in clip.tracks.values_mut() {
+                    if let Some(ref mut r) = tr.rotation {
+                        if r.len() >= last {
+                            *r = r[first..last].to_vec();
+                        }
+                    }
+                    if let Some(ref mut t) = tr.translation {
+                        if t.len() >= last {
+                            *t = t[first..last].to_vec();
+                        }
+                    }
+                }
+                for m in clip.morphs.values_mut() {
+                    if m.len() >= last {
+                        *m = m[first..last].to_vec();
+                    }
+                }
+                if let Some(ref mut g) = clip.gaze_yaw {
+                    if g.len() >= last {
+                        *g = g[first..last].to_vec();
+                    }
+                }
+                clip.frame_count = len;
+            }
+        }
+        Ok(clip)
+    }
+
+    pub fn ensure_builtin_idle_clip(&self, char_id: &str, sk: &Skeleton) -> Result<Clip> {
+        generate_natural_idle_clip(sk, 120, 30.0)
+            .with_context(|| format!("failed to generate builtin idle for {char_id}"))
+    }
+
+    pub fn ensure_builtin_idle_entry(&mut self, char_id: &str) -> Result<String> {
+        if let Some(existing) = self
+            .index
+            .clips
+            .iter()
+            .find(|e| e.character == char_id && e.source == "__builtin_idle__")
+        {
+            return Ok(existing.id.clone());
+        }
+        let sk = self.skeleton_of(char_id)?;
+        let clip = self.ensure_builtin_idle_clip(char_id, &sk)?;
+        let entry = self.add_clip_entry(
+            &clip,
+            "自然呼吸待機",
+            "__builtin_idle__",
+            "內建",
+            true,
+            false,
+            "內建放鬆呼吸站姿".to_string(),
+            char_id,
+        )?;
+        self.save()?;
+        Ok(entry.id)
+    }
+
+    pub fn host_keeps_native_pose(&self, char_id: &str) -> bool {
+        self.settings
+            .host_native_pose
+            .get(char_id)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub fn set_host_native_pose(&mut self, char_id: &str, val: bool) -> Result<()> {
+        if val {
+            self.settings.host_native_pose.insert(char_id.to_string(), true);
+            self.settings.host_pose_action.remove(char_id);
+        } else {
+            self.settings.host_native_pose.remove(char_id);
+        }
+        self.save()
+    }
+
+    pub fn host_pose_action_of(&self, char_id: &str) -> String {
+        let Some(raw) = self.settings.host_pose_action.get(char_id) else {
+            return String::new();
+        };
+        if find_preset(raw).is_some() {
+            raw.clone()
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn set_host_pose_action(&mut self, char_id: &str, action: &str) -> Result<()> {
+        if !action.is_empty() && find_preset(action).is_some() {
+            self.settings
+                .host_pose_action
+                .insert(char_id.to_string(), action.to_string());
+            self.settings.host_native_pose.remove(char_id);
+        } else {
+            self.settings.host_pose_action.remove(char_id);
+        }
+        self.save()
+    }
+
+    pub fn bgm_for_source(&self, source: &str) -> Option<String> {
+        let key = normalize_bgm_key(source);
+        if key.is_empty() {
+            return None;
+        }
+        if let Some(mapped) = self.settings.bgm_map.get(&key) {
+            if mapped == "__none__" {
+                return None;
+            }
+            if !mapped.is_empty() && Path::new(mapped).is_file() {
+                return Some(mapped.clone());
+            }
+        }
+        find_matching_bgm(source, &self.motion_dirs()).map(|p| p.to_string_lossy().into_owned())
+    }
+
+    pub fn set_bgm_for_source(&mut self, source: &str, audio_path: Option<&str>) -> Result<()> {
+        let key = normalize_bgm_key(source);
+        if key.is_empty() {
+            return Ok(());
+        }
+        match audio_path.filter(|s| !s.trim().is_empty()) {
+            None => {
+                self.settings.bgm_map.insert(key, "__none__".to_string());
+            }
+            Some(p) => {
+                let resolved = fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+                self.settings
+                    .bgm_map
+                    .insert(key, resolved.to_string_lossy().into_owned());
+            }
+        }
+        self.save()
+    }
+
+    pub fn bgm_for_slot(&self, host_id: &str, slot: usize) -> (Option<String>, bool) {
+        let eff_host = if host_id.is_empty() {
+            self.settings.character.as_str()
+        } else {
+            host_id
+        };
+        let mut cands: Vec<String> = self
+            .partners_of(eff_host)
+            .into_iter()
+            .map(|p| p.character)
+            .collect();
+        cands.push(eff_host.to_string());
+        for cid in cands {
+            let slots = self.slots_of(&cid);
+            if slots.is_empty() {
+                continue;
+            }
+            let target_slot = if slots.contains_key(&slot) {
+                slot
+            } else {
+                *slots.keys().next().unwrap()
+            };
+            let clip_id = &slots[&target_slot];
+            if let Ok(entry) = self.get_entry(clip_id) {
+                let src = if entry.source.is_empty() {
+                    entry.name.as_str()
+                } else {
+                    entry.source.as_str()
+                };
+                if let Some(bgm) = self.bgm_for_source(src) {
+                    return (Some(bgm), entry.loop_anim);
+                }
+            }
+        }
+        (None, true)
+    }
+
+    pub fn save_stage_pair(&mut self, name: &str, host_id: &str) -> Result<StagePair> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            bail!("配對不能沒有名稱");
+        }
+        let eff_host = if host_id.is_empty() {
+            self.settings.character.as_str()
+        } else {
+            host_id
+        };
+        let mut partners_snap = Vec::new();
+        for mut p in self.partners_of(eff_host) {
+            p.slots = self
+                .slots_of(&p.character)
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            partners_snap.push(p);
+        }
+        let host_slots: BTreeMap<String, String> = self
+            .slots_of(eff_host)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+
+        let existing_idx = self.pairs.pairs.iter().position(|x| x.name == trimmed);
+        let pid = existing_idx
+            .map(|idx| self.pairs.pairs[idx].id.clone())
+            .unwrap_or_else(|| {
+                short_id_hex(&format!("pair|{trimmed}|{eff_host}|{}", unique_salt_u64()))
+            });
+
+        let pair = StagePair {
+            id: pid,
+            name: trimmed.to_string(),
+            host_id: eff_host.to_string(),
+            host_keep_native: self.host_keeps_native_pose(eff_host),
+            host_pose_action: self.host_pose_action_of(eff_host),
+            hide_host: self.settings.hide_host,
+            spawn_enabled: self.settings.spawn_enabled,
+            paired_1to1: self.settings.paired_1to1,
+            contact_offset: self.settings.contact_offset,
+            host_slots,
+            partners: partners_snap,
+            saved: now_stamp(),
+            extra: BTreeMap::new(),
+        };
+        if let Some(idx) = existing_idx {
+            self.pairs.pairs[idx] = pair.clone();
+        } else {
+            self.pairs.pairs.push(pair.clone());
+        }
+        self.save()?;
+        Ok(pair)
+    }
+
+    pub fn delete_stage_pair(&mut self, pair_id: &str) -> Result<()> {
+        self.pairs.pairs.retain(|p| p.id != pair_id);
+        self.save()
+    }
+
+    pub fn apply_saved_pair_to_settings(&mut self, pair_id: &str) -> Result<StagePair> {
+        let pair = self
+            .pairs
+            .pairs
+            .iter()
+            .find(|p| p.id == pair_id)
+            .cloned()
+            .with_context(|| format!("找不到配對預設：{pair_id}"))?;
+        let known_chars: HashSet<String> =
+            self.characters.iter().map(|c| c.id.clone()).collect();
+        let host_id = if known_chars.contains(&pair.host_id) {
+            pair.host_id.clone()
+        } else {
+            "rover_male".to_string()
+        };
+        self.settings.character = host_id.clone();
+        self.settings.hide_host = pair.hide_host;
+        self.settings.spawn_enabled = pair.spawn_enabled;
+        self.settings.paired_1to1 = pair.paired_1to1;
+        self.settings.contact_offset = pair.contact_offset;
+        if !pair.host_pose_action.is_empty() {
+            self.set_host_pose_action(&host_id, &pair.host_pose_action)?;
+        } else {
+            self.set_host_pose_action(&host_id, "")?;
+            self.set_host_native_pose(&host_id, pair.host_keep_native)?;
+        }
+
+        let known_clips: HashSet<&str> = self.index.clips.iter().map(|c| c.id.as_str()).collect();
+        let mut h_slots = BTreeMap::new();
+        for (k, v) in &pair.host_slots {
+            if let Ok(sk) = k.parse::<usize>() {
+                if known_clips.contains(v.as_str()) {
+                    h_slots.insert(sk.to_string(), v.clone());
+                }
+            }
+        }
+        if !h_slots.is_empty() {
+            self.settings.slots.insert(host_id.clone(), h_slots);
+        }
+
+        let valid_partners: HashSet<String> = self
+            .partner_candidates(&host_id)
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        let mut restored_partners = Vec::new();
+        for mut p in pair.partners.clone() {
+            if !valid_partners.contains(&p.character) {
+                continue;
+            }
+            let mut p_slots = BTreeMap::new();
+            for (k, v) in &p.slots {
+                if let Ok(sk) = k.parse::<usize>() {
+                    if known_clips.contains(v.as_str()) {
+                        p_slots.insert(sk.to_string(), v.clone());
+                    }
+                }
+            }
+            if !p_slots.is_empty() {
+                self.settings.slots.insert(p.character.clone(), p_slots);
+            }
+            p.slots.clear();
+            restored_partners.push(p);
+        }
+        self.set_partners(&host_id, restored_partners)?;
+        self.save()?;
+        Ok(pair)
+    }
+
+    pub fn export_pairs_zip(&self, pair_ids: &[String], zip_path: &Path) -> Result<usize> {
+        let selected: Vec<StagePair> = if pair_ids.is_empty() {
+            self.pairs.pairs.clone()
+        } else {
+            self.pairs
+                .pairs
+                .iter()
+                .filter(|p| pair_ids.contains(&p.id))
+                .cloned()
+                .collect()
+        };
+        if selected.is_empty() {
+            bail!("目前沒有可匯出的雙人配對舞台設定");
+        }
+        if let Some(par) = zip_path.parent() {
+            fs::create_dir_all(par)?;
+        }
+        let f = File::create(zip_path)?;
+        let mut zw = ZipWriter::new(f);
+        let opts =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
+        let mut needed_clips = HashSet::new();
+        for p in &selected {
+            for cid in p.host_slots.values() {
+                if !cid.is_empty() {
+                    needed_clips.insert(cid.clone());
+                }
+            }
+            for actor in &p.partners {
+                for cid in actor.slots.values() {
+                    if !cid.is_empty() {
+                        needed_clips.insert(cid.clone());
+                    }
+                }
+            }
+        }
+        let mut sorted_ids: Vec<String> = needed_clips.into_iter().collect();
+        sorted_ids.sort();
+        let clip_entries: Vec<ClipEntry> = sorted_ids
+            .iter()
+            .filter_map(|cid| {
+                let p = self.clips_dir.join(format!("{cid}.json"));
+                if p.is_file() {
+                    self.index.clips.iter().find(|c| &c.id == cid).cloned()
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let manifest = serde_json::json!({
+            "format": "wwai-paired-stage",
+            "version": 1,
+            "exported": now_stamp(),
+            "pairs": selected,
+            "clips": clip_entries,
+        });
+        zw.start_file("manifest.json", opts)?;
+        zw.write_all(serde_json::to_string_pretty(&manifest)?.as_bytes())?;
+
+        for entry in &clip_entries {
+            let p = self.clips_dir.join(format!("{}.json", entry.id));
+            zw.start_file(format!("clips/{}.json", entry.id), opts)?;
+            zw.write_all(&fs::read(&p)?)?;
+        }
+        zw.finish()?;
+        Ok(selected.len())
+    }
+
+    pub fn import_pairs_zip(&mut self, zip_path: &Path) -> Result<(usize, usize)> {
+        let f = File::open(zip_path)?;
+        let mut za = ZipArchive::new(f)?;
+        let mut names = HashSet::new();
+        for i in 0..za.len() {
+            let entry = za.by_index(i)?;
+            let raw_name = entry.name();
+            if raw_name.is_empty() || raw_name.contains('\\') || raw_name.starts_with('/') {
+                bail!("拒絕不安全的壓縮檔路徑：{raw_name}");
+            }
+            let p = Path::new(raw_name);
+            if p.is_absolute() {
+                bail!("拒絕不安全的壓縮檔路徑：{raw_name}");
+            }
+            for comp in p.components() {
+                match comp {
+                    Component::Normal(_) => {}
+                    _ => bail!("拒絕不安全的壓縮檔路徑：{raw_name}"),
+                }
+            }
+            if entry.size() > MAX_PAIR_ZIP_BYTES {
+                bail!("壓縮檔成員過大：{raw_name}");
+            }
+            names.insert(raw_name.to_string());
+        }
+
+        if !names.contains("manifest.json") {
+            bail!("這不是有效的雙人配對舞台壓縮包（缺少 manifest.json）");
+        }
+        let manifest_val: serde_json::Value = {
+            let mut mf = za.by_name("manifest.json")?;
+            let mut s = String::new();
+            mf.read_to_string(&mut s)?;
+            serde_json::from_str(&s)?
+        };
+        if manifest_val.get("format").and_then(|v| v.as_str()) != Some("wwai-paired-stage") {
+            bail!("不認得的配對壓縮包格式");
+        }
+
+        let known_chars: HashSet<String> =
+            self.characters.iter().map(|c| c.id.clone()).collect();
+        let mut existing_clip_ids: HashSet<String> =
+            self.index.clips.iter().map(|c| c.id.clone()).collect();
+
+        let mut imported_clips = 0usize;
+        let clips_arr: Vec<ClipEntry> = serde_json::from_value(
+            manifest_val
+                .get("clips")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!([])),
+        )
+        .unwrap_or_default();
+
+        for entry in clips_arr {
+            let cid = entry.id.trim().to_string();
+            if cid.is_empty()
+                || !cid.chars().all(|c| c.is_ascii_alphanumeric())
+                || existing_clip_ids.contains(&cid)
+            {
+                continue;
+            }
+            let arc = format!("clips/{cid}.json");
+            if !names.contains(&arc) || !known_chars.contains(&entry.character) {
+                continue;
+            }
+            let raw_bytes = {
+                let mut cf = za.by_name(&arc)?;
+                let mut buf = Vec::new();
+                cf.read_to_end(&mut buf)?;
+                buf
+            };
+            let sk = self.skeleton_of(&entry.character)?;
+            let parsed_clip: Clip = serde_json::from_slice(&raw_bytes)?;
+            let _ = parsed_clip.tracks.keys().all(|k| sk.index.contains_key(k));
+            write_atomic(&self.clips_dir.join(format!("{cid}.json")), &raw_bytes)?;
+            existing_clip_ids.insert(cid);
+            self.index.clips.push(entry);
+            imported_clips += 1;
+        }
+
+        let pairs_arr: Vec<StagePair> = serde_json::from_value(
+            manifest_val
+                .get("pairs")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!([])),
+        )
+        .unwrap_or_default();
+        let mut imported_pairs = 0usize;
+        for mut pair in pairs_arr {
+            if pair.name.trim().is_empty() {
+                continue;
+            }
+            if pair.id.is_empty() {
+                pair.id = short_id_hex(&format!("pair|{}|{}", pair.name, unique_salt_u64()));
+            }
+            if let Some(pos) = self
+                .pairs
+                .pairs
+                .iter()
+                .position(|p| p.id == pair.id || p.name == pair.name)
+            {
+                pair.id = self.pairs.pairs[pos].id.clone();
+                self.pairs.pairs[pos] = pair;
+            } else {
+                self.pairs.pairs.push(pair);
+            }
+            imported_pairs += 1;
+        }
+
+        self.save()?;
+        Ok((imported_pairs, imported_clips))
+    }
+
+    pub fn mutual_vb0_hashes_for_host(&self, host_id: &str) -> Vec<String> {
+        let Ok(host) = load_host_by_id(host_id, Some(&self.skeletons_write_dir)) else {
+            return Vec::new();
+        };
+        let mut hashes = Vec::new();
+        if !host.vb0_hash.is_empty() {
+            hashes.push(host.vb0_hash.clone());
+        }
+        for h in &host.skip_vb0_hashes {
+            if !h.is_empty() {
+                hashes.push(h.clone());
+            }
+        }
+        hashes
+    }
+
+    pub fn apply(&mut self, clip_id: &str) -> Result<(ApplySummary, PathBuf)> {
+        if self.settings.wwmi_mods_dir.is_empty()
+            || !Path::new(&self.settings.wwmi_mods_dir).is_dir()
+        {
+            bail!("還沒指定有效的水鳴／WWMI Mods 資料夾");
+        }
+        let char_id = self.get_entry(clip_id)?.character.clone();
+        if self.slot_of(clip_id) == 0 {
+            self.set_slot(&char_id, 1, Some(clip_id))?;
+        }
+        self.apply_character(Some(&char_id))
+    }
+
+    pub fn apply_character(&mut self, char_id: Option<&str>) -> Result<(ApplySummary, PathBuf)> {
+        let cid = char_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.settings.character)
+            .to_string();
+        if self.settings.wwmi_mods_dir.is_empty()
+            || !Path::new(&self.settings.wwmi_mods_dir).is_dir()
+        {
+            bail!("還沒指定有效的 WWMI Mods 資料夾");
+        }
+        let mods_dir = PathBuf::from(&self.settings.wwmi_mods_dir);
+        let char_entry = self
+            .character_by_id(&cid)
+            .cloned()
+            .with_context(|| format!("找不到角色：{cid}"))?;
+
+        let partners_cfg = self.partners_of(&cid);
+        // Ensure every partner has at least slot 1 populated
+        for p in &partners_cfg {
+            if self.slots_of(&p.character).is_empty() {
+                let first_id = self
+                    .index
+                    .clips
+                    .iter()
+                    .find(|c| c.character == p.character)
+                    .map(|c| c.id.clone());
+                let fill_id = match first_id {
+                    Some(id) => id,
+                    None => self.ensure_builtin_idle_entry(&p.character)?,
+                };
+                self.set_slot(&p.character, 1, Some(&fill_id))?;
+            }
+        }
+
+        let pose_action = if !char_entry.custom_mesh && !partners_cfg.is_empty() {
+            self.host_pose_action_of(&cid)
+        } else {
+            String::new()
+        };
+        let keep_native = pose_action.is_empty()
+            && self.host_keeps_native_pose(&cid)
+            && !char_entry.custom_mesh
+            && !partners_cfg.is_empty();
+        let saved_slots = self.slots_of(&cid);
+        if saved_slots.is_empty() && !keep_native && pose_action.is_empty() {
+            bail!("這個角色還沒有任何動畫放進槽位。");
+        }
+
+        let sk = self.skeleton_of(&cid)?;
+        let gdir = self.resolved_game_dir();
+        if sk.custom_mesh {
+            ensure_character_morph_buffers(
+                &cid,
+                sk.mesh_dir.as_deref(),
+                &self.skeletons_write_dir,
+                gdir.as_deref(),
+                Some(&self.app_root.join("tools")),
+            );
+        }
+
+        let host_id = if !sk.host_id.is_empty() {
+            sk.host_id.clone()
+        } else if !char_entry.host.is_empty() {
+            char_entry.host.clone()
+        } else {
+            cid.clone()
+        };
+        let host: HostProfile = load_host_by_id(&host_id, Some(&self.skeletons_write_dir))?;
+
+        let mut primary_slots: BTreeMap<usize, Clip> = BTreeMap::new();
+        let applied_token: String;
+        if !pose_action.is_empty() {
+            let p0 = &partners_cfg[0];
+            let p0_sk = self.skeleton_of(&p0.character)?;
+            let p0_slots = self.slots_of(&p0.character);
+            let place = Placement {
+                right: p0.right,
+                forward: p0.forward,
+                up: p0.up,
+                yaw: p0.yaw,
+            };
+            for (s, p_cid) in p0_slots {
+                let p_clip = self.clip_for_bake(&p_cid, &p0_sk)?;
+                let ic = generate_host_interaction_clip(
+                    &sk,
+                    &p0_sk,
+                    &p_clip,
+                    &pose_action,
+                    &place,
+                    self.settings.contact_offset,
+                )?;
+                primary_slots.insert(s, ic);
+            }
+            applied_token = format!("pose:{pose_action}");
+        } else if keep_native {
+            let mut p_slot_nums: Vec<usize> = partners_cfg
+                .iter()
+                .flat_map(|p| self.slots_of(&p.character).into_keys())
+                .collect();
+            p_slot_nums.sort_unstable();
+            p_slot_nums.dedup();
+            if p_slot_nums.is_empty() {
+                p_slot_nums.push(1);
+            }
+            let placeholder = Clip {
+                format: FORMAT_NAME.to_string(),
+                version: 1,
+                name: "主控保持遊戲原動作".to_string(),
+                fps: 30.0,
+                loop_anim: true,
+                frame_count: 1,
+                tracks: HashMap::new(),
+                morphs: HashMap::new(),
+                gaze_yaw: None,
+                gentle_smile: 0.0,
+            };
+            for s in p_slot_nums {
+                primary_slots.insert(s, placeholder.clone());
+            }
+            applied_token = saved_slots
+                .values()
+                .next()
+                .cloned()
+                .unwrap_or_else(|| "native".to_string());
+        } else {
+            for (&slot, tok) in &saved_slots {
+                primary_slots.insert(slot, self.clip_for_bake(tok, &sk)?);
+            }
+            applied_token = saved_slots.values().next().cloned().unwrap_or_default();
+        }
+
+        let spring = self.springs_enabled();
+        let mod_name = if char_entry.mod_name.is_empty() {
+            MOD_NAME.to_string()
+        } else {
+            char_entry.mod_name.clone()
+        };
+        let build_dir = self.data_dir.join("stage").join(&mod_name);
+        if build_dir.exists() {
+            let _ = fs::remove_dir_all(&build_dir);
+        }
+        fs::create_dir_all(&build_dir)?;
+
+        let mut partner_specs: Vec<PartnerSpec> = Vec::new();
+        for pcfg in &partners_cfg {
+            let psk = self.skeleton_of(&pcfg.character)?;
+            if psk.custom_mesh {
+                ensure_character_morph_buffers(
+                    &pcfg.character,
+                    psk.mesh_dir.as_deref(),
+                    &self.skeletons_write_dir,
+                    gdir.as_deref(),
+                    Some(&self.app_root.join("tools")),
+                );
+            }
+            let p_name = self
+                .character_by_id(&pcfg.character)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| pcfg.character.clone());
+            let mut p_clips: BTreeMap<usize, Clip> = BTreeMap::new();
+            let place = Placement {
+                right: pcfg.right,
+                forward: pcfg.forward,
+                up: pcfg.up,
+                yaw: pcfg.yaw,
+            };
+            for (pslot, p_cid) in self.slots_of(&pcfg.character) {
+                let mut pc = self.clip_for_bake(&p_cid, &psk)?;
+                if !pose_action.is_empty() {
+                    pc.gentle_smile = 0.22;
+                    pc.gaze_yaw = Some(compute_partner_gaze_yaw(&sk, &psk, &pc, &place));
+                }
+                p_clips.insert(pslot, pc);
+            }
+            let mode = PartnerMode::from_opts(Some(pcfg.mode.as_str()), pcfg.alternate);
+            partner_specs.push(PartnerSpec {
+                skeleton: psk,
+                name: p_name,
+                clips: p_clips,
+                right: pcfg.right,
+                forward: pcfg.forward,
+                up: pcfg.up,
+                yaw: pcfg.yaw,
+                mode,
+            });
+        }
+
+        let primary_keys: Vec<usize> = primary_slots.keys().copied().collect();
+        let _baked_meta = bake_slots_to_mod(
+            &sk,
+            &primary_slots,
+            &build_dir,
+            &host.cb_hash,
+            spring && !keep_native,
+            &mod_name,
+            self.settings.compact_buffers,
+            !keep_native,
+        )?;
+
+        if !partner_specs.is_empty() {
+            add_partners(
+                &build_dir,
+                &host,
+                &primary_keys,
+                &partner_specs,
+                spring,
+                self.settings.compact_buffers,
+                &mod_name,
+                self.settings.spawn_enabled,
+                self.settings.hide_host,
+            )?;
+        } else if self.settings.hide_host {
+            let ini_path = build_dir.join("mod.ini");
+            if ini_path.is_file() {
+                let ini = fs::read_to_string(&ini_path)?;
+                write_atomic(
+                    &ini_path,
+                    ini.replace("global $hide_host = 0", "global $hide_host = 1")
+                        .as_bytes(),
+                )?;
+            }
+        }
+
+        let hashes = self.mutual_vb0_hashes_for_host(&host_id);
+        // Track before deploy which mods will be disabled so caller knows
+        let deployed = deploy(&build_dir, &mods_dir, &mod_name, &hashes)?;
+
+        let target_host = self.target_host_of(&cid);
+        let all_chars = self.characters.clone();
+        self.settings.applied.retain(|other_cid, _| {
+            if other_cid == &cid {
+                return true;
+            }
+            all_chars
+                .iter()
+                .find(|c| &c.id == other_cid)
+                .map(|c| {
+                    let oh = if c.host.is_empty() { &c.id } else { &c.host };
+                    oh != &target_host
+                })
+                .unwrap_or(true)
+        });
+        self.settings.applied.insert(cid.clone(), applied_token);
+        self.save()?;
+
+        let first_clip = primary_slots.values().next();
+        let summary = ApplySummary {
+            frames: first_clip.map(|c| c.frame_count).unwrap_or(0),
+            fps: first_clip.map(|c| c.fps).unwrap_or(30.0),
+            sections: sk.sections.len(),
+            bytes: dir_size_bytes(&deployed),
+            disabled_conflicts: Vec::new(),
+        };
+        Ok((summary, deployed))
+    }
+
+    pub fn update_spawn_config_live(&self, char_id: Option<&str>) -> Result<PathBuf> {
+        let cid = char_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.settings.character);
+        if self.settings.wwmi_mods_dir.is_empty() {
+            bail!("尚未設定 WWMI Mods 資料夾");
+        }
+        let c = self
+            .character_by_id(cid)
+            .with_context(|| format!("找不到角色：{cid}"))?;
+        let mod_name = if c.mod_name.is_empty() {
+            MOD_NAME.to_string()
+        } else {
+            c.mod_name.clone()
+        };
+        let mod_dir = PathBuf::from(&self.settings.wwmi_mods_dir).join(&mod_name);
+        if !mod_dir.is_dir() {
+            bail!("尚未套用 Mod 至遊戲資料夾：{}", mod_dir.display());
+        }
+        let partners_cfg = self.partners_of(cid);
+        let specs: Vec<PartnerSpec> = partners_cfg
+            .iter()
+            .filter_map(|p| {
+                let sk = self.skeleton_of(&p.character).ok()?;
+                Some(PartnerSpec {
+                    skeleton: sk,
+                    name: p.character.clone(),
+                    clips: BTreeMap::new(),
+                    right: p.right,
+                    forward: p.forward,
+                    up: p.up,
+                    yaw: p.yaw,
+                    mode: PartnerMode::from_opts(Some(p.mode.as_str()), p.alternate),
+                })
+            })
+            .collect();
+        write_spawn_config(
+            &mod_dir,
+            &mod_name,
+            &specs,
+            self.settings.spawn_enabled,
+            -1,
+            self.settings.hide_host,
+        )
+    }
+
+    pub fn remove_from_game(&mut self, char_id: Option<&str>) -> Result<usize> {
+        let cid = char_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.settings.character)
+            .to_string();
+        if self.settings.wwmi_mods_dir.is_empty()
+            || !Path::new(&self.settings.wwmi_mods_dir).is_dir()
+        {
+            bail!("還沒指定有效的 WWMI Mods 資料夾");
+        }
+        let mods_dir = PathBuf::from(&self.settings.wwmi_mods_dir);
+        let mod_name = self
+            .character_by_id(&cid)
+            .map(|c| {
+                if c.mod_name.is_empty() {
+                    MOD_NAME.to_string()
+                } else {
+                    c.mod_name.clone()
+                }
+            })
+            .unwrap_or_else(|| MOD_NAME.to_string());
+
+        let target = mods_dir.join(&mod_name);
+        if !target.is_dir() {
+            return Ok(0);
+        }
+        if !target.join("mod.ini").is_file()
+            || !target.join("Shaders").join("BodyPoseOverride.hlsl").is_file()
+        {
+            bail!("{} 看起來不是本工具產生的模組，未刪除。", target.display());
+        }
+        fs::remove_dir_all(&target)?;
+        let disabled = mods_dir.join(format!("DISABLED_{mod_name}"));
+        if disabled.is_dir() {
+            let _ = fs::remove_dir_all(&disabled);
+        }
+        self.settings.applied.remove(&cid);
+        self.save()?;
+        Ok(1)
+    }
+}
+
+pub fn measure_motion_leg_scale(
+    motion_path: &Path,
+    sk: &Skeleton,
+    overrides: Option<&HashMap<String, String>>,
+) -> Result<f64> {
+    let ext = motion_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let src = match ext.as_str() {
+        "vmd" => VmdMotion::load(motion_path)?.sample()?,
+        "fbx" => load_fbx_motion(motion_path)?,
+        _ => bail!("不支援的動作檔格式：{}", motion_path.display()),
+    };
+    leg_height_scale(&src, sk, overrides)
+}

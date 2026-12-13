@@ -1,14 +1,21 @@
 mod bake;
+mod deps;
 mod embedded;
 mod face_morph;
 mod fbx;
+mod fmodel_char;
 mod group_bake;
+mod library;
+mod live_bridge;
 mod math;
 mod paired;
+mod pak_reader;
 mod physics;
 mod retarget;
 mod skeleton;
 mod vmd;
+mod wwmi_loader;
+mod wwmi_mod_import;
 
 use anyhow::{anyhow, bail, Context, Result};
 use group_bake::{PartnerMode, PartnerSpec};
@@ -650,6 +657,604 @@ fn cmd_write_spawn_config(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn cmd_bc7prep_decode(args: &[String]) -> Result<()> {
+    let mut in_path: Option<PathBuf> = None;
+    let mut out_dds: Option<PathBuf> = None;
+    let mut out_raw: Option<PathBuf> = None;
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut oodle_flags = 0u32;
+    let mut modes_csv = String::new();
+    let mut srgb = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--in" => {
+                i += 1;
+                in_path = Some(PathBuf::from(args.get(i).context("--in requires a path")?));
+            }
+            "--out-dds" => {
+                i += 1;
+                out_dds = Some(PathBuf::from(args.get(i).context("--out-dds requires a path")?));
+            }
+            "--out-raw" => {
+                i += 1;
+                out_raw = Some(PathBuf::from(args.get(i).context("--out-raw requires a path")?));
+            }
+            "--width" => {
+                i += 1;
+                width = args.get(i).context("--width")?.parse()?;
+            }
+            "--height" => {
+                i += 1;
+                height = args.get(i).context("--height")?.parse()?;
+            }
+            "--oodle-flags" => {
+                i += 1;
+                let s = args.get(i).context("--oodle-flags")?;
+                oodle_flags = if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                    u32::from_str_radix(hex, 16)?
+                } else {
+                    s.parse()?
+                };
+            }
+            "--modes" => {
+                i += 1;
+                modes_csv = args.get(i).context("--modes")?.clone();
+            }
+            "--srgb" => srgb = true,
+            other => bail!("unknown argument: {other}"),
+        }
+        i += 1;
+    }
+
+    let payload = fs::read(in_path.context("--in is required")?)?;
+    let mut modes = [0usize; 10];
+    if !modes_csv.is_empty() {
+        let parts: Vec<usize> = modes_csv
+            .split(',')
+            .map(|p| p.trim().parse::<usize>())
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        if parts.len() != 10 {
+            bail!("--modes requires 10 comma-separated counts");
+        }
+        modes.copy_from_slice(&parts);
+    } else if payload.len() >= 44 {
+        // Optional headered test input: 10 u32 mode counts + u32 oodle_flags
+        for m in 0..10 {
+            modes[m] = u32::from_le_bytes(payload[m * 4..m * 4 + 4].try_into().unwrap()) as usize;
+        }
+        oodle_flags = u32::from_le_bytes(payload[40..44].try_into().unwrap());
+        let decoded = pak_reader::bc7prep_decode(&modes, oodle_flags, &payload[44..])?;
+        if let Some(p) = out_raw {
+            bake::write_atomic(&p, &decoded)?;
+        }
+        if let Some(p) = out_dds {
+            let fmt = if srgb {
+                fmodel_char::DXGI_BC7_UNORM_SRGB
+            } else {
+                fmodel_char::DXGI_BC7_UNORM
+            };
+            fmodel_char::write_dds_block(&p, width, height, fmt, &decoded)?;
+        }
+        println!("decoded {} bytes", decoded.len());
+        return Ok(());
+    }
+    let decoded = pak_reader::bc7prep_decode(&modes, oodle_flags, &payload)?;
+    if let Some(p) = out_raw {
+        bake::write_atomic(&p, &decoded)?;
+    }
+    if let Some(p) = out_dds {
+        let fmt = if srgb {
+            fmodel_char::DXGI_BC7_UNORM_SRGB
+        } else {
+            fmodel_char::DXGI_BC7_UNORM
+        };
+        fmodel_char::write_dds_block(&p, width, height, fmt, &decoded)?;
+    }
+    println!("decoded {} bytes", decoded.len());
+    Ok(())
+}
+
+fn cmd_pak_discover(args: &[String]) -> Result<()> {
+    let mut game_dir: Option<PathBuf> = None;
+    let mut skel_dir: Option<PathBuf> = None;
+    let mut tools_dir: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--game-dir" => {
+                i += 1;
+                game_dir = Some(PathBuf::from(args.get(i).context("--game-dir")?));
+            }
+            "--skeleton-dir" => {
+                i += 1;
+                skel_dir = Some(PathBuf::from(args.get(i).context("--skeleton-dir")?));
+            }
+            "--tools-dir" => {
+                i += 1;
+                tools_dir = Some(PathBuf::from(args.get(i).context("--tools-dir")?));
+            }
+            other => bail!("unknown argument: {other}"),
+        }
+        i += 1;
+    }
+    let gdir = game_dir
+        .or_else(|| deps::find_game(&[], None))
+        .context("找不到《鳴潮》遊戲資料夾")?;
+    let app_root = library::resolve_default_app_root();
+    let sdir = skel_dir.unwrap_or_else(|| app_root.join("skeletons"));
+    let tdir = tools_dir.or_else(|| Some(app_root.join("tools")));
+    let list = pak_reader::discover_pak_characters(&gdir, &sdir, &[], tdir.as_deref())?;
+    println!("{}", serde_json::to_string_pretty(&list)?);
+    Ok(())
+}
+
+fn cmd_pak_import(args: &[String]) -> Result<()> {
+    let mut game_dir: Option<PathBuf> = None;
+    let mut vfs: Option<String> = None;
+    let mut char_id: Option<String> = None;
+    let mut display_name: Option<String> = None;
+    let mut skel_dir: Option<PathBuf> = None;
+    let mut host = "rover_male".to_string();
+    let mut tools_dir: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--game-dir" => {
+                i += 1;
+                game_dir = Some(PathBuf::from(args.get(i).context("--game-dir")?));
+            }
+            "--vfs" => {
+                i += 1;
+                vfs = Some(args.get(i).context("--vfs")?.clone());
+            }
+            "--id" => {
+                i += 1;
+                char_id = Some(args.get(i).context("--id")?.clone());
+            }
+            "--name" => {
+                i += 1;
+                display_name = Some(args.get(i).context("--name")?.clone());
+            }
+            "--skeleton-dir" => {
+                i += 1;
+                skel_dir = Some(PathBuf::from(args.get(i).context("--skeleton-dir")?));
+            }
+            "--host" => {
+                i += 1;
+                host = args.get(i).context("--host")?.clone();
+            }
+            "--tools-dir" => {
+                i += 1;
+                tools_dir = Some(PathBuf::from(args.get(i).context("--tools-dir")?));
+            }
+            other => bail!("unknown argument: {other}"),
+        }
+        i += 1;
+    }
+    let gdir = game_dir
+        .or_else(|| deps::find_game(&[], None))
+        .context("找不到《鳴潮》遊戲資料夾")?;
+    let app_root = library::resolve_default_app_root();
+    let sdir = skel_dir.unwrap_or_else(|| app_root.join("skeletons"));
+    let tdir = tools_dir.unwrap_or_else(|| app_root.join("tools"));
+    let mut store = pak_reader::KuroPakStore::new(
+        &gdir,
+        &sdir,
+        Some(&tdir),
+        None,
+        false,
+        pak_reader::ROLE_PREFIX,
+        &|m| eprintln!("{m}"),
+    )?;
+    let vfs_s = vfs.context("--vfs is required")?;
+    let cid = char_id.context("--id is required")?;
+    let dname = display_name.unwrap_or_else(|| cid.clone());
+    let summary = pak_reader::import_character_from_store(
+        &mut store,
+        &vfs_s,
+        &cid,
+        &dname,
+        &sdir,
+        &host,
+        &|m| eprintln!("{m}"),
+    )?;
+    println!("{}", serde_json::to_string_pretty(&summary)?);
+    Ok(())
+}
+
+fn cmd_import_wwmi_mod(args: &[String]) -> Result<()> {
+    let mut source: Option<PathBuf> = None;
+    let mut char_id: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut base: Option<String> = None;
+    let mut host: Option<String> = None;
+    let mut skel_dir: Option<PathBuf> = None;
+    let mut game_dir: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--source" => {
+                i += 1;
+                source = Some(PathBuf::from(args.get(i).context("--source")?));
+            }
+            "--id" => {
+                i += 1;
+                char_id = Some(args.get(i).context("--id")?.clone());
+            }
+            "--name" => {
+                i += 1;
+                name = Some(args.get(i).context("--name")?.clone());
+            }
+            "--base" => {
+                i += 1;
+                base = Some(args.get(i).context("--base")?.clone());
+            }
+            "--host" => {
+                i += 1;
+                host = Some(args.get(i).context("--host")?.clone());
+            }
+            "--skeleton-dir" => {
+                i += 1;
+                skel_dir = Some(PathBuf::from(args.get(i).context("--skeleton-dir")?));
+            }
+            "--game-dir" => {
+                i += 1;
+                game_dir = Some(PathBuf::from(args.get(i).context("--game-dir")?));
+            }
+            other => bail!("unknown argument: {other}"),
+        }
+        i += 1;
+    }
+
+    let app_root = library::resolve_default_app_root();
+    let sdir = skel_dir.unwrap_or_else(|| app_root.join("skeletons"));
+    let summary = wwmi_mod_import::import_wwmi_mod(
+        &source.context("--source is required")?,
+        base.as_deref(),
+        &sdir,
+        char_id.as_deref(),
+        name.as_deref(),
+        host.as_deref(),
+        game_dir.as_deref(),
+        None,
+        &|m| eprintln!("{m}"),
+    )?;
+    println!("{}", serde_json::to_string_pretty(&summary)?);
+    Ok(())
+}
+
+fn cmd_import_glb(args: &[String]) -> Result<()> {
+    let mut glb: Option<PathBuf> = None;
+    let mut char_id: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut host = "rover_male".to_string();
+    let mut skel_dir: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--glb" => {
+                i += 1;
+                glb = Some(PathBuf::from(args.get(i).context("--glb")?));
+            }
+            "--id" => {
+                i += 1;
+                char_id = Some(args.get(i).context("--id")?.clone());
+            }
+            "--name" => {
+                i += 1;
+                name = Some(args.get(i).context("--name")?.clone());
+            }
+            "--host" => {
+                i += 1;
+                host = args.get(i).context("--host")?.clone();
+            }
+            "--skeleton-dir" => {
+                i += 1;
+                skel_dir = Some(PathBuf::from(args.get(i).context("--skeleton-dir")?));
+            }
+            other => bail!("unknown argument: {other}"),
+        }
+        i += 1;
+    }
+
+    let app_root = library::resolve_default_app_root();
+    let sdir = skel_dir.unwrap_or_else(|| app_root.join("skeletons"));
+    let glb_p = glb.context("--glb is required")?;
+    let cid = char_id.context("--id is required")?;
+    let dname = name.unwrap_or_else(|| cid.clone());
+    let summary = fmodel_char::import_fmodel_glb(&glb_p, &cid, &dname, &sdir, &host, &|m| {
+        eprintln!("{m}")
+    })?;
+    println!("{}", serde_json::to_string_pretty(&summary)?);
+    Ok(())
+}
+
+fn cmd_library_cmd(args: &[String]) -> Result<()> {
+    let mut app_root: Option<PathBuf> = None;
+    let mut data_dir: Option<PathBuf> = None;
+    let mut op: Option<String> = None;
+    let mut json_args = serde_json::json!({});
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--app-root" => {
+                i += 1;
+                app_root = Some(PathBuf::from(args.get(i).context("--app-root")?));
+            }
+            "--data-dir" => {
+                i += 1;
+                data_dir = Some(PathBuf::from(args.get(i).context("--data-dir")?));
+            }
+            "--op" => {
+                i += 1;
+                op = Some(args.get(i).context("--op")?.clone());
+            }
+            "--args" => {
+                i += 1;
+                json_args = serde_json::from_str(args.get(i).context("--args")?)?;
+            }
+            other => bail!("unknown argument: {other}"),
+        }
+        i += 1;
+    }
+
+    let mut lib = library::Library::open(app_root.as_deref(), data_dir.as_deref())?;
+    let op_name = op.context("--op is required")?;
+    let str_arg = |k: &str| json_args.get(k).and_then(|v| v.as_str()).map(|s| s.to_string());
+
+    let res: serde_json::Value = match op_name.as_str() {
+        "state" => {
+            let motions: Vec<String> = lib
+                .available_motions()
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            serde_json::json!({
+                "settings": lib.settings,
+                "index": lib.index,
+                "pairs": lib.pairs,
+                "characters": lib.characters,
+                "motions": motions,
+            })
+        }
+        "characters" => serde_json::json!(lib.characters),
+        "parts" => {
+            let cid = str_arg("char_id").context("char_id required")?;
+            serde_json::json!(lib.parts_of(&cid)?)
+        }
+        "set-part-kinds" => {
+            let cid = str_arg("char_id").context("char_id required")?;
+            let kinds: BTreeMap<usize, String> = serde_json::from_value(
+                json_args.get("kinds").cloned().unwrap_or(serde_json::json!({})),
+            )?;
+            lib.set_part_kinds(&cid, &kinds)?;
+            serde_json::json!({"ok": true})
+        }
+        "set-character-host" => {
+            let cid = str_arg("char_id").context("char_id required")?;
+            let hid = str_arg("host_id").context("host_id required")?;
+            serde_json::json!(lib.set_character_host(&cid, &hid)?)
+        }
+        "import-motion" => {
+            let src = PathBuf::from(str_arg("source").context("source required")?);
+            let targets: Vec<String> = serde_json::from_value(
+                json_args
+                    .get("targets")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!([lib.settings.character.clone()])),
+            )?;
+            let name = str_arg("name");
+            let loop_anim = json_args.get("loop").and_then(|v| v.as_bool()).unwrap_or(true);
+            let in_place = json_args
+                .get("in_place")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let fixed_scale = json_args.get("fixed_scale").and_then(|v| v.as_f64());
+            let preserve_origin = json_args
+                .get("preserve_origin")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let scale_ref = str_arg("scale_reference_character");
+            let slot = json_args.get("slot").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let overrides: Option<HashMap<String, String>> = json_args
+                .get("overrides")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let added = lib.import_motion_multi(
+                &src,
+                &targets,
+                name.as_deref(),
+                loop_anim,
+                in_place,
+                overrides.as_ref(),
+                fixed_scale,
+                preserve_origin,
+                scale_ref.as_deref(),
+                slot,
+            )?;
+            serde_json::json!(added)
+        }
+        "import-wwmi-mod" => {
+            let src = PathBuf::from(str_arg("source").context("source required")?);
+            let s = lib.import_wwmi_mod_character(
+                &src,
+                str_arg("base").as_deref(),
+                str_arg("char_id").as_deref(),
+                str_arg("name").as_deref(),
+                str_arg("host").as_deref(),
+                &|m| eprintln!("{m}"),
+            )?;
+            serde_json::json!(s)
+        }
+        "import-glb" => {
+            let glb = PathBuf::from(str_arg("glb").context("glb required")?);
+            let cid = str_arg("char_id").context("char_id required")?;
+            let name = str_arg("name").unwrap_or_else(|| cid.clone());
+            let host = str_arg("host").unwrap_or_else(|| "rover_male".to_string());
+            serde_json::json!(lib.import_fmodel_character(&glb, &cid, &name, &host, &|m| {
+                eprintln!("{m}")
+            })?)
+        }
+        "pak-discover" => serde_json::json!(lib.discover_pak_characters()?),
+        "rename-clip" => {
+            let new_name = lib.rename_clip(
+                &str_arg("clip_id").context("clip_id required")?,
+                &str_arg("name").context("name required")?,
+            )?;
+            serde_json::json!({"name": new_name})
+        }
+        "set-loop" => {
+            let l = json_args.get("loop").and_then(|v| v.as_bool()).unwrap_or(true);
+            lib.set_loop(&str_arg("clip_id").context("clip_id required")?, l)?;
+            serde_json::json!({"ok": true})
+        }
+        "export-clip" => {
+            let cid = str_arg("clip_id").context("clip_id required")?;
+            let path = PathBuf::from(str_arg("path").context("path required")?);
+            lib.export_clip(&cid, &path)?;
+            serde_json::json!({"ok": true})
+        }
+        "delete-clip" => {
+            lib.delete_clip(&str_arg("clip_id").context("clip_id required")?)?;
+            serde_json::json!({"ok": true})
+        }
+        "set-trim" => {
+            let s = json_args.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let e = json_args.get("end").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let (rs, re) = lib.set_trim(&str_arg("clip_id").context("clip_id required")?, s, e)?;
+            serde_json::json!({"start": rs, "end": re})
+        }
+        "set-slot" => {
+            let cid = str_arg("char_id").unwrap_or_else(|| lib.settings.character.clone());
+            let slot = json_args.get("slot").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+            lib.set_slot(&cid, slot, str_arg("clip_id").as_deref())?;
+            serde_json::json!({"ok": true})
+        }
+        "set-partners" => {
+            let cid = str_arg("char_id").unwrap_or_else(|| lib.settings.character.clone());
+            let entries: Vec<library::PartnerConfigEntry> = serde_json::from_value(
+                json_args.get("partners").cloned().unwrap_or(serde_json::json!([])),
+            )?;
+            lib.set_partners(&cid, entries)?;
+            serde_json::json!({"ok": true})
+        }
+        "set-host-native-pose" => {
+            let cid = str_arg("char_id").unwrap_or_else(|| lib.settings.character.clone());
+            let val = json_args.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
+            lib.set_host_native_pose(&cid, val)?;
+            serde_json::json!({"ok": true})
+        }
+        "set-host-pose-action" => {
+            let cid = str_arg("char_id").unwrap_or_else(|| lib.settings.character.clone());
+            let act = str_arg("action").unwrap_or_default();
+            lib.set_host_pose_action(&cid, &act)?;
+            serde_json::json!({"ok": true})
+        }
+        "set-settings" => {
+            let mut cur = serde_json::to_value(&lib.settings)?;
+            if let (Some(dst), Some(src)) = (cur.as_object_mut(), json_args.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            lib.settings = serde_json::from_value(cur)?;
+            lib.save()?;
+            serde_json::json!({"ok": true})
+        }
+        "set-bgm" => {
+            lib.set_bgm_for_source(
+                &str_arg("source").context("source required")?,
+                str_arg("path").as_deref(),
+            )?;
+            serde_json::json!({"ok": true})
+        }
+        "bgm-for-slot" => {
+            let cid = str_arg("char_id").unwrap_or_else(|| lib.settings.character.clone());
+            let slot = json_args.get("slot").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+            let (p, lp) = lib.bgm_for_slot(&cid, slot);
+            serde_json::json!({"path": p, "loop": lp})
+        }
+        "save-pair" => {
+            let cid = str_arg("char_id").unwrap_or_else(|| lib.settings.character.clone());
+            let name = str_arg("name").context("name required")?;
+            serde_json::json!(lib.save_stage_pair(&name, &cid)?)
+        }
+        "delete-pair" => {
+            lib.delete_stage_pair(&str_arg("pair_id").context("pair_id required")?)?;
+            serde_json::json!({"ok": true})
+        }
+        "apply-pair" => {
+            serde_json::json!(lib.apply_saved_pair_to_settings(
+                &str_arg("pair_id").context("pair_id required")?
+            )?)
+        }
+        "export-pairs-zip" => {
+            let ids: Vec<String> = serde_json::from_value(
+                json_args.get("pair_ids").cloned().unwrap_or(serde_json::json!([])),
+            )?;
+            let zp = PathBuf::from(str_arg("path").context("path required")?);
+            let count = lib.export_pairs_zip(&ids, &zp)?;
+            serde_json::json!({"exported": count})
+        }
+        "import-pairs-zip" => {
+            let zp = PathBuf::from(str_arg("path").context("path required")?);
+            let (pairs_n, clips_n) = lib.import_pairs_zip(&zp)?;
+            serde_json::json!({"imported_pairs": pairs_n, "imported_clips": clips_n})
+        }
+        "apply-clip" => {
+            let clip_id = str_arg("clip_id").context("clip_id required")?;
+            let (sum, deployed) = lib.apply(&clip_id)?;
+            serde_json::json!({
+                "deployed": deployed.to_string_lossy(),
+                "frames": sum.frames,
+                "fps": sum.fps,
+                "sections": sum.sections,
+                "bytes": sum.bytes,
+            })
+        }
+        "apply" => {
+            let (sum, deployed) = if let Some(clip_id) = str_arg("clip_id") {
+                lib.apply(&clip_id)?
+            } else {
+                let cid = str_arg("char_id");
+                lib.apply_character(cid.as_deref())?
+            };
+            serde_json::json!({
+                "deployed": deployed.to_string_lossy(),
+                "frames": sum.frames,
+                "fps": sum.fps,
+                "sections": sum.sections,
+                "bytes": sum.bytes,
+            })
+        }
+        "update-spawn-config" => {
+            let p = lib.update_spawn_config_live(str_arg("char_id").as_deref())?;
+            serde_json::json!({"path": p.to_string_lossy()})
+        }
+        "remove-from-game" => {
+            let n = lib.remove_from_game(str_arg("char_id").as_deref())?;
+            serde_json::json!({"removed": n})
+        }
+        "wwmi-status" => {
+            let mods = str_arg("mods_dir").unwrap_or_else(|| lib.settings.wwmi_mods_dir.clone());
+            let root = str_arg("xxmi_root").unwrap_or_else(|| lib.settings.xxmi_root.clone());
+            serde_json::json!(wwmi_loader::inspect_wwmi_status(&mods, &root))
+        }
+        "find-game" => {
+            let p = lib.resolved_game_dir();
+            serde_json::json!({"game_dir": p.map(|x| x.to_string_lossy().into_owned())})
+        }
+        other => bail!("unknown library-cmd op: {other}"),
+    };
+    println!("{}", serde_json::to_string_pretty(&res)?);
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
@@ -659,8 +1264,14 @@ fn main() -> Result<()> {
         Some("host-interaction") => cmd_host_interaction(&args[1..]),
         Some("bake-stage") => cmd_bake_stage(&args[1..]),
         Some("write-spawn-config") => cmd_write_spawn_config(&args[1..]),
+        Some("bc7prep-decode") => cmd_bc7prep_decode(&args[1..]),
+        Some("pak-discover") => cmd_pak_discover(&args[1..]),
+        Some("pak-import") => cmd_pak_import(&args[1..]),
+        Some("import-wwmi-mod") => cmd_import_wwmi_mod(&args[1..]),
+        Some("import-glb") => cmd_import_glb(&args[1..]),
+        Some("library-cmd") => cmd_library_cmd(&args[1..]),
         Some(other) => bail!(
-            "unknown command '{other}'. Expected: info | bake | import-motion | host-interaction | bake-stage | write-spawn-config"
+            "unknown command '{other}'. Expected: info | bake | import-motion | host-interaction | bake-stage | write-spawn-config | bc7prep-decode | pak-discover | pak-import | import-wwmi-mod | import-glb | library-cmd"
         ),
     }
 }

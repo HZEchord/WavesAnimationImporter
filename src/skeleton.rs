@@ -15,29 +15,39 @@ pub const FORMAT_NAME: &str = "wuwa-body-animation";
 pub const MAX_FRAMES: usize = 18_000;
 pub const DRIVEN_PREFIX: &str = "Bip001";
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BoneJson {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
     pub name: String,
     pub parent: i32,
     pub bind_matrix_cm: [[f64; 4]; 3],
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SectionDef {
     pub section: usize,
     #[serde(default)]
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_kind: Option<String>,
     pub material: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend_mode: Option<i32>,
     pub first_index: usize,
     pub index_count: usize,
     #[serde(default)]
     pub vertex_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ue4_base_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ue4_bone_map: Vec<usize>,
     pub local_to_skeleton: BTreeMap<String, usize>,
     #[serde(default)]
     pub textures: HashMap<String, String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PropDef {
     pub name: String,
     pub vb0_hash: String,
@@ -45,13 +55,13 @@ pub struct PropDef {
     pub bone_count: usize,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PropsFile {
     #[serde(default)]
     pub props: Vec<PropDef>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ColliderDef {
     pub bone: String,
     pub a: [f64; 3],
@@ -59,7 +69,7 @@ pub struct ColliderDef {
     pub radius: f64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CollidersFile {
     #[serde(default)]
     pub colliders: Vec<ColliderDef>,

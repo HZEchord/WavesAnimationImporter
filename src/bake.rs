@@ -246,6 +246,8 @@ struct HostsRoot {
 #[derive(Debug, Deserialize)]
 pub(crate) struct HostProfile {
     pub vb0_hash: String,
+    #[serde(default)]
+    pub cb_hash: String,
     pub blend_stride: usize,
     #[serde(default)]
     pub skip_vb0_hashes: Vec<String>,
