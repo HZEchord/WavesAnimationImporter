@@ -1,0 +1,588 @@
+use crate::embedded;
+use crate::math::{
+    mat3_mul, mat3_to_quat, mat3_transpose, mat4_from_rt, mat4_inv_affine, mat4_mul, mat4_rot,
+    mat4_trans, quat_to_mat3, rotations_about, unwrap_angles, vec3_dot, vec3_normalize,
+    vec3_sub, Mat4, MAT4_IDENTITY,
+};
+use crate::physics;
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const FORMAT_NAME: &str = "wuwa-body-animation";
+pub const MAX_FRAMES: usize = 18_000;
+pub const DRIVEN_PREFIX: &str = "Bip001";
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BoneJson {
+    pub name: String,
+    pub parent: i32,
+    pub bind_matrix_cm: [[f64; 4]; 3],
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SectionDef {
+    pub section: usize,
+    #[serde(default)]
+    pub kind: String,
+    pub material: String,
+    pub first_index: usize,
+    pub index_count: usize,
+    #[serde(default)]
+    pub vertex_count: usize,
+    pub local_to_skeleton: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub textures: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PropDef {
+    pub name: String,
+    pub vb0_hash: String,
+    pub socket_bone: String,
+    pub bone_count: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PropsFile {
+    #[serde(default)]
+    pub props: Vec<PropDef>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ColliderDef {
+    pub bone: String,
+    pub a: [f64; 3],
+    pub b: [f64; 3],
+    pub radius: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CollidersFile {
+    #[serde(default)]
+    pub colliders: Vec<ColliderDef>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BoneMapJson {
+    pub vb0_hash: String,
+    pub bones: Vec<BoneJson>,
+    pub sections: Vec<SectionDef>,
+    #[serde(default)]
+    pub custom_mesh: bool,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub mesh_dir: String,
+    #[serde(default)]
+    pub shared_skin_dds: String,
+    #[serde(default)]
+    pub props: Vec<PropDef>,
+    #[serde(default)]
+    pub colliders: Vec<ColliderDef>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PropBinding {
+    pub name: String,
+    pub vb0_hash: String,
+    pub socket_bone: String,
+    pub bone_count: usize,
+    pub socket: usize,
+    pub anchor: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct Skeleton {
+    pub names: Vec<String>,
+    pub parents: Vec<i32>,
+    pub index: HashMap<String, usize>,
+    pub bind: Vec<Mat4>,
+    pub inv_bind: Vec<Mat4>,
+    pub local_bind: Vec<Mat4>,
+    pub sections: Vec<SectionDef>,
+    pub vb0_hash: String,
+    pub custom_mesh: bool,
+    pub host_id: String,
+    pub shared_skin_dds: String,
+    pub mesh_dir: Option<PathBuf>,
+    pub props: Vec<PropBinding>,
+    pub colliders: Vec<ColliderDef>,
+    pub spring_exclude: HashSet<String>,
+    pub anchor_slots: HashMap<usize, usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Track {
+    #[serde(default)]
+    pub rotation: Option<Vec<[f64; 4]>>,
+    #[serde(default)]
+    pub translation: Option<Vec<[f64; 3]>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Clip {
+    pub format: String,
+    pub version: i32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_fps")]
+    pub fps: f64,
+    #[serde(default = "default_true")]
+    pub loop_anim: bool,
+    pub frame_count: usize,
+    #[serde(default)]
+    pub tracks: HashMap<String, Track>,
+    #[serde(default)]
+    pub morphs: HashMap<String, Vec<f32>>,
+    #[serde(skip)]
+    pub gaze_yaw: Option<Vec<f32>>,
+    #[serde(skip)]
+    pub gentle_smile: f32,
+}
+
+fn default_fps() -> f64 {
+    30.0
+}
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawClipJson {
+    #[serde(default)]
+    format: String,
+    #[serde(default)]
+    version: i32,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default = "default_fps")]
+    fps: f64,
+    #[serde(rename = "loop", default = "default_true")]
+    loop_anim: bool,
+    frame_count: usize,
+    #[serde(default)]
+    tracks: HashMap<String, Track>,
+    #[serde(default)]
+    morphs: Option<HashMap<String, Vec<f64>>>,
+}
+
+impl Clip {
+    pub fn load_file(path: &Path, skeleton: Option<&Skeleton>) -> Result<Self> {
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("failed to read clip {}", path.display()))?;
+        let default_name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("clip");
+        Self::from_json_str(&raw, skeleton, default_name)
+    }
+
+    pub fn from_json_str(raw: &str, _skeleton: Option<&Skeleton>, default_name: &str) -> Result<Self> {
+        let parsed: RawClipJson = serde_json::from_str(raw).context("failed to parse clip JSON")?;
+        if parsed.format != FORMAT_NAME || parsed.version != 1 {
+            bail!("不是 {} v1 檔案", FORMAT_NAME);
+        }
+        if !(1.0..=120.0).contains(&parsed.fps) || !parsed.fps.is_finite() {
+            bail!("fps 必須在 1 到 120 之間");
+        }
+        if parsed.frame_count < 1 || parsed.frame_count > MAX_FRAMES {
+            bail!("frame_count 必須在 1 到 {} 之間", MAX_FRAMES);
+        }
+        for (name, tr) in &parsed.tracks {
+            if let Some(rot) = &tr.rotation {
+                if rot.len() != parsed.frame_count {
+                    bail!("{name}.rotation 幀數與 frame_count 不符");
+                }
+                for q in rot {
+                    if !q.iter().all(|v| v.is_finite()) {
+                        bail!("{name}.rotation 含非有限數值");
+                    }
+                    let n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+                    if n2 < 1e-12 {
+                        bail!("{name}.rotation 含零長度四元數");
+                    }
+                }
+            }
+            if let Some(trans) = &tr.translation {
+                if trans.len() != parsed.frame_count {
+                    bail!("{name}.translation 幀數與 frame_count 不符");
+                }
+                for t in trans {
+                    if !t.iter().all(|v| v.is_finite()) {
+                        bail!("{name}.translation 含非有限數值");
+                    }
+                }
+            }
+        }
+        let mut morphs = HashMap::new();
+        if let Some(raw_m) = parsed.morphs {
+            for (ch, vals) in raw_m {
+                if vals.len() == parsed.frame_count && vals.iter().all(|v| v.is_finite()) {
+                    let clean: Vec<f32> = vals
+                        .into_iter()
+                        .map(|v| ((v.clamp(0.0, 1.0) * 10000.0).round() / 10000.0) as f32)
+                        .collect();
+                    morphs.insert(ch, clean);
+                }
+            }
+        }
+        Ok(Self {
+            format: parsed.format,
+            version: parsed.version,
+            name: parsed.name.unwrap_or_else(|| default_name.to_string()),
+            fps: parsed.fps,
+            loop_anim: parsed.loop_anim,
+            frame_count: parsed.frame_count,
+            tracks: parsed.tracks,
+            morphs,
+            gaze_yaw: None,
+            gentle_smile: 0.0,
+        })
+    }
+}
+
+impl Skeleton {
+    pub fn from_bone_map(mut bm: BoneMapJson, map_path: Option<&Path>) -> Result<Self> {
+        let n = bm.bones.len();
+        let mut names = Vec::with_capacity(n);
+        let mut parents = Vec::with_capacity(n);
+        let mut index = HashMap::with_capacity(n);
+        let mut bind = vec![MAT4_IDENTITY; n];
+
+        for (i, b) in bm.bones.iter().enumerate() {
+            if b.parent >= i as i32 {
+                bail!("骨架順序必須父骨在前");
+            }
+            names.push(b.name.clone());
+            parents.push(b.parent);
+            index.insert(b.name.clone(), i);
+            for r in 0..3 {
+                bind[i][r] = b.bind_matrix_cm[r];
+            }
+        }
+
+        let inv_bind: Vec<Mat4> = bind.iter().map(mat4_inv_affine).collect();
+        let mut local_bind = Vec::with_capacity(n);
+        for i in 0..n {
+            let p = parents[i];
+            if p < 0 {
+                local_bind.push(bind[i]);
+            } else {
+                local_bind.push(mat4_mul(&inv_bind[p as usize], &bind[i]));
+            }
+        }
+
+        let mesh_dir = if bm.custom_mesh && !bm.mesh_dir.is_empty() {
+            map_path.and_then(|mp| mp.parent().map(|par| par.join(&bm.mesh_dir)))
+        } else {
+            None
+        };
+
+        let mut sk = Self {
+            names,
+            parents,
+            index,
+            bind,
+            inv_bind,
+            local_bind,
+            sections: std::mem::take(&mut bm.sections),
+            vb0_hash: std::mem::take(&mut bm.vb0_hash),
+            custom_mesh: bm.custom_mesh,
+            host_id: std::mem::take(&mut bm.host),
+            shared_skin_dds: std::mem::take(&mut bm.shared_skin_dds),
+            mesh_dir,
+            props: Vec::new(),
+            colliders: Vec::new(),
+            spring_exclude: HashSet::new(),
+            anchor_slots: HashMap::new(),
+        };
+
+        if !sk.custom_mesh {
+            for prop in bm.props {
+                if let Some(&socket) = sk.index.get(&prop.socket_bone) {
+                    let anchor = if sk.names[socket].starts_with(DRIVEN_PREFIX) {
+                        socket as i32
+                    } else {
+                        sk.anchor_of(socket)
+                    };
+                    if anchor >= 0 {
+                        let a_idx = anchor as usize;
+                        let next_slot = sk.anchor_slots.len();
+                        sk.anchor_slots.entry(a_idx).or_insert(next_slot);
+                        sk.props.push(PropBinding {
+                            name: prop.name,
+                            vb0_hash: prop.vb0_hash,
+                            socket_bone: prop.socket_bone,
+                            bone_count: prop.bone_count,
+                            socket,
+                            anchor: a_idx,
+                        });
+                    }
+                }
+            }
+        }
+
+        sk.colliders = bm
+            .colliders
+            .into_iter()
+            .filter(|c| sk.index.contains_key(&c.bone))
+            .collect();
+
+        Ok(sk)
+    }
+
+    pub fn load_builtin(id: &str) -> Result<Self> {
+        let Some((map_str, col_str, props_str)) = embedded::builtin_skeleton_jsons(id)? else {
+            bail!("未知內建骨架：{id}");
+        };
+        let mut bm: BoneMapJson =
+            serde_json::from_str(&map_str).with_context(|| format!("failed to parse {id} map"))?;
+        if !props_str.is_empty() {
+            let pf: PropsFile = serde_json::from_str(&props_str)?;
+            bm.props = pf.props;
+        }
+        if !col_str.is_empty() {
+            let cf: CollidersFile = serde_json::from_str(&col_str)?;
+            bm.colliders = cf.colliders;
+        }
+        Self::from_bone_map(bm, None)
+    }
+
+    pub fn load_file(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("failed to read skeleton {}", path.display()))?;
+        let mut bm: BoneMapJson = serde_json::from_str(&raw)?;
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let props_path = path.with_file_name(format!("{stem}.props.json"));
+        if props_path.is_file() {
+            let pf: PropsFile = serde_json::from_str(&fs::read_to_string(&props_path)?)?;
+            bm.props = pf.props;
+        }
+        let col_path = path.with_file_name(format!("{stem}.colliders.json"));
+        if col_path.is_file() {
+            let cf: CollidersFile = serde_json::from_str(&fs::read_to_string(&col_path)?)?;
+            bm.colliders = cf.colliders;
+        }
+        Self::from_bone_map(bm, Some(path))
+    }
+
+    pub fn load_any(spec: &str) -> Result<Self> {
+        if let Some(sk) = embedded::builtin_skeleton_jsons(spec)? {
+            let _ = sk;
+            return Self::load_builtin(spec);
+        }
+        Self::load_file(Path::new(spec))
+    }
+
+    pub fn anchor_of(&self, bone: usize) -> i32 {
+        let mut p = self.parents[bone];
+        while p >= 0 && !self.names[p as usize].starts_with(DRIVEN_PREFIX) {
+            p = self.parents[p as usize];
+        }
+        p
+    }
+
+    pub fn fk(&self, local: &[Vec<Mat4>]) -> Vec<Vec<Mat4>> {
+        let frames = local.len();
+        let n = self.names.len();
+        let mut world = vec![vec![MAT4_IDENTITY; n]; frames];
+        for f in 0..frames {
+            for i in 0..n {
+                let p = self.parents[i];
+                if p < 0 {
+                    world[f][i] = local[f][i];
+                } else {
+                    world[f][i] = mat4_mul(&world[f][p as usize], &local[f][i]);
+                }
+            }
+        }
+        world
+    }
+
+    pub fn locals_from_clip(&self, clip: &Clip) -> Vec<Vec<Mat4>> {
+        let frames = clip.frame_count;
+        let mut local = vec![self.local_bind.clone(); frames];
+        let mut keyed = HashSet::new();
+
+        for (name, track) in &clip.tracks {
+            let Some(&idx) = self.index.get(name) else {
+                continue;
+            };
+            if let Some(rots) = &track.rotation {
+                keyed.insert(name.as_str());
+                for (f, q) in rots.iter().enumerate() {
+                    let r = quat_to_mat3(*q);
+                    for row in 0..3 {
+                        for col in 0..3 {
+                            local[f][idx][row][col] = r[row][col];
+                        }
+                    }
+                }
+            }
+            if let Some(trans) = &track.translation {
+                for (f, t) in trans.iter().enumerate() {
+                    local[f][idx][0][3] = t[0];
+                    local[f][idx][1][3] = t[1];
+                    local[f][idx][2][3] = t[2];
+                }
+            }
+        }
+
+        apply_twist_bones(self, &mut local, &keyed);
+        local
+    }
+
+    pub fn skin_matrices(&self, clip: &Clip, spring: bool) -> Vec<Vec<Mat4>> {
+        let local = self.locals_from_clip(clip);
+        let mut world = self.fk(&local);
+        if spring && clip.frame_count > 1 {
+            physics::simulate_springs(self, &mut world, clip.fps, clip.loop_anim, true);
+        }
+        let frames = world.len();
+        let n = self.names.len();
+        let mut skin = vec![vec![MAT4_IDENTITY; n]; frames];
+        for f in 0..frames {
+            for i in 0..n {
+                skin[f][i] = mat4_mul(&world[f][i], &self.inv_bind[i]);
+            }
+        }
+        skin
+    }
+}
+
+enum TwistKind {
+    Counter,
+    Follow,
+}
+
+struct TwistRule {
+    kind: TwistKind,
+    driver: &'static str,
+    other: &'static str,
+    chain: &'static [(&'static str, f64)],
+}
+
+const TWIST_RULES: &[TwistRule] = &[
+    TwistRule {
+        kind: TwistKind::Counter,
+        driver: "Bip001{s}UpperArm",
+        other: "Bip001{s}Forearm",
+        chain: &[
+            ("Bip001{s}UpArmTwist", -0.85),
+            ("Bip001{s}UpArmTwist1", -0.55),
+            ("Bip001{s}UpArmTwist2", -0.30),
+        ],
+    },
+    TwistRule {
+        kind: TwistKind::Counter,
+        driver: "Bip001{s}Thigh",
+        other: "Bip001{s}Calf",
+        chain: &[
+            ("Bip001{s}ThighTwist", -0.85),
+            ("Bip001{s}ThighTwist1", -0.45),
+        ],
+    },
+    TwistRule {
+        kind: TwistKind::Follow,
+        driver: "Bip001{s}Hand",
+        other: "Bip001{s}Forearm",
+        chain: &[
+            ("Bip001{s}ForeTwist", 0.50),
+            ("Bip001{s}ForeTwist1", 0.85),
+        ],
+    },
+    TwistRule {
+        kind: TwistKind::Follow,
+        driver: "Bip001{s}Foot",
+        other: "Bip001{s}Calf",
+        chain: &[("Bip001_{s}_CalfTwist", 0.50)],
+    },
+];
+
+fn apply_twist_bones(skeleton: &Skeleton, local: &mut [Vec<Mat4>], keyed: &HashSet<&str>) {
+    let frames = local.len();
+    for rule in TWIST_RULES {
+        for side in ["L", "R"] {
+            let driver = rule.driver.replace("{s}", side);
+            let other = rule.other.replace("{s}", side);
+            let (&Some(&d), &Some(&o)) =
+                (&skeleton.index.get(&driver), &skeleton.index.get(&other))
+            else {
+                continue;
+            };
+            let chain: Vec<(String, f64)> = rule
+                .chain
+                .iter()
+                .map(|(tpl, frac)| (tpl.replace("{s}", side), *frac))
+                .filter(|(n, _)| skeleton.index.contains_key(n) && !keyed.contains(n.as_str()))
+                .collect();
+            if chain.is_empty() {
+                continue;
+            }
+
+            let l0 = mat4_rot(&skeleton.local_bind[d]);
+            let l0_t = mat3_transpose(&l0);
+            let (segment, axis_world) = match rule.kind {
+                TwistKind::Counter => (
+                    d,
+                    vec3_sub(mat4_trans(&skeleton.bind[o]), mat4_trans(&skeleton.bind[d])),
+                ),
+                TwistKind::Follow => (
+                    o,
+                    vec3_sub(mat4_trans(&skeleton.bind[d]), mat4_trans(&skeleton.bind[o])),
+                ),
+            };
+            let seg_bind_rot_t = mat3_transpose(&mat4_rot(&skeleton.bind[segment]));
+            let axis = vec3_normalize(crate::math::mat3_mul_vec3(&seg_bind_rot_t, axis_world));
+
+            let mut phi = Vec::with_capacity(frames);
+            for f in 0..frames {
+                let ld = mat4_rot(&local[f][d]);
+                let rel = match rule.kind {
+                    TwistKind::Counter => mat3_mul(&l0_t, &ld),
+                    TwistKind::Follow => mat3_mul(&ld, &l0_t),
+                };
+                let mut q = mat3_to_quat(&rel);
+                if q[3] < 0.0 {
+                    q = [-q[0], -q[1], -q[2], -q[3]];
+                }
+                let proj = vec3_dot([q[0], q[1], q[2]], axis);
+                phi.push(2.0 * proj.atan2(q[3]));
+            }
+            unwrap_angles(&mut phi);
+
+            let mut applied: HashMap<usize, Vec<f64>> = HashMap::new();
+            applied.insert(segment, vec![0.0; frames]);
+
+            for (name, fraction) in chain {
+                let j = skeleton.index[&name];
+                let parent = skeleton.parents[j];
+                if parent < 0 {
+                    continue;
+                }
+                let p_idx = parent as usize;
+                let Some(parent_applied) = applied.get(&p_idx).cloned() else {
+                    continue;
+                };
+                let p_bind_rot_t = mat3_transpose(&mat4_rot(&skeleton.bind[p_idx]));
+                let axis_in_parent = crate::math::mat3_mul_vec3(&p_bind_rot_t, axis_world);
+                let lb_rot = mat4_rot(&skeleton.local_bind[j]);
+                let mut want = Vec::with_capacity(frames);
+
+                for f in 0..frames {
+                    let w = fraction * phi[f];
+                    want.push(w);
+                    let delta = w - parent_applied[f];
+                    let r_delta = rotations_about(axis_in_parent, delta);
+                    let final_r = mat3_mul(&r_delta, &lb_rot);
+                    let trans = mat4_trans(&local[f][j]);
+                    local[f][j] = mat4_from_rt(&final_r, trans);
+                }
+                applied.insert(j, want);
+            }
+        }
+    }
+}

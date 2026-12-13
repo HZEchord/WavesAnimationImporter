@@ -1,0 +1,1222 @@
+use crate::embedded;
+use crate::face_morph;
+use crate::math::{mat4_inv_affine, mat4_mul, Mat4};
+use crate::skeleton::{Clip, PropBinding, PropDef, SectionDef, Skeleton, DRIVEN_PREFIX};
+use anyhow::{bail, Context, Result};
+use rayon::prelude::*;
+use serde::Deserialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+
+pub const MODE_REPLACE: u32 = 1;
+pub const MODE_FOLLOW_ANCHOR: u32 = 5;
+pub const MODE_PROP: u32 = 6;
+pub const MODE_CONST: u32 = 7;
+pub const NO_SLOT: u32 = 0xFFFF_FFFF;
+pub const MAX_ENTRIES: usize = 341;
+pub const MAX_SLOTS: usize = 9;
+pub const COMPACT_THRESHOLD_FRAMES: usize = 900;
+pub const MOD_NAME: &str = "WuWaBodyAnim";
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PoseEntry {
+    pub m: [f32; 12],
+    pub bone: u32,
+    pub weight: f32,
+    pub mode: u32,
+    pub anchor: u32,
+    pub pivot: [f32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<PoseEntry>() == 80);
+
+impl PoseEntry {
+    pub fn as_bytes(entries: &[PoseEntry]) -> &[u8] {
+        unsafe {
+            std::slice::from_raw_parts(
+                entries.as_ptr() as *const u8,
+                std::mem::size_of_val(entries),
+            )
+        }
+    }
+}
+
+pub struct LayoutEntry {
+    pub local: u32,
+    pub source_bone: usize,
+    pub mode: u32,
+    pub anchor_local: u32,
+    pub pivot: [f32; 3],
+}
+
+pub fn section_layout(skeleton: &Skeleton, section: &SectionDef) -> Result<Vec<LayoutEntry>> {
+    let mut to_skel: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut to_local: HashMap<usize, u32> = HashMap::new();
+    for (k, &v) in &section.local_to_skeleton {
+        let loc: u32 = k
+            .parse()
+            .with_context(|| format!("invalid local_to_skeleton key {k}"))?;
+        to_skel.insert(loc, v);
+        to_local.insert(v, loc);
+    }
+
+    let mut layout = Vec::with_capacity(to_skel.len());
+    for (local, bone) in to_skel {
+        let mut mode = MODE_REPLACE;
+        let mut anchor_local = skeleton
+            .anchor_slots
+            .get(&bone)
+            .map(|&s| s as u32)
+            .unwrap_or(NO_SLOT);
+        if !skeleton.custom_mesh && !skeleton.names[bone].starts_with(DRIVEN_PREFIX) {
+            let anchor = skeleton.anchor_of(bone);
+            if anchor >= 0 {
+                if let Some(&al) = to_local.get(&(anchor as usize)) {
+                    mode = MODE_FOLLOW_ANCHOR;
+                    anchor_local = al;
+                }
+            }
+        }
+        let b = &skeleton.bind[bone];
+        layout.push(LayoutEntry {
+            local,
+            source_bone: bone,
+            mode,
+            anchor_local,
+            pivot: [b[0][3] as f32, b[1][3] as f32, b[2][3] as f32],
+        });
+    }
+
+    if layout.len() > MAX_ENTRIES {
+        bail!(
+            "區段 {} 有 {} 根骨頭，超過上限 {}",
+            section.section,
+            layout.len(),
+            MAX_ENTRIES
+        );
+    }
+    Ok(layout)
+}
+
+#[inline]
+fn mat4_to_f32_row12(m: &Mat4) -> [f32; 12] {
+    [
+        m[0][0] as f32,
+        m[0][1] as f32,
+        m[0][2] as f32,
+        m[0][3] as f32,
+        m[1][0] as f32,
+        m[1][1] as f32,
+        m[1][2] as f32,
+        m[1][3] as f32,
+        m[2][0] as f32,
+        m[2][1] as f32,
+        m[2][2] as f32,
+        m[2][3] as f32,
+    ]
+}
+
+pub fn pack_section(skin: &[Vec<Mat4>], layout: &[LayoutEntry]) -> Vec<u8> {
+    let frames = skin.len();
+    let count = layout.len();
+    let mut out = Vec::with_capacity(frames * count);
+    for frame_mats in skin {
+        for e in layout {
+            out.push(PoseEntry {
+                m: mat4_to_f32_row12(&frame_mats[e.source_bone]),
+                bone: e.local,
+                weight: 1.0,
+                mode: e.mode,
+                anchor: e.anchor_local,
+                pivot: [e.pivot[0], e.pivot[1], e.pivot[2], 0.0],
+            });
+        }
+    }
+    PoseEntry::as_bytes(&out).to_vec()
+}
+
+pub fn pack_prop(skeleton: &Skeleton, skin: &[Vec<Mat4>], prop: &PropBinding) -> Vec<u8> {
+    let frames = skin.len();
+    let count = 1 + prop.bone_count;
+    let k = &skeleton.bind[prop.socket];
+    let k_inv = mat4_inv_affine(k);
+    let k_inv_12 = mat4_to_f32_row12(&k_inv);
+
+    let anchor_bind = &skeleton.bind[prop.anchor];
+    let ab_t = [anchor_bind[0][3], anchor_bind[1][3], anchor_bind[2][3]];
+    let piv_vec = [
+        (k_inv[0][0] * ab_t[0] + k_inv[0][1] * ab_t[1] + k_inv[0][2] * ab_t[2] + k_inv[0][3])
+            as f32,
+        (k_inv[1][0] * ab_t[0] + k_inv[1][1] * ab_t[1] + k_inv[1][2] * ab_t[2] + k_inv[1][3])
+            as f32,
+        (k_inv[2][0] * ab_t[0] + k_inv[2][1] * ab_t[1] + k_inv[2][2] * ab_t[2] + k_inv[2][3])
+            as f32,
+        0.0,
+    ];
+    let anchor_slot = skeleton.anchor_slots[&prop.anchor] as u32;
+
+    let mut out = Vec::with_capacity(frames * count);
+    for frame_mats in skin {
+        out.push(PoseEntry {
+            m: k_inv_12,
+            bone: 0,
+            weight: 1.0,
+            mode: MODE_CONST,
+            anchor: anchor_slot,
+            pivot: [0.0; 4],
+        });
+        let prop_mat = mat4_to_f32_row12(&mat4_mul(&frame_mats[prop.anchor], k));
+        for bi in 0..(count - 1) {
+            out.push(PoseEntry {
+                m: prop_mat,
+                bone: bi as u32,
+                weight: 1.0,
+                mode: MODE_PROP,
+                anchor: anchor_slot,
+                pivot: piv_vec,
+            });
+        }
+    }
+    PoseEntry::as_bytes(&out).to_vec()
+}
+
+pub fn compact_skin_and_clip(
+    skin: Vec<Vec<Mat4>>,
+    clip: &Clip,
+    compact: bool,
+) -> (Vec<Vec<Mat4>>, Clip) {
+    if !compact || skin.len() <= COMPACT_THRESHOLD_FRAMES || clip.fps < 24.0 {
+        return (skin, clip.clone());
+    }
+    let stride = 2usize;
+    let sub: Vec<Vec<Mat4>> = skin.into_iter().step_by(stride).collect();
+    let n_sub = sub.len();
+    let mut slim = clip.clone();
+    slim.frame_count = n_sub;
+    slim.fps = clip.fps / stride as f64;
+    if !slim.morphs.is_empty() {
+        for vals in slim.morphs.values_mut() {
+            *vals = vals.iter().copied().step_by(stride).take(n_sub).collect();
+        }
+    }
+    if let Some(gy) = &slim.gaze_yaw {
+        slim.gaze_yaw = Some(gy.iter().copied().step_by(stride).take(n_sub).collect());
+    }
+    (sub, slim)
+}
+
+pub fn write_atomic(path: &Path, payload: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp_name = format!(
+        "{}.tmp",
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("out")
+    );
+    let tmp = path.with_file_name(tmp_name);
+    fs::write(&tmp, payload)?;
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn fmt_fps(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 && v.abs() < 1e12 {
+        return format!("{}", v.round() as i64);
+    }
+    let s = format!("{v:.6}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    s.to_string()
+}
+
+#[derive(Debug, Deserialize)]
+struct HostsRoot {
+    hosts: HashMap<String, HostProfile>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HostProfile {
+    vb0_hash: String,
+    blend_stride: usize,
+    #[serde(default)]
+    skip_vb0_hashes: Vec<String>,
+    #[serde(default)]
+    props: Vec<PropDef>,
+    #[serde(default)]
+    shared_textures: HashMap<String, HostTexSlot>,
+    sections: Vec<HostSection>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HostTexSlot {
+    role: String,
+    format: String,
+    dhash: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct HostSection {
+    section: usize,
+    kind: String,
+    material: String,
+    first_index: usize,
+    index_count: usize,
+    #[serde(default)]
+    textures: Vec<HostTexSlot>,
+}
+
+fn load_host_profile(skeleton: &Skeleton) -> Result<HostProfile> {
+    let raw = if let Some(md) = &skeleton.mesh_dir {
+        let candidate = md.parent().and_then(|p| p.parent()).map(|p| p.join("hosts.json"));
+        if let Some(cp) = candidate.filter(|p| p.is_file()) {
+            fs::read_to_string(&cp)?
+        } else {
+            embedded::hosts_json()?
+        }
+    } else {
+        embedded::hosts_json()?
+    };
+    let mut root: HostsRoot = serde_json::from_str(&raw)?;
+    let host_id = if skeleton.host_id.is_empty() {
+        "yangyang"
+    } else {
+        &skeleton.host_id
+    };
+    root.hosts
+        .remove(host_id)
+        .with_context(|| format!("hosts.json 找不到宿主定義：{host_id}"))
+}
+
+fn route_primitives_to_host<'a>(
+    primitives: &'a [SectionDef],
+    host: &HostProfile,
+) -> BTreeMap<usize, Vec<&'a SectionDef>> {
+    let mut by_kind: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut routed: BTreeMap<usize, Vec<&'a SectionDef>> = BTreeMap::new();
+    for sec in &host.sections {
+        by_kind.entry(sec.kind.as_str()).or_default().push(sec.section);
+        routed.insert(sec.section, Vec::new());
+    }
+    let find_slot = |cands: &[&str]| -> Option<usize> {
+        for k in cands {
+            if let Some(list) = by_kind.get(k) {
+                if let Some(&first) = list.first() {
+                    return Some(first);
+                }
+            }
+        }
+        None
+    };
+
+    for prim in primitives {
+        let slot = match prim.kind.as_str() {
+            "hidden" | "star" => None,
+            "bangs" => find_slot(&["bangs", "hair"]),
+            "hair" => find_slot(&["hair", "bangs"]),
+            "face" => find_slot(&["face"]),
+            "eye" => find_slot(&["eye"]),
+            "down" => find_slot(&["down", "up"]),
+            "cloth" => find_slot(&["body", "up", "down"]),
+            "alpha" => find_slot(&["up", "body", "down"]),
+            _ => find_slot(&["up", "body", "down"]),
+        };
+        if let Some(s) = slot {
+            routed.get_mut(&s).unwrap().push(prim);
+        }
+    }
+    routed
+}
+
+fn mod_ini_head(
+    mod_name: &str,
+    target_vb0: &str,
+    clip_name: &str,
+    frames: usize,
+    fps_str: &str,
+    loop_flag: u8,
+    cb_hash: &str,
+) -> String {
+    format!(
+        "; ==============================================================================
+; {mod_name} - 鳴潮全身動畫播放模組（純 DX11 渲染層骨骼緩衝區覆寫）
+; TARGET_VB0 = {target_vb0}
+; 本檔由 WuWaAnimationImporter 產生，請勿手改；重新烘焙會整份覆寫。
+; 動畫：{clip_name}　幀數：{frames}　fps：{fps_str}
+; F7 = 開關動畫／角色替換　F5 = 從頭播放　Alt+數字鍵盤 1–9 = 動作槽位　Alt+PgDn/PgUp = 下一個／上一個槽位　Alt+↑/↓ = 加減速
+; ==============================================================================
+
+namespace = {mod_name}
+
+[Constants]
+global $body_anim_enabled = 1
+global $hide_host = 0
+global $blend_weight = 1.0
+global $override_count = 0
+global $anim_frames = {frames}
+global $anim_fps = {fps_str}
+global $anim_loop = {loop_flag}
+global $anim_start = 0
+global $anim_base = 0
+global $anim_speed = 1.0
+global $anim_slot = 1
+global $pose_actor = 0
+global $place_right = 0.0
+global $place_forward = 0.0
+global $place_up = 0.0
+global $place_yaw = 0.0
+global $active_cb4_patched = 0
+global $active_cb3_patched = 0
+
+[KeyToggleBodyAnim_F7]
+Key = no_modifiers VK_F7
+type = cycle
+$body_anim_enabled = 0, 1
+
+; Ctrl+Alt+Insert = 第一人稱零遮擋（隱藏主控網格與武器掛件，生成的角色仍照常顯示）
+[KeyToggleHideHost]
+Key = CTRL ALT VK_INSERT
+type = cycle
+$hide_host = 0, 1
+
+[KeyRestartBodyAnim_F5]
+Key = no_modifiers VK_F5
+run = CommandList_RestartBodyAnim
+
+[CommandList_RestartBodyAnim]
+$anim_base = 0
+$anim_start = time
+
+; 變速時先把已播放的幀數存進 $anim_base，畫面才不會跳
+[KeySpeedUp]
+Key = NO_CTRL ALT VK_UP
+run = CommandList_SpeedUp
+
+[KeySpeedDown]
+Key = NO_CTRL ALT VK_DOWN
+run = CommandList_SpeedDown
+
+[CommandList_SpeedUp]
+if $anim_speed < 1.95
+    $anim_base = $anim_base + (time - $anim_start) * $anim_fps * $anim_speed
+    $anim_start = time
+    $anim_speed = $anim_speed + 0.1
+endif
+
+[CommandList_SpeedDown]
+if $anim_speed > 0.55
+    $anim_base = $anim_base + (time - $anim_start) * $anim_fps * $anim_speed
+    $anim_start = time
+    $anim_speed = $anim_speed - 0.1
+endif
+
+[ResourceActivePose]
+
+[ResourcePatchedBoneRW]
+type = RWBuffer
+format = R32G32B32A32_FLOAT
+array = 1024
+
+[ResourceSavedAnchorsRW]
+type = RWBuffer
+format = R32G32B32A32_FLOAT
+array = 48
+
+[ResourcePatchedBoneCB4]
+[ResourcePatchedBoneCB3]
+[ResourceOrigCB4]
+[ResourceOrigCB3]
+
+[TextureOverride_MarkBoneDataCB]
+hash = {cb_hash}
+match_priority = 0
+filter_index = 3382.7777
+
+"
+    )
+}
+
+const MOD_INI_TAIL: &str = "[CommandList_ApplyBodyPose]
+$active_cb4_patched = 0
+$active_cb3_patched = 0
+local $bak_x = x
+local $bak_y = y
+local $bak_y1 = y1
+local $bak_z1 = z1
+local $bak_w1 = w1
+local $bak_x2 = x2
+local $bak_y2 = y2
+local $bak_z2 = z2
+local $bak_w2 = w2
+CheckTextureOverride = vs-cb3
+CheckTextureOverride = vs-cb4
+
+if vs-cb4 == 3382.7777
+    ResourceOrigCB4 = ref vs-cb4
+    cs-cb8 = ref vs-cb4
+    cs-u0 = ref ResourcePatchedBoneRW
+    cs-u1 = ref ResourceSavedAnchorsRW
+    cs-t100 = ref ResourceActivePose
+    x = $blend_weight
+    y = $override_count
+    y1 = $anim_base + (time - $anim_start) * $anim_fps * $anim_speed
+    z1 = $anim_frames
+    w1 = $anim_loop
+    x2 = 0 - $place_right
+    y2 = $place_forward
+    z2 = $place_up
+    w2 = $place_yaw
+; @ACTOR_PARAMS
+    run = CustomShaderBodyPose
+    ResourcePatchedBoneCB4 = copy ResourcePatchedBoneRW
+    vs-cb4 = ref ResourcePatchedBoneCB4
+    $active_cb4_patched = 1
+endif
+
+if vs-cb3 == 3382.7777
+    ResourceOrigCB3 = ref vs-cb3
+    cs-cb8 = ref vs-cb3
+    cs-u0 = ref ResourcePatchedBoneRW
+    cs-u1 = ref ResourceSavedAnchorsRW
+    cs-t100 = ref ResourceActivePose
+    x = $blend_weight
+    y = $override_count
+    y1 = $anim_base + (time - $anim_start) * $anim_fps * $anim_speed
+    z1 = $anim_frames
+    w1 = $anim_loop
+    x2 = 0 - $place_right
+    y2 = $place_forward
+    z2 = $place_up
+    w2 = $place_yaw
+; @ACTOR_PARAMS
+    run = CustomShaderBodyPose
+    ResourcePatchedBoneCB3 = copy ResourcePatchedBoneRW
+    vs-cb3 = ref ResourcePatchedBoneCB3
+    $active_cb3_patched = 1
+endif
+
+x = $bak_x
+y = $bak_y
+y1 = $bak_y1
+z1 = $bak_z1
+w1 = $bak_w1
+x2 = $bak_x2
+y2 = $bak_y2
+z2 = $bak_z2
+w2 = $bak_w2
+cs-cb8 = null
+cs-u0 = null
+cs-u1 = null
+cs-t100 = null
+
+[CommandList_RestoreBodyCBs]
+if $active_cb4_patched == 1
+    vs-cb4 = ref ResourceOrigCB4
+    $active_cb4_patched = 0
+endif
+if $active_cb3_patched == 1
+    vs-cb3 = ref ResourceOrigCB3
+    $active_cb3_patched = 0
+endif
+
+[CustomShaderBodyPose]
+cs = Shaders/BodyPoseOverride.hlsl
+vs = null
+ps = null
+hs = null
+ds = null
+gs = null
+dispatch = 1, 1, 1
+";
+
+fn mod_ini_custom_mesh(blend_stride: usize) -> String {
+    format!(
+        "[ResourceBypassIB]
+[ResourceBypassVB0]
+[ResourceBypassVB1]
+[ResourceBypassVB2]
+[ResourceBypassVB3]
+[ResourceBypassVB4]
+[ResourceBypassVB6]
+
+[ResourceCustomIndexBuffer]
+type = Buffer
+format = DXGI_FORMAT_R32_UINT
+stride = 12
+filename = Meshes/Index.buf
+
+[ResourceCustomPositionBuffer]
+type = Buffer
+format = DXGI_FORMAT_R32G32B32_FLOAT
+stride = 12
+filename = Meshes/Position.buf
+
+[ResourceCustomVectorBuffer]
+type = Buffer
+format = DXGI_FORMAT_R8G8B8A8_SNORM
+stride = 8
+filename = Meshes/Vector.buf
+
+[ResourceCustomTexcoordBuffer]
+type = Buffer
+format = DXGI_FORMAT_R16G16_FLOAT
+stride = 16
+filename = Meshes/Texcoord.buf
+
+[ResourceCustomColorBuffer]
+type = Buffer
+format = DXGI_FORMAT_R8G8B8A8_UNORM
+stride = 4
+filename = Meshes/Color.buf
+
+[ResourceCustomBlendBuffer]
+type = Buffer
+format = DXGI_FORMAT_R8G8B8A8_UINT
+stride = {blend_stride}
+filename = Meshes/Blend.buf
+
+[CommandList_OverrideCustomMesh]
+ResourceBypassIB = ref ib
+ResourceBypassVB0 = ref vb0
+ResourceBypassVB1 = ref vb1
+ResourceBypassVB2 = ref vb2
+ResourceBypassVB3 = ref vb3
+ResourceBypassVB4 = ref vb4
+ResourceBypassVB6 = ref vb6
+; @CUSTOM_FACE_MORPH
+ib = ResourceCustomIndexBuffer
+vb0 = ResourceCustomPositionBuffer
+vb1 = ResourceCustomVectorBuffer
+vb2 = ResourceCustomTexcoordBuffer
+vb3 = ResourceCustomColorBuffer
+vb4 = ResourceCustomBlendBuffer
+vb6 = null
+
+[CommandList_CleanupCustomMesh]
+ib = ref ResourceBypassIB
+vb0 = ref ResourceBypassVB0
+vb1 = ref ResourceBypassVB1
+vb2 = ref ResourceBypassVB2
+vb3 = ref ResourceBypassVB3
+vb4 = ref ResourceBypassVB4
+vb6 = ref ResourceBypassVB6
+ResourceBypassIB = null
+ResourceBypassVB0 = null
+ResourceBypassVB1 = null
+ResourceBypassVB2 = null
+ResourceBypassVB3 = null
+ResourceBypassVB4 = null
+ResourceBypassVB6 = null
+run = RestoreInitialTextures
+
+"
+    )
+}
+
+pub struct BakedSlotMeta {
+    pub frames: usize,
+    pub fps: f64,
+    pub loop_anim: bool,
+    pub name: String,
+}
+
+fn morph_weights_bytes(clip: &Clip) -> Vec<u8> {
+    let w = face_morph::build_morph_weights(
+        clip,
+        clip.frame_count,
+        clip.fps,
+        true,
+        clip.gaze_yaw.as_deref(),
+        clip.gentle_smile,
+    );
+    unsafe {
+        std::slice::from_raw_parts(w.as_ptr() as *const u8, std::mem::size_of_val(w.as_slice()))
+            .to_vec()
+    }
+}
+
+fn slot_cycle_ini(order: &[usize]) -> String {
+    let mut out = Vec::new();
+    for (key, vk, step) in [("Next", "VK_NEXT", 1_isize), ("Prev", "VK_PRIOR", -1_isize)] {
+        out.push(format!("[KeySlot{key}]"));
+        out.push(format!("Key = NO_CTRL ALT {vk}"));
+        out.push(format!("run = CommandList_Slot{key}"));
+        out.push(String::new());
+        out.push(format!("[CommandList_Slot{key}]"));
+        out.push("local $cur = $anim_slot".to_string());
+        let len = order.len() as isize;
+        for (i, &slot) in order.iter().enumerate() {
+            let next_idx = ((i as isize + step).rem_euclid(len)) as usize;
+            out.push(format!("if $cur == {slot}"));
+            out.push(format!("    run = CommandList_PlaySlot{}", order[next_idx]));
+            out.push("endif".to_string());
+        }
+        out.push(String::new());
+    }
+    format!("{}\n", out.join("\n"))
+}
+
+pub fn bake_slots_to_mod(
+    skeleton: &Skeleton,
+    clips: &BTreeMap<usize, Clip>,
+    mod_dir: &Path,
+    cb_hash: &str,
+    spring: bool,
+    mod_name: &str,
+    compact: bool,
+    host_anim_enabled: bool,
+) -> Result<BTreeMap<usize, BakedSlotMeta>> {
+    if clips.is_empty() || clips.keys().any(|&k| !(1..=MAX_SLOTS).contains(&k)) {
+        bail!("槽位必須是 1–{MAX_SLOTS}，且至少要有一個");
+    }
+
+    let slot_list: Vec<(usize, &Clip)> = clips.iter().map(|(&k, v)| (k, v)).collect();
+    let computed: Vec<(usize, Vec<Vec<Mat4>>, Clip)> = slot_list
+        .par_iter()
+        .map(|&(slot, clip)| {
+            let skin = skeleton.skin_matrices(clip, spring);
+            let (skin_c, clip_c) = compact_skin_and_clip(skin, clip, compact);
+            (slot, skin_c, clip_c)
+        })
+        .collect();
+
+    let mut skin_by_slot: BTreeMap<usize, (Vec<Vec<Mat4>>, Clip)> = BTreeMap::new();
+    for (slot, s, c) in computed {
+        skin_by_slot.insert(slot, (s, c));
+    }
+
+    for sub in ["Buffers", "Meshes", "Textures"] {
+        let p = mod_dir.join(sub);
+        if p.is_dir() {
+            fs::remove_dir_all(&p)?;
+        }
+    }
+    write_atomic(
+        &mod_dir.join("Shaders").join("BodyPoseOverride.hlsl"),
+        embedded::body_pose_hlsl()?.as_bytes(),
+    )?;
+
+    let order: Vec<usize> = skin_by_slot.keys().copied().collect();
+    let first = order[0];
+
+    let (first_skin, first_clip) = &skin_by_slot[&first];
+    let mut resource_names: Vec<String> = Vec::new();
+    let mut has_main_morph = false;
+
+    let mut ini = if !skeleton.custom_mesh {
+        let mut s = mod_ini_head(
+            mod_name,
+            &skeleton.vb0_hash,
+            &first_clip.name,
+            first_clip.frame_count,
+            &fmt_fps(first_clip.fps),
+            u8::from(first_clip.loop_anim),
+            cb_hash,
+        );
+        for sec in &skeleton.sections {
+            let layout = section_layout(skeleton, sec)?;
+            let payload = pack_section(first_skin, &layout);
+            let sid = sec.section;
+            write_atomic(
+                &mod_dir.join("Buffers").join(format!("Pose_Section{sid}.buf")),
+                &payload,
+            )?;
+            let rname = format!("Section{sid}");
+            resource_names.push(rname);
+            s.push_str(&format!(
+                "[ResourcePose_Section{sid}]
+type = StructuredBuffer
+stride = 80
+filename = Buffers/Pose_Section{sid}.buf
+
+; {mat}
+[TextureOverride_Body_Section{sid}]
+hash = {vb0}
+match_first_index = {fi}
+match_index_count = {ic}
+; @PARTNERS_FULL {sid}
+if $hide_host == 1
+    handling = skip
+else
+    if $body_anim_enabled == 1
+        $override_count = {cnt}
+        ResourceActivePose = ref ResourcePose_Section{sid}
+        run = CommandList_ApplyBodyPose
+        post run = CommandList_RestoreBodyCBs
+    endif
+endif
+
+",
+                mat = sec.material,
+                vb0 = skeleton.vb0_hash,
+                fi = sec.first_index,
+                ic = sec.index_count,
+                cnt = layout.len()
+            ));
+        }
+
+        for (pid, prop) in skeleton.props.iter().enumerate() {
+            let payload = pack_prop(skeleton, first_skin, prop);
+            write_atomic(
+                &mod_dir.join("Buffers").join(format!("Pose_Prop{pid}.buf")),
+                &payload,
+            )?;
+            resource_names.push(format!("Prop{pid}"));
+            s.push_str(&format!(
+                "[ResourcePose_Prop{pid}]
+type = StructuredBuffer
+stride = 80
+filename = Buffers/Pose_Prop{pid}.buf
+
+; 掛件：{pname}（掛點 {socket}）
+[TextureOverride_Body_Prop{pid}]
+hash = {vb0}
+if $hide_host == 1
+    handling = skip
+else
+    if $body_anim_enabled == 1
+        $override_count = {cnt}
+        ResourceActivePose = ref ResourcePose_Prop{pid}
+        run = CommandList_ApplyBodyPose
+        post run = CommandList_RestoreBodyCBs
+    endif
+endif
+
+",
+                pname = prop.name,
+                socket = prop.socket_bone,
+                vb0 = prop.vb0_hash,
+                cnt = 1 + prop.bone_count
+            ));
+        }
+        s.push_str(MOD_INI_TAIL);
+        s
+    } else {
+        let mesh_dir = skeleton
+            .mesh_dir
+            .as_ref()
+            .filter(|d| d.is_dir())
+            .context("找不到自訂角色網格目錄")?;
+        let host = load_host_profile(skeleton)?;
+        let host_vb0 = &host.vb0_hash;
+        let blend_stride = host.blend_stride;
+        for sub in ["Buffers", "Meshes", "Textures"] {
+            fs::create_dir_all(mod_dir.join(sub))?;
+        }
+        for buf_name in [
+            "Index.buf",
+            "Position.buf",
+            "Vector.buf",
+            "Texcoord.buf",
+            "Color.buf",
+        ] {
+            fs::copy(mesh_dir.join(buf_name), mod_dir.join("Meshes").join(buf_name))?;
+        }
+        let blend_src = if blend_stride == 8 {
+            "Blend8.buf"
+        } else {
+            "Blend16.buf"
+        };
+        fs::copy(
+            mesh_dir.join(blend_src),
+            mod_dir.join("Meshes").join("Blend.buf"),
+        )?;
+
+        let m_count = face_morph::morph_vertex_count(Some(mesh_dir));
+        let mut head_text = mod_ini_head(
+            mod_name,
+            host_vb0,
+            &first_clip.name,
+            first_clip.frame_count,
+            &fmt_fps(first_clip.fps),
+            u8::from(first_clip.loop_anim),
+            cb_hash,
+        );
+        let mut custom_mesh_text = mod_ini_custom_mesh(blend_stride);
+        let mut face_morph_tail = String::new();
+
+        if m_count > 0 {
+            has_main_morph = true;
+            fs::copy(
+                mesh_dir.join("MorphIndices.buf"),
+                mod_dir.join("Meshes").join("MorphIndices.buf"),
+            )?;
+            fs::copy(
+                mesh_dir.join("MorphDeltas.buf"),
+                mod_dir.join("Meshes").join("MorphDeltas.buf"),
+            )?;
+            write_atomic(
+                &mod_dir.join("Shaders").join("FaceMorphOverride.hlsl"),
+                embedded::face_morph_hlsl()?.as_bytes(),
+            )?;
+            let m_payload = morph_weights_bytes(first_clip);
+            write_atomic(&mod_dir.join("Buffers").join("Morph_Main.buf"), &m_payload)?;
+            let pos_floats = fs::metadata(mesh_dir.join("Position.buf"))?.len() / 4;
+            let dispatch_groups = ((m_count + 63) / 64).max(64);
+            head_text = head_text.replace(
+                "global $pose_actor = 0",
+                "global $pose_actor = 0\nglobal $custom_pos_inited = 0",
+            );
+            custom_mesh_text = custom_mesh_text.replace(
+                "; @CUSTOM_FACE_MORPH",
+                "if $custom_pos_inited == 0\n\
+    ResourceCustomPosRW = copy ResourceCustomPositionBuffer\n\
+    $custom_pos_inited = 1\n\
+endif\n\
+ResourceActiveMorph = ref ResourceMorph_Main\n\
+run = CommandList_RunCustomFaceMorph",
+            );
+            face_morph_tail = format!(
+                "\n[ResourceActiveMorph]\n\n\
+[ResourceCustomBasePosFloat]\ntype = Buffer\nformat = DXGI_FORMAT_R32_FLOAT\nfilename = Meshes/Position.buf\n\n\
+[ResourceCustomMorphIndices]\ntype = Buffer\nformat = DXGI_FORMAT_R32_UINT\nfilename = Meshes/MorphIndices.buf\n\n\
+[ResourceCustomMorphDeltas]\ntype = Buffer\nformat = DXGI_FORMAT_R32G32B32A32_FLOAT\nfilename = Meshes/MorphDeltas.buf\n\n\
+[ResourceCustomPosRW]\ntype = RWBuffer\nformat = R32_FLOAT\narray = {pos_floats}\n\n\
+[ResourceMorph_Main]\ntype = Buffer\nformat = DXGI_FORMAT_R32G32B32A32_FLOAT\nfilename = Buffers/Morph_Main.buf\n\n\
+[CommandList_RunCustomFaceMorph]\n\
+local $bak_mz = z\nlocal $bak_my1 = y1\nlocal $bak_mz1 = z1\nlocal $bak_mw1 = w1\n\
+z = {m_count}\n\
+y1 = $anim_base + (time - $anim_start) * $anim_fps * $anim_speed\n\
+z1 = $anim_frames\nw1 = $anim_loop\n\
+cs-u0 = ref ResourceCustomPosRW\n\
+cs-t101 = ref ResourceCustomBasePosFloat\n\
+cs-t102 = ref ResourceCustomMorphIndices\n\
+cs-t103 = ref ResourceCustomMorphDeltas\n\
+cs-t104 = ref ResourceActiveMorph\n\
+run = CustomShaderFaceMorph\n\
+cs-u0 = null\ncs-t101 = null\ncs-t102 = null\ncs-t103 = null\ncs-t104 = null\n\
+z = $bak_mz\ny1 = $bak_my1\nz1 = $bak_mz1\nw1 = $bak_mw1\n\
+ResourceCustomPositionBuffer = copy ResourceCustomPosRW\n\n\
+[CustomShaderFaceMorph]\n\
+cs = Shaders/FaceMorphOverride.hlsl\n\
+vs = null\nps = null\nhs = null\nds = null\ngs = null\n\
+dispatch = {dispatch_groups}, 1, 1\n"
+            );
+        }
+
+        let routed = route_primitives_to_host(&skeleton.sections, &host);
+        let mut ini_parts = vec![head_text, custom_mesh_text];
+        let mut tex_res_map: HashMap<String, String> = HashMap::new();
+
+        let mut ensure_tex_resource = |dds_name: &str, parts: &mut Vec<String>| -> Result<String> {
+            if let Some(existing) = tex_res_map.get(dds_name) {
+                return Ok(existing.clone());
+            }
+            let res_name = format!("ResourceCustomTex{}", tex_res_map.len());
+            let src_dds = mesh_dir.join("Textures").join(dds_name);
+            fs::copy(&src_dds, mod_dir.join("Textures").join(dds_name)).with_context(|| {
+                format!("failed to copy texture {}", src_dds.display())
+            })?;
+            tex_res_map.insert(dds_name.to_string(), res_name.clone());
+            parts.push(format!("[{res_name}]\nfilename = Textures/{dds_name}\n\n"));
+            Ok(res_name)
+        };
+
+        let mut shared_skin_res = String::new();
+        if let Some(shared_skin) = host.shared_textures.get("skin_ramp") {
+            let mut skin_dds = if skeleton.shared_skin_dds.is_empty() {
+                "_fallback_skin.dds".to_string()
+            } else {
+                skeleton.shared_skin_dds.clone()
+            };
+            if !mesh_dir.join("Textures").join(&skin_dds).is_file() {
+                skin_dds = "_fallback_skin.dds".to_string();
+            }
+            shared_skin_res = ensure_tex_resource(&skin_dds, &mut ini_parts)?;
+            ini_parts.push(format!(
+                "[Filter_Shared_skin]\nmatch_format = {}\nmatch_dhash = {}\n\n",
+                shared_skin.format, shared_skin.dhash
+            ));
+        }
+
+        for hsec in &host.sections {
+            for (ti, ht) in hsec.textures.iter().enumerate() {
+                ini_parts.push(format!(
+                    "[Filter_H{}_T{}_{}]\nmatch_format = {}\nmatch_dhash = {}\n\n",
+                    hsec.section, ti, ht.role, ht.format, ht.dhash
+                ));
+            }
+        }
+
+        let mut prim_counts: HashMap<usize, usize> = HashMap::new();
+        let mut prim_layouts: HashMap<usize, Vec<LayoutEntry>> = HashMap::new();
+        for prims in routed.values() {
+            for &prim in prims {
+                let pid = prim.section;
+                let layout = section_layout(skeleton, prim)?;
+                let payload = pack_section(first_skin, &layout);
+                write_atomic(
+                    &mod_dir.join("Buffers").join(format!("Pose_Section{pid}.buf")),
+                    &payload,
+                )?;
+                prim_counts.insert(pid, layout.len());
+                prim_layouts.insert(pid, layout);
+                resource_names.push(format!("Section{pid}"));
+                ini_parts.push(format!(
+                    "[ResourcePose_Section{pid}]\ntype = StructuredBuffer\nstride = 80\nfilename = Buffers/Pose_Section{pid}.buf\n\n"
+                ));
+            }
+        }
+
+        let mut seen_hashes = HashSet::new();
+        let mut skip_hashes = Vec::new();
+        for h in host
+            .skip_vb0_hashes
+            .iter()
+            .chain(host.props.iter().map(|p| &p.vb0_hash))
+        {
+            if seen_hashes.insert(h.clone()) {
+                skip_hashes.push(h.clone());
+            }
+        }
+        for (si, shash) in skip_hashes.iter().enumerate() {
+            ini_parts.push(format!(
+                "[TextureOverride_SkipHostAttachment{si}]\nhash = {shash}\nif $body_anim_enabled == 1\n    handling = skip\nendif\n\n"
+            ));
+        }
+
+        for hsec in &host.sections {
+            let hs = hsec.section;
+            let prims = &routed[&hs];
+            if prims.is_empty() {
+                ini_parts.push(format!(
+                    "; Host Section {hs}: {} (hidden)\n\
+[TextureOverride_Body_HostSection{hs}]\n\
+hash = {host_vb0}\n\
+match_first_index = {}\n\
+match_index_count = {}\n\
+if $body_anim_enabled == 1\n\
+    handling = skip\n\
+; @PARTNERS_FULL {hs}\n\
+endif\n\n",
+                    hsec.material, hsec.first_index, hsec.index_count
+                ));
+                continue;
+            }
+            let mats_joined: Vec<&str> = prims.iter().map(|p| p.material.as_str()).collect();
+            let mut lines = vec![
+                format!("; Host Section {hs}: {} -> {}", hsec.material, mats_joined.join(", ")),
+                format!("[TextureOverride_Body_HostSection{hs}]"),
+                format!("hash = {host_vb0}"),
+                format!("match_first_index = {}", hsec.first_index),
+                format!("match_index_count = {}", hsec.index_count),
+                "if $body_anim_enabled == 1".to_string(),
+                "    handling = skip".to_string(),
+                "    run = SnapshotInitialTextures".to_string(),
+                "    run = CommandList_OverrideCustomMesh".to_string(),
+            ];
+            if !shared_skin_res.is_empty() {
+                lines.push(format!("    ps-t[Filter_Shared_skin] = ref {shared_skin_res}"));
+            }
+            lines.push("; @PRIMARY_BEGIN".to_string());
+            for &prim in prims {
+                let pid = prim.section;
+                lines.push(format!("    ; Draw {}", prim.material));
+                for (ti, ht) in hsec.textures.iter().enumerate() {
+                    let role = &ht.role;
+                    let mut dds_name = prim
+                        .textures
+                        .get(role)
+                        .cloned()
+                        .unwrap_or_else(|| format!("_fallback_{role}.dds"));
+                    if !mesh_dir.join("Textures").join(&dds_name).is_file() {
+                        dds_name = format!("_fallback_{role}.dds");
+                    }
+                    let res_name = ensure_tex_resource(&dds_name, &mut ini_parts)?;
+                    lines.push(format!("    ps-t[Filter_H{hs}_T{ti}_{role}] = ref {res_name}"));
+                }
+                lines.push(format!("    $override_count = {}", prim_counts[&pid]));
+                lines.push(format!("    ResourceActivePose = ref ResourcePose_Section{pid}"));
+                lines.push("    run = CommandList_ApplyBodyPose".to_string());
+                lines.push(format!(
+                    "    drawindexed = {}, {}, 0",
+                    prim.index_count, prim.first_index
+                ));
+                lines.push("    run = CommandList_RestoreBodyCBs".to_string());
+            }
+            lines.push("; @PRIMARY_END".to_string());
+            lines.push(format!("; @PARTNERS_INNER {hs}"));
+            lines.push("    run = CommandList_CleanupCustomMesh".to_string());
+            lines.push("endif\n\n".to_string());
+            ini_parts.push(lines.join("\n"));
+        }
+        ini_parts.push(MOD_INI_TAIL.to_string());
+        if !face_morph_tail.is_empty() {
+            ini_parts.push(face_morph_tail);
+        }
+        ini_parts.concat()
+    };
+
+    let mut baked_meta = BTreeMap::new();
+    baked_meta.insert(
+        first,
+        BakedSlotMeta {
+            frames: first_clip.frame_count,
+            fps: first_clip.fps,
+            loop_anim: first_clip.loop_anim,
+            name: first_clip.name.clone(),
+        },
+    );
+
+    if order.len() > 1 {
+        let mut layouts_cache: HashMap<usize, Vec<LayoutEntry>> = HashMap::new();
+        for sec in &skeleton.sections {
+            layouts_cache.insert(sec.section, section_layout(skeleton, sec)?);
+        }
+
+        for &slot in &order[1..] {
+            let (slot_skin, slot_clip) = &skin_by_slot[&slot];
+            baked_meta.insert(
+                slot,
+                BakedSlotMeta {
+                    frames: slot_clip.frame_count,
+                    fps: slot_clip.fps,
+                    loop_anim: slot_clip.loop_anim,
+                    name: slot_clip.name.clone(),
+                },
+            );
+            for rname in &resource_names {
+                if let Some(sid_str) = rname.strip_prefix("Section") {
+                    let sid: usize = sid_str.parse()?;
+                    let layout = &layouts_cache[&sid];
+                    let payload = pack_section(slot_skin, layout);
+                    write_atomic(
+                        &mod_dir
+                            .join("Buffers")
+                            .join(format!("Pose_{rname}_S{slot}.buf")),
+                        &payload,
+                    )?;
+                } else if let Some(pid_str) = rname.strip_prefix("Prop") {
+                    let pid: usize = pid_str.parse()?;
+                    let payload = pack_prop(skeleton, slot_skin, &skeleton.props[pid]);
+                    write_atomic(
+                        &mod_dir
+                            .join("Buffers")
+                            .join(format!("Pose_{rname}_S{slot}.buf")),
+                        &payload,
+                    )?;
+                }
+            }
+            if has_main_morph {
+                let m_payload = morph_weights_bytes(slot_clip);
+                write_atomic(
+                    &mod_dir.join("Buffers").join(format!("Morph_Main_S{slot}.buf")),
+                    &m_payload,
+                )?;
+            }
+        }
+
+        let re_pose = regex::Regex::new(r"(?m)^([ \t]*)ResourceActivePose = ref ResourcePose_(\w+)$")?;
+        ini = re_pose
+            .replace_all(&ini, |caps: &regex::Captures| {
+                let indent = &caps[1];
+                let rname = &caps[2];
+                let mut lines = vec![caps[0].to_string()];
+                for &slot in &order[1..] {
+                    lines.push(format!("{indent}if $anim_slot == {slot}"));
+                    lines.push(format!("{indent}    ResourceActivePose = ref ResourcePose_{rname}_S{slot}"));
+                    lines.push(format!("{indent}endif"));
+                }
+                lines.join("\n")
+            })
+            .into_owned();
+
+        if has_main_morph {
+            let re_morph = regex::Regex::new(r"(?m)^([ \t]*)ResourceActiveMorph = ref ResourceMorph_Main$")?;
+            ini = re_morph
+                .replace_all(&ini, |caps: &regex::Captures| {
+                    let indent = &caps[1];
+                    let mut lines = vec![caps[0].to_string()];
+                    for &slot in &order[1..] {
+                        lines.push(format!("{indent}if $anim_slot == {slot}"));
+                        lines.push(format!("{indent}    ResourceActiveMorph = ref ResourceMorph_Main_S{slot}"));
+                        lines.push(format!("{indent}endif"));
+                    }
+                    lines.join("\n")
+                })
+                .into_owned();
+        }
+    }
+
+    let mut extra = String::new();
+    for &slot in &order[1..] {
+        for rname in &resource_names {
+            extra.push_str(&format!(
+                "[ResourcePose_{rname}_S{slot}]\ntype = StructuredBuffer\nstride = 80\nfilename = Buffers/Pose_{rname}_S{slot}.buf\n\n"
+            ));
+        }
+        if has_main_morph {
+            extra.push_str(&format!(
+                "[ResourceMorph_Main_S{slot}]\ntype = Buffer\nformat = DXGI_FORMAT_R32G32B32A32_FLOAT\nfilename = Buffers/Morph_Main_S{slot}.buf\n\n"
+            ));
+        }
+    }
+
+    for &slot in &order {
+        let meta = &baked_meta[&slot];
+        let fps_s = fmt_fps(meta.fps);
+        let loop_i = u8::from(meta.loop_anim);
+        if host_anim_enabled {
+            extra.push_str(&format!(
+                "[KeySlot{slot}]
+Key = ALT VK_NUMPAD{slot}
+run = CommandList_Slot{slot}
+
+; 槽位 {slot}：{}（正在播這個槽位時再按一次 = 停止，回到遊戲原本的樣子）
+[CommandList_Slot{slot}]
+if $anim_slot == {slot} && $body_anim_enabled == 1
+    $body_anim_enabled = 0
+else
+    run = CommandList_PlaySlot{slot}
+endif
+
+[CommandList_PlaySlot{slot}]
+$body_anim_enabled = 1
+$anim_slot = {slot}
+$anim_frames = {}
+$anim_fps = {fps_s}
+$anim_loop = {loop_i}
+$anim_base = 0
+$anim_start = time
+
+",
+                meta.name, meta.frames
+            ));
+        } else {
+            extra.push_str(&format!(
+                "[KeySlot{slot}]
+Key = ALT VK_NUMPAD{slot}
+run = CommandList_Slot{slot}
+
+; 槽位 {slot}：{}（主控維持遊戲原動作，僅切換生成／同框角色的動作槽位）
+[CommandList_Slot{slot}]
+run = CommandList_PlaySlot{slot}
+
+[CommandList_PlaySlot{slot}]
+$anim_slot = {slot}
+$anim_frames = {}
+$anim_fps = {fps_s}
+$anim_loop = {loop_i}
+$anim_base = 0
+$anim_start = time
+
+",
+                meta.name, meta.frames
+            ));
+        }
+    }
+    extra.push_str(&slot_cycle_ini(&order));
+
+    ini = ini.replace("global $anim_slot = 1", &format!("global $anim_slot = {first}"));
+    if !host_anim_enabled {
+        ini = ini.replace("global $body_anim_enabled = 1", "global $body_anim_enabled = 0");
+    }
+    let full_ini = format!("{ini}\n{extra}");
+    write_atomic(&mod_dir.join("mod.ini"), full_ini.as_bytes())?;
+    Ok(baked_meta)
+}
