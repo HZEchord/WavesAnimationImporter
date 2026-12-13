@@ -1,3 +1,13 @@
+## 1.0.0（2026-12-13）
+
+- **全量重寫為原生 Rust 單一執行檔（`WavesAnimationImporter.exe`）＋ Windows 10/11 WebView2 原生視窗**（移除 Python 3.13 / PySide6 / PyInstaller / Blender 4.2 全部外部執行時期相依）：
+  - **超緊湊打包與零非 OS DLL 相依**：透過靜態 CRT（`+crt-static`）、`opt-level = "z"`、`lto = "fat"`、`panic = "abort"` 與 `build.rs` gzip 內嵌 HLSL 著色器、基礎骨架設定及 `ui/index.html`，將原本 0.9.5 約 `154 MB`（ZIP `62.8 MB`）縮減為單一執行檔 **3.48 MB**（發布包 ZIP **1.75 MB**），`dumpbin /dependents` 驗證僅依賴 Windows OS 系統 DLL（無 `WebView2Loader.dll`、無 `vcruntime*.dll`）。
+  - **免 Blender 原生 FBX 與 VMD 解析**（`src/fbx.rs` / `src/vmd.rs` / `src/retarget.rs`）：以內建 `ufbx` 直接解析 FBX 動作與骨架並支援雙骨 Leg IK、1:1 身高配對與 16 通道 VMD 臉部表情／眼球視線。
+  - **多執行緒高速烘焙**（`src/bake.rs` / `src/physics.rs` / `src/group_bake.rs` / `src/paired.rs`）：實測 1800 幀烘焙由 Python 版 28.601s 縮短至 Rust 版 0.347s（約 82.4× 加速），9 組雙人程序化雙臂 IK 互動姿勢與物理模擬結果與原版一致。
+  - **免 FModel 遊戲 Pak 直讀與 WWMI Mod 匯入**（`src/pak_reader.rs` / `src/wwmi_mod_import.rs` / `src/fmodel_char.rs`）：原生實作 UE4 Pak VFS、Oodle 解壓、16-bit 權重轉換與向量化 BC7Prep 解碼。
+  - **原生 WebView2 雙視窗 GUI ＋ BGM 同步 ＋ Win32 對話框**（`src/gui.rs` / `ui/index.html` / `src/bgm.rs` / `src/preview.rs`）：完整保留 EAI 風格主啟動器（2D 拖曳站位雷達圖、3D Canvas 舞台預覽、Pak/WWMI Mod/首次設定精靈）與 `Alt+Num0` / `Ctrl+Alt+0` 無邊框置頂半透明遊戲懸浮面板。
+- **清理舊 Python 原始碼**：移除 `launcher/`、`config/` 與舊 Python 測試及打包腳本，保留本機 `userdata/`、`motions/` 與 `dist\WavesAnimationImporter\motions` NTFS 聯結。
+
 ## 0.9.5（2026-12-11）
 
 - **16 通道臉部表情、唱歌口型、自動自然眨眼與眼神視線系統**（`launcher/face_morph.py`、`mod/WuWaBodyAnim/Shaders/FaceMorphOverride.hlsl`、`launcher/vmd_motion.py`、`launcher/pak_reader.py`、`launcher/body_anim.py`、`launcher/group_bake.py`）：

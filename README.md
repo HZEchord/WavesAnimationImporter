@@ -4,19 +4,18 @@
 
 本工具只產生 [WWMI](https://github.com/SpectrumQT/WWMI) 模組檔案並複製到 `Mods` 資料夾，由顯示卡在繪圖時改寫骨骼。它不讀寫遊戲行程、不修改遊戲檔案、不送按鍵。
 
-目前版本：0.9.5。更新紀錄見 [docs/updateInfo.md](docs/updateInfo.md)。
+目前版本：1.0.0（原生 Rust + WebView2 單一執行檔架構）。更新紀錄見 [docs/updateInfo.md](docs/updateInfo.md)。
 
 ## 需要準備
 
-- Windows 10 或 11，64 位元。
-- [XXMI Launcher](https://github.com/SpectrumQT/XXMI-Launcher) 與它的 WWMI 套件，遊戲以 DirectX 11 啟動。沒有的話首次設定會幫你下載。
-- 從原始碼執行時需要 Python 3.13、PySide6、numpy、Pillow。打包版不需要。
-- 匯入 FBX 需要 [Blender 4.2 以上](https://www.blender.org/download/)。只匯入 VMD 不需要。沒有的話第一次匯入 FBX 時會詢問是否下載。
+- Windows 10 或 11，64 位元（內建 Edge WebView2 Runtime）。
+- **免安裝 Python、免安裝 PySide6、免安裝 Blender**：所有 FBX（原生 `ufbx`）、VMD、UE4 `.pak` / `BC7Prep` 解碼、物理模擬與 WebView2 介面皆已靜態編譯進單一 `WavesAnimationImporter.exe`（< 5 MB，零額外 `.dll` 相依）。
+- [XXMI Launcher](https://github.com/SpectrumQT/XXMI-Launcher) 與它的 WWMI 套件，遊戲以 DirectX 11 啟動。沒有的話首次設定精靈可協助下載。
 - 要顯示未擁有的官方角色時，可直接按「⚡ 從遊戲直讀角色」由本機《鳴潮》封包唯讀載入（免安裝 FModel）；亦可按「👗 匯入外觀 Mod…」載入社群下載的 WWMI 角色外觀 Mod。本倉庫不含任何遊戲模型、貼圖或動作檔。
 
 ## 啟動
 
-1. 開啟 `WavesAnimationImporter.exe`；從原始碼執行則雙擊 `start_importer.bat`。
+1. 雙擊 `dist\WavesAnimationImporter\WavesAnimationImporter.exe`（或從倉庫根目錄雙擊 `start_importer.bat`）。
 2. 第一次開啟會跳出「首次設定」：
    - 按「自動下載」從官方發布頁取得 XXMI Launcher 可攜版（約 60 MB，放在 `tools\XXMI-Launcher`）。已經有的人按「我已經有了…」選資料夾。
    - 按「開啟 XXMI」，在它的視窗選 WWMI 並安裝，回來按「重新檢查」。這一步必須自己操作。
@@ -105,8 +104,8 @@
 | 匯入時說骨頭對不上 | 在跳出的視窗替缺的骨頭選出來源檔案裡對應的那一根。 |
 | 角色模型破碎或貼圖錯亂 | 遊戲更新後宿主的模型雜湊可能改變，需要重新擷取。 |
 | 生成的角色不見了 | 宿主被鏡頭裁切時會一起消失，把宿主留在畫面內。 |
-| 匯入 FBX 失敗 | 確認 Blender 是 4.2 以上，並在「設定」選對位置。 |
-| 套用很久 | 第一次要計算擺動；多支動作會同時用多個 CPU 核心計算。 |
+| 匯入 FBX 失敗 | 本工具內建原生 `ufbx` 解析 FBX；若仍失敗請確認檔案未損毀且含骨架軌。 |
+| 無法開啟視窗 | 確認 Windows 10/11 已安裝系統內建的 Microsoft Edge WebView2 Runtime。 |
 
 ## 限制與風險
 

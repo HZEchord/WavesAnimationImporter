@@ -34,6 +34,7 @@ fn main() {
         ("skeletons/yangyang_bone_map.json", "yangyang_bone_map.json.gz"),
         ("skeletons/yangyang_bone_map.colliders.json", "yangyang_bone_map.colliders.json.gz"),
         ("skeletons/yangyang_bone_map.props.json", "yangyang_bone_map.props.json.gz"),
+        ("ui/index.html", "index.html.gz"),
     ];
 
     for (src, dst) in assets {

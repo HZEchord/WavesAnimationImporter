@@ -1,16 +1,21 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 mod bake;
+mod bgm;
 mod deps;
 mod embedded;
 mod face_morph;
 mod fbx;
 mod fmodel_char;
 mod group_bake;
+mod gui;
 mod library;
 mod live_bridge;
 mod math;
 mod paired;
 mod pak_reader;
 mod physics;
+mod preview;
 mod retarget;
 mod skeleton;
 mod vmd;
@@ -43,6 +48,7 @@ fn cmd_info() -> Result<()> {
     let yy = skeleton::Skeleton::load_builtin("yangyang")?;
     let bp = embedded::body_pose_hlsl()?;
     let fm = embedded::face_morph_hlsl()?;
+    let ui = embedded::ui_index_html()?;
     let hosts: HostsPreview = serde_json::from_str(&embedded::hosts_json()?)?;
     let keys: WuwaKeysPreview = serde_json::from_str(&embedded::wuwa_keys_json()?)?;
     println!("WavesAnimationImporter {VERSION}");
@@ -61,9 +67,10 @@ fn cmd_info() -> Result<()> {
     println!("embedded hosts:      {}", hosts.hosts.len());
     println!("embedded wuwa_keys:  {} dynamic keys", keys.dynamic_keys.len());
     println!(
-        "embedded shaders:    BodyPoseOverride={} B, FaceMorphOverride={} B",
+        "embedded shaders:    BodyPoseOverride={} B, FaceMorphOverride={} B, UI={} B",
         bp.len(),
-        fm.len()
+        fm.len(),
+        ui.len()
     );
     Ok(())
 }
@@ -1255,10 +1262,95 @@ fn cmd_library_cmd(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+fn attach_parent_console_if_cli() {
+    extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> isize;
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4;
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        let err = GetStdHandle(STD_ERROR_HANDLE);
+        if (out == 0 || out == -1) && (err == 0 || err == -1) {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_parent_console_if_cli() {}
+
+fn cmd_preview_json(args: &[String]) -> Result<()> {
+    let mut app_root: Option<PathBuf> = None;
+    let mut data_dir: Option<PathBuf> = None;
+    let mut req_json: Option<String> = None;
+    let mut char_id: Option<String> = None;
+    let mut motion_token = "builtin:idle".to_string();
+    let mut stage = false;
+    let mut hide_host = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--app-root" => {
+                i += 1;
+                app_root = Some(PathBuf::from(args.get(i).context("--app-root requires path")?));
+            }
+            "--data-dir" => {
+                i += 1;
+                data_dir = Some(PathBuf::from(args.get(i).context("--data-dir requires path")?));
+            }
+            "--json" | "--args" => {
+                i += 1;
+                req_json = Some(args.get(i).context("--json requires string")?.clone());
+            }
+            "--char" => {
+                i += 1;
+                char_id = Some(args.get(i).context("--char requires id")?.clone());
+            }
+            "--motion" => {
+                i += 1;
+                motion_token = args.get(i).context("--motion requires token")?.clone();
+            }
+            "--stage" => stage = true,
+            "--hide-host" => hide_host = true,
+            other => bail!("unknown flag for preview-json: {other}"),
+        }
+        i += 1;
+    }
+
+    let mut lib = library::Library::open(app_root.as_deref(), data_dir.as_deref())?;
+    let req: preview::PreviewRequest = if let Some(raw) = req_json {
+        serde_json::from_str(&raw)?
+    } else {
+        preview::PreviewRequest {
+            stage,
+            char_id: char_id.unwrap_or_else(|| lib.settings.character.clone()),
+            clip_id: String::new(),
+            motion_token,
+            hide_host,
+            partners: Vec::new(),
+        }
+    };
+    let payload = preview::build_preview_payload(&mut lib, &req)?;
+    println!("{}", serde_json::to_string(&payload)?);
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(first) = args.first().map(|s| s.as_str()) {
+        if first != "gui" && first != "--gui" {
+            attach_parent_console_if_cli();
+        }
+    }
     match args.first().map(|s| s.as_str()) {
-        None | Some("--version") | Some("-V") | Some("info") => cmd_info(),
+        None => gui::run_gui(&[]),
+        Some("gui") | Some("--gui") => gui::run_gui(&args[1..]),
+        Some("--version") | Some("-V") | Some("info") => cmd_info(),
         Some("bake") => cmd_bake(&args[1..]),
         Some("import-motion") => cmd_import_motion(&args[1..]),
         Some("host-interaction") => cmd_host_interaction(&args[1..]),
@@ -1270,8 +1362,14 @@ fn main() -> Result<()> {
         Some("import-wwmi-mod") => cmd_import_wwmi_mod(&args[1..]),
         Some("import-glb") => cmd_import_glb(&args[1..]),
         Some("library-cmd") => cmd_library_cmd(&args[1..]),
+        Some("preview-json") => cmd_preview_json(&args[1..]),
+        Some("gui-smoke") => {
+            let with_win = args[1..].iter().any(|a| a == "--window");
+            println!("{}", serde_json::to_string_pretty(&gui::run_gui_smoke(with_win)?)?);
+            Ok(())
+        }
         Some(other) => bail!(
-            "unknown command '{other}'. Expected: info | bake | import-motion | host-interaction | bake-stage | write-spawn-config | bc7prep-decode | pak-discover | pak-import | import-wwmi-mod | import-glb | library-cmd"
+            "unknown command '{other}'. Expected: gui | info | bake | import-motion | host-interaction | bake-stage | write-spawn-config | bc7prep-decode | pak-discover | pak-import | import-wwmi-mod | import-glb | library-cmd | preview-json | gui-smoke"
         ),
     }
 }

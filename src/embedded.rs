@@ -14,6 +14,7 @@ const ROVER_MALE_PROPS_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/rov
 const YANGYANG_MAP_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/yangyang_bone_map.json.gz"));
 const YANGYANG_COLLIDERS_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/yangyang_bone_map.colliders.json.gz"));
 const YANGYANG_PROPS_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/yangyang_bone_map.props.json.gz"));
+const UI_INDEX_HTML_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/index.html.gz"));
 
 pub fn decompress_utf8(gz: &[u8]) -> Result<String> {
     let mut decoder = GzDecoder::new(gz);
@@ -38,6 +39,10 @@ pub fn hosts_json() -> Result<String> {
 
 pub fn wuwa_keys_json() -> Result<String> {
     decompress_utf8(WUWA_KEYS_JSON_GZ)
+}
+
+pub fn ui_index_html() -> Result<String> {
+    decompress_utf8(UI_INDEX_HTML_GZ)
 }
 
 pub fn builtin_skeleton_jsons(id: &str) -> Result<Option<(String, String, String)>> {

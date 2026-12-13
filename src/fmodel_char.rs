@@ -8,7 +8,7 @@ use crate::skeleton::{
 };
 use anyhow::{bail, Context, Result};
 use half::f16;
-use image::imageops::FilterType;
+use png::{ColorType, Decoder, Transformations};
 use rayon::prelude::*;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -351,6 +351,80 @@ pub fn write_dds_bc3(path: &Path, width: u32, height: u32, rgba: &[u8], srgb: bo
     write_dds_block(path, width, height, dxgi, &payload)
 }
 
+fn decode_png_rgba8(png_path: &Path) -> Result<(u32, u32, Vec<u8>)> {
+    let f = std::fs::File::open(png_path)
+        .with_context(|| format!("failed to open PNG {}", png_path.display()))?;
+    let mut decoder = Decoder::new(std::io::BufReader::new(f));
+    decoder.set_transformations(Transformations::EXPAND | Transformations::STRIP_16);
+    let mut reader = decoder
+        .read_info()
+        .with_context(|| format!("failed to decode PNG header {}", png_path.display()))?;
+    let buf_len = reader
+        .output_buffer_size()
+        .context("PNG output buffer size overflow")?;
+    let mut raw = vec![0u8; buf_len];
+    let info = reader
+        .next_frame(&mut raw)
+        .with_context(|| format!("failed to decode PNG frame {}", png_path.display()))?;
+    let bytes = &raw[..info.buffer_size()];
+    let (w, h) = (info.width, info.height);
+    let n_px = (w as usize) * (h as usize);
+    let mut rgba = Vec::with_capacity(n_px * 4);
+    match info.color_type {
+        ColorType::Rgba => rgba.extend_from_slice(bytes),
+        ColorType::Rgb => {
+            for px in bytes.chunks_exact(3) {
+                rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+        ColorType::GrayscaleAlpha => {
+            for px in bytes.chunks_exact(2) {
+                rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+            }
+        }
+        ColorType::Grayscale => {
+            for &g in bytes {
+                rgba.extend_from_slice(&[g, g, g, 255]);
+            }
+        }
+        other => bail!("不支援的 PNG 色彩格式：{other:?}"),
+    }
+    Ok((w, h, rgba))
+}
+
+fn resize_rgba8_bilinear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (dw as usize) * (dh as usize) * 4];
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return out;
+    }
+    let sx_scale = sw as f32 / dw as f32;
+    let sy_scale = sh as f32 / dh as f32;
+    for dy in 0..dh {
+        let sy_f = ((dy as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, (sh - 1) as f32);
+        let y0 = sy_f.floor() as u32;
+        let y1 = (y0 + 1).min(sh - 1);
+        let fy = sy_f - y0 as f32;
+        for dx in 0..dw {
+            let sx_f = ((dx as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (sw - 1) as f32);
+            let x0 = sx_f.floor() as u32;
+            let x1 = (x0 + 1).min(sw - 1);
+            let fx = sx_f - x0 as f32;
+
+            let i00 = ((y0 * sw + x0) * 4) as usize;
+            let i10 = ((y0 * sw + x1) * 4) as usize;
+            let i01 = ((y1 * sw + x0) * 4) as usize;
+            let i11 = ((y1 * sw + x1) * 4) as usize;
+            let di = ((dy * dw + dx) * 4) as usize;
+            for c in 0..4 {
+                let top = src[i00 + c] as f32 * (1.0 - fx) + src[i10 + c] as f32 * fx;
+                let bot = src[i01 + c] as f32 * (1.0 - fx) + src[i11 + c] as f32 * fx;
+                out[di + c] = (top * (1.0 - fy) + bot * fy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
 pub fn png_to_dds(
     png_path: &Path,
     dds_path: &Path,
@@ -359,18 +433,15 @@ pub fn png_to_dds(
     is_normal: bool,
     max_size: u32,
 ) -> Result<()> {
-    let mut img = image::open(png_path)
-        .with_context(|| format!("failed to decode PNG {}", png_path.display()))?
-        .into_rgba8();
-    let (w, h) = img.dimensions();
-    if max_size > 0 && w.max(h) > max_size {
-        let scale = max_size as f64 / w.max(h) as f64;
-        let nw = (((w as f64 * scale) / 4.0).round() as u32 * 4).max(4);
-        let nh = (((h as f64 * scale) / 4.0).round() as u32 * 4).max(4);
-        img = image::imageops::resize(&img, nw, nh, FilterType::Lanczos3);
+    let (mut rw, mut rh, mut raw) = decode_png_rgba8(png_path)?;
+    if max_size > 0 && rw.max(rh) > max_size {
+        let scale = max_size as f64 / rw.max(rh) as f64;
+        let nw = (((rw as f64 * scale) / 4.0).round() as u32 * 4).max(4);
+        let nh = (((rh as f64 * scale) / 4.0).round() as u32 * 4).max(4);
+        raw = resize_rgba8_bilinear(&raw, rw, rh, nw, nh);
+        rw = nw;
+        rh = nh;
     }
-    let (rw, rh) = img.dimensions();
-    let mut raw = img.into_raw();
     if force_opaque {
         for chunk in raw.chunks_exact_mut(4) {
             chunk[3] = 255;

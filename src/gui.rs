@@ -1,0 +1,1433 @@
+use crate::bgm::{BgmController, BgmKeyEvent, BgmStatus, KeySyncPoller};
+use crate::deps;
+use crate::embedded;
+use crate::fmodel_char::PART_KINDS;
+use crate::library::{Library, PartnerConfigEntry};
+use crate::paired::INTERACTION_PRESETS;
+use crate::preview::{build_preview_payload, PreviewRequest};
+use crate::wwmi_loader;
+use crate::wwmi_mod_import::guess_base_character;
+use anyhow::{anyhow, bail, Context, Result};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::platform::windows::WindowBuilderExtWindows;
+use tao::window::{WindowBuilder, WindowId};
+use wry::http::{header, Request, Response, StatusCode};
+use wry::{RequestAsyncResponder, WebContext, WebView, WebViewBuilder};
+
+const OVERLAY_WIDTH: f64 = 440.0;
+const OVERLAY_HEIGHT: f64 = 515.0;
+const OVERLAY_COLLAPSED_HEIGHT: f64 = 48.0;
+
+#[derive(Debug, Clone)]
+enum UserEvent {
+    ToggleOverlay,
+    HideOverlay,
+    SetOverlayCollapsed(bool),
+    DragOverlay,
+    PushJs(String),
+    BgmKey(BgmKeyEvent),
+}
+
+struct AppState {
+    lib: Library,
+    bgm: BgmController,
+    key_sync: KeySyncPoller,
+}
+
+impl AppState {
+    fn open(proxy: EventLoopProxy<UserEvent>) -> Result<Self> {
+        let lib = Library::open(None, None)?;
+        let bgm = BgmController::new(lib.settings.bgm_volume);
+        let initial_sync = lib.settings.bgm_sync_keys;
+        let key_sync = KeySyncPoller::start(initial_sync, move |ev| {
+            let _ = proxy.send_event(UserEvent::BgmKey(ev));
+        });
+        Ok(Self { lib, bgm, key_sync })
+    }
+}
+
+fn to_wide_null(s: &str) -> Vec<u16> {
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+fn push_event(proxy: &EventLoopProxy<UserEvent>, val: serde_json::Value) {
+    if let Ok(json_s) = serde_json::to_string(&val) {
+        let script = format!("window.__WAI_PUSH&&window.__WAI_PUSH({json_s});");
+        let _ = proxy.send_event(UserEvent::PushJs(script));
+    }
+}
+
+fn push_progress(proxy: &EventLoopProxy<UserEvent>, text: &str) {
+    push_event(
+        proxy,
+        serde_json::json!({ "type": "progress", "text": text }),
+    );
+}
+
+fn push_state(proxy: &EventLoopProxy<UserEvent>) {
+    push_event(proxy, serde_json::json!({ "type": "state" }));
+}
+
+fn push_bgm(proxy: &EventLoopProxy<UserEvent>, bgm: &BgmStatus) {
+    push_event(proxy, serde_json::json!({ "type": "bgm", "bgm": bgm }));
+}
+
+// ---------- Native Win32 Dialogs & Shell ----------
+
+#[cfg(target_os = "windows")]
+mod win32 {
+    use super::*;
+
+    const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+    const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+    const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+    const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
+    const BIF_RETURNONLYFSDIRS: u32 = 0x0000_0001;
+    const BIF_NEWDIALOGSTYLE: u32 = 0x0000_0040;
+    const MOD_ALT: u32 = 0x0001;
+    const MOD_CONTROL: u32 = 0x0002;
+    const VK_NUMPAD0: u32 = 0x60;
+    const VK_KEY_0: u32 = 0x30;
+    const WM_HOTKEY: u32 = 0x0312;
+
+    #[repr(C)]
+    struct OpenFileNameW {
+        l_struct_size: u32,
+        hwnd_owner: isize,
+        h_instance: isize,
+        lpstr_filter: *const u16,
+        lpstr_custom_filter: *mut u16,
+        n_max_cust_filter: u32,
+        n_filter_index: u32,
+        lpstr_file: *mut u16,
+        n_max_file: u32,
+        lpstr_file_title: *mut u16,
+        n_max_file_title: u32,
+        lpstr_initial_dir: *const u16,
+        lpstr_title: *const u16,
+        flags: u32,
+        n_file_offset: u16,
+        n_file_extension: u16,
+        lpstr_def_ext: *const u16,
+        l_cust_data: isize,
+        lpfn_hook: isize,
+        lp_template_name: *const u16,
+        pv_reserved: *mut core::ffi::c_void,
+        dw_reserved: u32,
+        flags_ex: u32,
+    }
+
+    #[repr(C)]
+    struct BrowseInfoW {
+        hwnd_owner: isize,
+        pidl_root: *const core::ffi::c_void,
+        psz_display_name: *mut u16,
+        lpsz_title: *const u16,
+        ul_flags: u32,
+        lpfn: isize,
+        lparam: isize,
+        i_image: i32,
+    }
+
+    #[repr(C)]
+    struct Msg {
+        hwnd: isize,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        time: u32,
+        pt_x: i32,
+        pt_y: i32,
+        l_private: u32,
+    }
+
+    #[link(name = "comdlg32")]
+    extern "system" {
+        fn GetOpenFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+        fn GetSaveFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHBrowseForFolderW(lpbi: *mut BrowseInfoW) -> *mut core::ffi::c_void;
+        fn SHGetPathFromIDListW(pidl: *const core::ffi::c_void, psz_path: *mut u16) -> i32;
+        fn ShellExecuteW(
+            hwnd: *mut core::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(pv_reserved: *const core::ffi::c_void, dw_co_init: u32) -> i32;
+        fn CoUninitialize();
+        fn CoTaskMemFree(pv: *mut core::ffi::c_void);
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterHotKey(hwnd: isize, id: i32, fs_modifiers: u32, vk: u32) -> i32;
+        fn UnregisterHotKey(hwnd: isize, id: i32) -> i32;
+        fn GetMessageW(lp_msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
+    }
+
+    fn build_filter(pairs: &[(&str, &str)]) -> Vec<u16> {
+        let mut w = Vec::new();
+        for (label, spec) in pairs {
+            w.extend(OsStr::new(label).encode_wide());
+            w.push(0);
+            w.extend(OsStr::new(spec).encode_wide());
+            w.push(0);
+        }
+        w.push(0);
+        w
+    }
+
+    pub fn pick_file(kind: &str) -> Option<String> {
+        let (title, filters, save, def_ext): (&str, &[(&str, &str)], bool, &str) = match kind {
+            "motion" => (
+                "選擇動作檔案 (VMD / FBX)",
+                &[
+                    ("動作檔案 (*.vmd;*.fbx)", "*.vmd;*.fbx"),
+                    ("VMD 動作 (*.vmd)", "*.vmd"),
+                    ("FBX 動作 (*.fbx)", "*.fbx"),
+                    ("所有檔案 (*.*)", "*.*"),
+                ],
+                false,
+                "",
+            ),
+            "bgm" => (
+                "選擇搭配的音樂檔案",
+                &[
+                    (
+                        "音訊檔案 (*.mp3;*.wav;*.m4a;*.flac;*.ogg)",
+                        "*.mp3;*.wav;*.m4a;*.flac;*.ogg",
+                    ),
+                    ("所有檔案 (*.*)", "*.*"),
+                ],
+                false,
+                "",
+            ),
+            "wwmi_mod_zip" => (
+                "選擇外部 WWMI Mod 壓縮包 (.zip)",
+                &[
+                    ("壓縮包 (*.zip)", "*.zip"),
+                    ("所有檔案 (*.*)", "*.*"),
+                ],
+                false,
+                "",
+            ),
+            "glb" => (
+                "選擇 FModel 匯出的角色模型 (.glb / .gltf)",
+                &[
+                    ("glTF / GLB (*.glb;*.gltf)", "*.glb;*.gltf"),
+                    ("所有檔案 (*.*)", "*.*"),
+                ],
+                false,
+                "",
+            ),
+            "pairs_zip" => (
+                "匯入雙人配對包 (.zip)",
+                &[("配對壓縮包 (*.zip)", "*.zip"), ("所有檔案 (*.*)", "*.*")],
+                false,
+                "",
+            ),
+            "save_pairs_zip" => (
+                "匯出雙人配對包 (.zip)",
+                &[("配對壓縮包 (*.zip)", "*.zip")],
+                true,
+                "zip",
+            ),
+            "save_json" => (
+                "匯出角色動作 JSON",
+                &[("JSON 動作 (*.json)", "*.json")],
+                true,
+                "json",
+            ),
+            _ => ("選擇檔案", &[("所有檔案 (*.*)", "*.*")], false, ""),
+        };
+
+        let mut file_buf = vec![0u16; 4096];
+        let filter_w = build_filter(filters);
+        let title_w = to_wide_null(title);
+        let def_ext_w = if def_ext.is_empty() {
+            Vec::new()
+        } else {
+            to_wide_null(def_ext)
+        };
+
+        let mut ofn = OpenFileNameW {
+            l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+            hwnd_owner: 0,
+            h_instance: 0,
+            lpstr_filter: filter_w.as_ptr(),
+            lpstr_custom_filter: std::ptr::null_mut(),
+            n_max_cust_filter: 0,
+            n_filter_index: 1,
+            lpstr_file: file_buf.as_mut_ptr(),
+            n_max_file: file_buf.len() as u32,
+            lpstr_file_title: std::ptr::null_mut(),
+            n_max_file_title: 0,
+            lpstr_initial_dir: std::ptr::null(),
+            lpstr_title: title_w.as_ptr(),
+            flags: if save {
+                OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR
+            } else {
+                OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR
+            },
+            n_file_offset: 0,
+            n_file_extension: 0,
+            lpstr_def_ext: if def_ext_w.is_empty() {
+                std::ptr::null()
+            } else {
+                def_ext_w.as_ptr()
+            },
+            l_cust_data: 0,
+            lpfn_hook: 0,
+            lp_template_name: std::ptr::null(),
+            pv_reserved: std::ptr::null_mut(),
+            dw_reserved: 0,
+            flags_ex: 0,
+        };
+
+        let ok = unsafe {
+            let _ = CoInitializeEx(std::ptr::null(), 2);
+            let res = if save {
+                GetSaveFileNameW(&mut ofn)
+            } else {
+                GetOpenFileNameW(&mut ofn)
+            };
+            CoUninitialize();
+            res
+        };
+        if ok == 0 {
+            return None;
+        }
+        let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let chosen = String::from_utf16_lossy(&file_buf[..end]);
+        if chosen.is_empty() {
+            None
+        } else {
+            Some(chosen)
+        }
+    }
+
+    pub fn pick_folder(title: &str) -> Option<String> {
+        let mut display = vec![0u16; 260];
+        let mut out_buf = vec![0u16; 4096];
+        let title_w = to_wide_null(if title.is_empty() {
+            "選擇資料夾"
+        } else {
+            title
+        });
+        let mut bi = BrowseInfoW {
+            hwnd_owner: 0,
+            pidl_root: std::ptr::null(),
+            psz_display_name: display.as_mut_ptr(),
+            lpsz_title: title_w.as_ptr(),
+            ul_flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+            lpfn: 0,
+            lparam: 0,
+            i_image: 0,
+        };
+        unsafe {
+            let _ = CoInitializeEx(std::ptr::null(), 2);
+            let pidl = SHBrowseForFolderW(&mut bi);
+            let chosen = if !pidl.is_null() {
+                let ok = SHGetPathFromIDListW(pidl, out_buf.as_mut_ptr());
+                CoTaskMemFree(pidl);
+                if ok != 0 {
+                    let end = out_buf.iter().position(|&c| c == 0).unwrap_or(out_buf.len());
+                    let s = String::from_utf16_lossy(&out_buf[..end]);
+                    if s.is_empty() { None } else { Some(s) }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            CoUninitialize();
+            chosen
+        }
+    }
+
+    pub fn open_folder(path: &Path) -> Result<()> {
+        if !path.exists() {
+            fs::create_dir_all(path)?;
+        }
+        let op = to_wide_null("open");
+        let file = to_wide_null(&path.to_string_lossy());
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if rc <= 32 {
+            bail!("無法開啟資料夾：{}", path.display());
+        }
+        Ok(())
+    }
+
+    pub fn spawn_global_hotkeys(proxy: EventLoopProxy<UserEvent>) {
+        std::thread::spawn(move || unsafe {
+            let _ = RegisterHotKey(0, 1, MOD_ALT, VK_NUMPAD0);
+            let _ = RegisterHotKey(0, 2, MOD_CONTROL | MOD_ALT, VK_KEY_0);
+            let mut msg = Msg {
+                hwnd: 0,
+                message: 0,
+                wparam: 0,
+                lparam: 0,
+                time: 0,
+                pt_x: 0,
+                pt_y: 0,
+                l_private: 0,
+            };
+            while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+                if msg.message == WM_HOTKEY {
+                    let _ = proxy.send_event(UserEvent::ToggleOverlay);
+                }
+            }
+            let _ = UnregisterHotKey(0, 1);
+            let _ = UnregisterHotKey(0, 2);
+        });
+    }
+}
+
+// ---------- State & Protocol Helpers ----------
+
+#[derive(Deserialize)]
+struct HostsFileRaw {
+    hosts: BTreeMap<String, serde_json::Value>,
+}
+
+fn load_hosts_array() -> Vec<serde_json::Value> {
+    let Ok(raw) = embedded::hosts_json() else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<HostsFileRaw>(&raw) else {
+        return Vec::new();
+    };
+    parsed
+        .hosts
+        .into_iter()
+        .map(|(id, info)| {
+            let name = info
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&id)
+                .to_string();
+            serde_json::json!({ "id": id, "name": name })
+        })
+        .collect()
+}
+
+pub fn build_state_json(lib: &Library, bgm: &BgmStatus) -> serde_json::Value {
+    let wwmi_status =
+        wwmi_loader::inspect_wwmi_status(&lib.settings.wwmi_mods_dir, &lib.settings.xxmi_root);
+    let motions: Vec<String> = lib
+        .available_motions()
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let presets: Vec<serde_json::Value> = INTERACTION_PRESETS
+        .iter()
+        .map(|p| {
+            serde_json::json!({
+                "key": p.key,
+                "label": p.label,
+                "placement": {
+                    "right": p.placement.right,
+                    "forward": p.placement.forward,
+                    "up": p.placement.up,
+                    "yaw": p.placement.yaw,
+                }
+            })
+        })
+        .collect();
+    let part_kinds: Vec<(&str, &str)> = PART_KINDS.to_vec();
+
+    serde_json::json!({
+        "settings": lib.settings,
+        "index": lib.index,
+        "pairs": lib.pairs,
+        "characters": lib.characters,
+        "hosts": load_hosts_array(),
+        "part_kinds": part_kinds,
+        "interaction_presets": presets,
+        "motions": motions,
+        "bgm_status": bgm,
+        "wwmi_status": wwmi_status,
+        "game_dir": lib.resolved_game_dir().map(|p| p.to_string_lossy().into_owned()),
+    })
+}
+
+fn json_response(status: StatusCode, val: serde_json::Value) -> Response<Vec<u8>> {
+    let bytes = serde_json::to_vec(&val).unwrap_or_else(|_| b"{}".to_vec());
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(bytes)
+        .unwrap()
+}
+
+fn respond_result(responder: RequestAsyncResponder, res: Result<serde_json::Value>) {
+    match res {
+        Ok(val) => responder.respond(json_response(StatusCode::OK, val)),
+        Err(err) => responder.respond(json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": format!("{err:#}") }),
+        )),
+    }
+}
+
+fn resolve_motion_token_to_clip(
+    lib: &mut Library,
+    char_id: &str,
+    token: &str,
+    in_place: bool,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> Result<Option<String>> {
+    if let Some(cid) = token.strip_prefix("clip:") {
+        return Ok(Some(cid.to_string()));
+    }
+    if token == "builtin:idle" {
+        let idle_id = lib.ensure_builtin_idle_entry(char_id)?;
+        return Ok(Some(idle_id));
+    }
+    if let Some(file_path) = token.strip_prefix("file:") {
+        let p = Path::new(file_path);
+        let fn_label = p.file_name().and_then(|s| s.to_str()).unwrap_or(file_path);
+        push_progress(proxy, &format!("自動轉換動作：{fn_label} → {char_id}…"));
+        let added = lib.import_motion_multi(
+            p,
+            &[char_id.to_string()],
+            None,
+            true,
+            in_place,
+            None,
+            None,
+            false,
+            None,
+            0,
+        )?;
+        let first = added
+            .into_iter()
+            .next()
+            .with_context(|| format!("找不到或無法匯入動作：{file_path}"))?;
+        return Ok(Some(first.id));
+    }
+    Ok(None)
+}
+
+fn apply_stage_draft(
+    lib: &mut Library,
+    body: &serde_json::Value,
+    resolve_files: bool,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> Result<String> {
+    let host_id = body
+        .get("host_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&lib.settings.character)
+        .to_string();
+    lib.settings.character = host_id.clone();
+
+    if let Some(v) = body.get("hide_host").and_then(|v| v.as_bool()) {
+        lib.settings.hide_host = v;
+    }
+    if let Some(v) = body.get("spawn_enabled").and_then(|v| v.as_bool()) {
+        lib.settings.spawn_enabled = v;
+    }
+    if let Some(v) = body.get("paired_1to1").and_then(|v| v.as_bool()) {
+        lib.settings.paired_1to1 = v;
+    }
+    if let Some(arr) = body.get("contact_offset").and_then(|v| v.as_array()) {
+        if arr.len() == 3 {
+            lib.settings.contact_offset = [
+                arr[0].as_f64().unwrap_or(0.0),
+                arr[1].as_f64().unwrap_or(0.0),
+                arr[2].as_f64().unwrap_or(0.0),
+            ];
+        }
+    }
+    if let Some(pv) = body.get("partners") {
+        let entries: Vec<PartnerConfigEntry> = serde_json::from_value(pv.clone())?;
+        lib.set_partners(&host_id, entries)?;
+    }
+
+    if let Some(hm) = body.get("host_motion").and_then(|v| v.as_str()) {
+        if hm == "native" {
+            lib.settings.host_native_pose.insert(host_id.clone(), true);
+            lib.settings
+                .host_pose_action
+                .insert(host_id.clone(), String::new());
+            lib.settings
+                .applied
+                .insert(host_id.clone(), String::new());
+        } else if let Some(act) = hm.strip_prefix("pose:") {
+            lib.settings.host_native_pose.insert(host_id.clone(), false);
+            lib.settings
+                .host_pose_action
+                .insert(host_id.clone(), act.to_string());
+            lib.settings
+                .applied
+                .insert(host_id.clone(), format!("pose:{act}"));
+        } else {
+            lib.settings.host_native_pose.insert(host_id.clone(), false);
+            lib.settings
+                .host_pose_action
+                .insert(host_id.clone(), String::new());
+            if resolve_files {
+                if let Some(cid) = resolve_motion_token_to_clip(lib, &host_id, hm, false, proxy)? {
+                    lib.set_slot(&host_id, 1, Some(&cid))?;
+                    lib.settings
+                        .applied
+                        .insert(host_id.clone(), format!("clip:{cid}"));
+                }
+            } else if hm.starts_with("clip:") {
+                if let Some(cid) = hm.strip_prefix("clip:") {
+                    lib.set_slot(&host_id, 1, Some(cid))?;
+                }
+                lib.settings.applied.insert(host_id.clone(), hm.to_string());
+            } else if hm == "builtin:idle" {
+                lib.settings
+                    .applied
+                    .insert(host_id.clone(), "builtin:idle".to_string());
+            }
+        }
+    }
+
+    let p_char = body
+        .get("active_partner_char")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let p_slot = body
+        .get("active_partner_slot")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1)
+        .clamp(1, 9) as usize;
+    let in_place = body
+        .get("in_place")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !p_char.is_empty() {
+        if let Some(pm) = body.get("active_partner_motion").and_then(|v| v.as_str()) {
+            if resolve_files {
+                if let Some(cid) = resolve_motion_token_to_clip(lib, &p_char, pm, in_place, proxy)?
+                {
+                    lib.set_slot(&p_char, p_slot, Some(&cid))?;
+                }
+            } else if let Some(cid) = pm.strip_prefix("clip:") {
+                lib.set_slot(&p_char, p_slot, Some(cid))?;
+            }
+        }
+    }
+
+    lib.save()?;
+    Ok(host_id)
+}
+
+fn handle_api(
+    op: &str,
+    body_bytes: &[u8],
+    state: &Arc<Mutex<AppState>>,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> Result<serde_json::Value> {
+    let body: serde_json::Value = if body_bytes.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_slice(body_bytes).context("invalid JSON request body")?
+    };
+
+    let str_req = |k: &str| -> Result<String> {
+        body.get(k)
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .with_context(|| format!("missing string parameter '{k}'"))
+    };
+    let str_opt = |k: &str| -> Option<String> {
+        body.get(k).and_then(|v| v.as_str()).map(|s| s.to_string())
+    };
+
+    match op {
+        "state" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            st.lib.reload_characters();
+            let bgm = st.bgm.status();
+            Ok(build_state_json(&st.lib, &bgm))
+        }
+        "open-mods" => {
+            let mods_dir = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                st.lib.settings.wwmi_mods_dir.clone()
+            };
+            if mods_dir.is_empty() {
+                bail!("尚未設定 WWMI\\Mods 資料夾。");
+            }
+            win32::open_folder(Path::new(&mods_dir))?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "open-data" => {
+            let data_dir = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                st.lib.data_dir.clone()
+            };
+            win32::open_folder(&data_dir)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "open-xxmi" => {
+            let (mods_dir, xxmi_root) = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                (
+                    st.lib.settings.wwmi_mods_dir.clone(),
+                    st.lib.settings.xxmi_root.clone(),
+                )
+            };
+            let msg = wwmi_loader::open_xxmi_gui(&mods_dir, &xxmi_root)?;
+            Ok(serde_json::json!({ "message": msg }))
+        }
+        "launch-game" => {
+            let (mods_dir, xxmi_root) = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                (
+                    st.lib.settings.wwmi_mods_dir.clone(),
+                    st.lib.settings.xxmi_root.clone(),
+                )
+            };
+            let msg = wwmi_loader::launch_game_with_wwmi(&mods_dir, &xxmi_root)?;
+            Ok(serde_json::json!({ "message": msg }))
+        }
+        "toggle-overlay" => {
+            let _ = proxy.send_event(UserEvent::ToggleOverlay);
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "overlay-hide" => {
+            let _ = proxy.send_event(UserEvent::HideOverlay);
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "overlay-collapse" => {
+            let collapsed = body
+                .get("collapsed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let _ = proxy.send_event(UserEvent::SetOverlayCollapsed(collapsed));
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "window-drag" => {
+            let _ = proxy.send_event(UserEvent::DragOverlay);
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "wwmi-status" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            Ok(serde_json::json!(wwmi_loader::inspect_wwmi_status(
+                &st.lib.settings.wwmi_mods_dir,
+                &st.lib.settings.xxmi_root
+            )))
+        }
+        "find-game" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let g = st
+                .lib
+                .resolved_game_dir()
+                .map(|p| p.to_string_lossy().into_owned());
+            Ok(serde_json::json!({ "game_dir": g }))
+        }
+        "setup-install-xxmi" => {
+            let target = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                let cur = &st.lib.settings.xxmi_root;
+                if !cur.is_empty() {
+                    PathBuf::from(cur)
+                } else if let Some(parent) = Path::new(&st.lib.settings.wwmi_mods_dir)
+                    .parent()
+                    .and_then(|p| p.parent())
+                {
+                    parent.to_path_buf()
+                } else {
+                    st.lib.app_root.join("XXMI Launcher")
+                }
+            };
+            push_progress(proxy, &format!("準備安裝 XXMI 到 {}…", target.display()));
+            let p_clone = proxy.clone();
+            let installed = deps::install_xxmi(
+                &target,
+                &move |m| push_progress(&p_clone, m),
+                None,
+                &|| false,
+            )?;
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            st.lib.settings.xxmi_root = installed.to_string_lossy().into_owned();
+            let wwmi = wwmi_loader::inspect_wwmi_status(
+                &st.lib.settings.wwmi_mods_dir,
+                &st.lib.settings.xxmi_root,
+            );
+            if st.lib.settings.wwmi_mods_dir.is_empty() && !wwmi.mods_dir.is_empty() {
+                st.lib.settings.wwmi_mods_dir = wwmi.mods_dir.clone();
+            }
+            if st.lib.settings.game_dir.is_empty() && !wwmi.game_folder.is_empty() {
+                st.lib.settings.game_dir = wwmi.game_folder.clone();
+            }
+            st.lib.settings.setup_done = true;
+            st.lib.save()?;
+            push_progress(proxy, &format!("XXMI 已就緒：{}", installed.display()));
+            Ok(serde_json::json!({ "xxmi_root": installed.to_string_lossy() }))
+        }
+        "setup-pick-xxmi" => {
+            let path = str_req("path")?;
+            let p = PathBuf::from(&path);
+            if !deps::is_xxmi_root(&p) {
+                bail!("所選資料夾內找不到 Resources\\Bin\\XXMI Launcher.exe");
+            }
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            st.lib.settings.xxmi_root = p.to_string_lossy().into_owned();
+            let wwmi = wwmi_loader::inspect_wwmi_status(
+                &st.lib.settings.wwmi_mods_dir,
+                &st.lib.settings.xxmi_root,
+            );
+            if st.lib.settings.wwmi_mods_dir.is_empty() && !wwmi.mods_dir.is_empty() {
+                st.lib.settings.wwmi_mods_dir = wwmi.mods_dir;
+            }
+            st.lib.save()?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "setup-refresh-keys" => {
+            let dest = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                st.lib.app_root.join("tools").join("wuwa_keys.json")
+            };
+            push_progress(proxy, "正在同步遠端 AES wuwa_keys.json…");
+            let out = deps::refresh_wuwa_keys(&dest)?;
+            let count = out
+                .get("dynamicKeys")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            push_progress(proxy, &format!("AES 金鑰同步完成（共 {count} 組動態金鑰）"));
+            Ok(serde_json::json!({ "dynamic_keys": count }))
+        }
+        "pick-file" => {
+            let kind = str_opt("kind").unwrap_or_default();
+            Ok(serde_json::json!({ "path": win32::pick_file(&kind) }))
+        }
+        "pick-folder" => {
+            let title = str_opt("title").unwrap_or_default();
+            Ok(serde_json::json!({ "path": win32::pick_folder(&title) }))
+        }
+        "stage-save" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let host_id = apply_stage_draft(&mut st.lib, &body, false, proxy)?;
+            Ok(serde_json::json!({ "ok": true, "host_id": host_id }))
+        }
+        "live-spawn-config" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let host_id = apply_stage_draft(&mut st.lib, &body, false, proxy)?;
+            let out_path = st.lib.update_spawn_config_live(Some(&host_id))?;
+            Ok(serde_json::json!({ "path": out_path.to_string_lossy() }))
+        }
+        "apply-stage" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            push_progress(proxy, "正在套用舞台配置並烘焙動態緩衝…");
+            let host_id = apply_stage_draft(&mut st.lib, &body, true, proxy)?;
+            let (sum, deployed) = st.lib.apply_character(Some(&host_id))?;
+            let res = serde_json::json!({
+                "deployed": deployed.to_string_lossy(),
+                "frames": sum.frames,
+                "fps": sum.fps,
+                "sections": sum.sections,
+                "bytes": sum.bytes,
+            });
+            push_progress(
+                proxy,
+                &format!(
+                    "套用完成：{} 幀 @ {:.0} fps → {}",
+                    sum.frames,
+                    sum.fps,
+                    deployed.display()
+                ),
+            );
+            push_state(proxy);
+            Ok(res)
+        }
+        "preview" => {
+            let req: PreviewRequest = serde_json::from_value(body)?;
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let payload = build_preview_payload(&mut st.lib, &req)?;
+            Ok(serde_json::to_value(payload)?)
+        }
+        "save-pair" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let cid = str_opt("char_id").unwrap_or_else(|| st.lib.settings.character.clone());
+            let name = str_req("name")?;
+            let saved = st.lib.save_stage_pair(&name, &cid)?;
+            push_progress(proxy, &format!("已儲存配對舞台：{}", saved.name));
+            Ok(serde_json::json!(saved))
+        }
+        "apply-pair" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let pid = str_req("pair_id")?;
+            let p = st.lib.apply_saved_pair_to_settings(&pid)?;
+            push_progress(proxy, &format!("已載入配對舞台：{}", p.name));
+            Ok(serde_json::json!(p))
+        }
+        "delete-pair" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            st.lib.delete_stage_pair(&str_req("pair_id")?)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "export-pairs-zip" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let ids: Vec<String> = serde_json::from_value(
+                body.get("pair_ids")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!([])),
+            )?;
+            let zp = PathBuf::from(str_req("path")?);
+            let n = st.lib.export_pairs_zip(&ids, &zp)?;
+            push_progress(proxy, &format!("已匯出 {n} 組雙人配對至 {}", zp.display()));
+            Ok(serde_json::json!({ "exported": n }))
+        }
+        "import-pairs-zip" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let zp = PathBuf::from(str_req("path")?);
+            let (p_n, c_n) = st.lib.import_pairs_zip(&zp)?;
+            push_progress(
+                proxy,
+                &format!("已匯入 {p_n} 組雙人配對（含 {c_n} 支動作）"),
+            );
+            Ok(serde_json::json!({ "imported_pairs": p_n, "imported_clips": c_n }))
+        }
+        "set-bgm" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let src = str_req("source")?;
+            let path = str_opt("path").filter(|s| !s.is_empty());
+            st.lib.set_bgm_for_source(&src, path.as_deref())?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "bgm-play-slot" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let slot = body.get("slot").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+            let toggle = body.get("toggle").and_then(|v| v.as_bool()).unwrap_or(true);
+            let cid = st.lib.settings.character.clone();
+            let (bgm_opt, loop_anim) = st.lib.bgm_for_slot(&cid, slot);
+            let vol = st.lib.settings.bgm_volume;
+            if let Some(p) = bgm_opt {
+                let path = Path::new(&p);
+                let cur = st.bgm.status();
+                if toggle
+                    && cur.playing
+                    && cur.current_path.as_deref() == Some(p.as_str())
+                {
+                    st.bgm.toggle_pause();
+                } else {
+                    st.bgm.play(path, loop_anim, Some(vol));
+                }
+            } else if toggle && st.bgm.status().playing {
+                st.bgm.toggle_pause();
+            }
+            let bgm = st.bgm.status();
+            push_bgm(proxy, &bgm);
+            Ok(serde_json::json!(bgm))
+        }
+        "bgm-restart" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            st.bgm.restart();
+            let bgm = st.bgm.status();
+            push_bgm(proxy, &bgm);
+            Ok(serde_json::json!(bgm))
+        }
+        "bgm-stop" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            st.bgm.stop();
+            let bgm = st.bgm.status();
+            push_bgm(proxy, &bgm);
+            Ok(serde_json::json!(bgm))
+        }
+        "bgm-volume" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let vol = body.get("volume").and_then(|v| v.as_i64()).unwrap_or(70) as i32;
+            st.bgm.set_volume(vol);
+            st.lib.settings.bgm_volume = vol.clamp(0, 100);
+            let _ = st.lib.save();
+            let bgm = st.bgm.status();
+            push_bgm(proxy, &bgm);
+            Ok(serde_json::json!(bgm))
+        }
+        "import-motion" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let src = PathBuf::from(str_req("source")?);
+            let targets: Vec<String> = serde_json::from_value(
+                body.get("targets")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!([st.lib.settings.character.clone()])),
+            )?;
+            let in_place = body
+                .get("in_place")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let loop_anim = body.get("loop").and_then(|v| v.as_bool()).unwrap_or(true);
+            let name = str_opt("name");
+            let slot = body.get("slot").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            push_progress(proxy, &format!("正在匯入動作：{}…", src.display()));
+            let added = st.lib.import_motion_multi(
+                &src,
+                &targets,
+                name.as_deref(),
+                loop_anim,
+                in_place,
+                None,
+                None,
+                false,
+                None,
+                slot,
+            )?;
+            push_progress(proxy, &format!("成功匯入 {} 支角色動作", added.len()));
+            Ok(serde_json::json!(added))
+        }
+        "pak-discover" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let cands = st.lib.discover_pak_characters()?;
+            push_progress(
+                proxy,
+                &format!("掃描完成，找到 {} 位遊戲 Pak 角色", cands.len()),
+            );
+            Ok(serde_json::json!(cands))
+        }
+        "pak-import" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let targets = body
+                .get("targets")
+                .and_then(|v| v.as_array())
+                .context("targets array required")?
+                .clone();
+            let host_id = str_opt("host_id").unwrap_or_else(|| "yangyang".to_string());
+            let mut items = Vec::new();
+            for item in targets {
+                items.push(serde_json::from_value(item)?);
+            }
+            push_progress(proxy, &format!("正在從遊戲 Pak 萃取 {} 位角色…", items.len()));
+            let p_clone = proxy.clone();
+            let imported = st
+                .lib
+                .import_pak_characters(&items, &host_id, &move |m| push_progress(&p_clone, m))?;
+            push_progress(proxy, &format!("Pak 角色匯入完成：共 {} 位", imported.len()));
+            push_state(proxy);
+            Ok(serde_json::json!(imported))
+        }
+        "guess-base-char" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let src = PathBuf::from(str_req("source")?);
+            let guess = guess_base_character(&src, &st.lib.characters);
+            Ok(serde_json::json!({ "base_character": guess }))
+        }
+        "import-wwmi-mod" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let src = PathBuf::from(str_req("source")?);
+            let base = str_opt("base").filter(|s| !s.is_empty());
+            let char_id = str_opt("char_id").filter(|s| !s.is_empty());
+            let name = str_opt("name").filter(|s| !s.is_empty());
+            let host = str_opt("host").filter(|s| !s.is_empty());
+            push_progress(proxy, &format!("正在轉換外部 WWMI Mod：{}…", src.display()));
+            let p_clone = proxy.clone();
+            let entry = st.lib.import_wwmi_mod_character(
+                &src,
+                base.as_deref(),
+                char_id.as_deref(),
+                name.as_deref(),
+                host.as_deref(),
+                &move |m| push_progress(&p_clone, m),
+            )?;
+            push_progress(
+                proxy,
+                &format!(
+                    "Mod 匯入完成：{} ({})",
+                    entry.character.name, entry.character.id
+                ),
+            );
+            push_state(proxy);
+            Ok(serde_json::json!(entry))
+        }
+        "import-glb" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let glb = PathBuf::from(str_req("glb")?);
+            let cid = str_req("char_id")?;
+            let name = str_opt("name").unwrap_or_else(|| cid.clone());
+            let host = str_opt("host").unwrap_or_else(|| "yangyang".to_string());
+            push_progress(proxy, &format!("正在轉換 GLB 角色模型：{}…", glb.display()));
+            let p_clone = proxy.clone();
+            let entry = st
+                .lib
+                .import_fmodel_character(&glb, &cid, &name, &host, &move |m| {
+                    push_progress(&p_clone, m)
+                })?;
+            push_progress(
+                proxy,
+                &format!(
+                    "GLB 角色匯入完成：{} ({})",
+                    entry.character.name, entry.character.id
+                ),
+            );
+            push_state(proxy);
+            Ok(serde_json::json!(entry))
+        }
+        "parts" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let cid = str_opt("char_id").unwrap_or_else(|| st.lib.settings.character.clone());
+            Ok(serde_json::json!(st.lib.parts_of(&cid)?))
+        }
+        "set-part-kinds" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let cid = str_opt("char_id").unwrap_or_else(|| st.lib.settings.character.clone());
+            let mut kinds: BTreeMap<usize, String> = BTreeMap::new();
+            if let Some(obj) = body.get("kinds").and_then(|v| v.as_object()) {
+                for (k, v) in obj {
+                    if let (Ok(idx), Some(val)) = (k.parse::<usize>(), v.as_str()) {
+                        kinds.insert(idx, val.to_string());
+                    }
+                }
+            }
+            let n = st.lib.set_part_kinds(&cid, &kinds)?;
+            Ok(serde_json::json!({ "updated": n }))
+        }
+        "set-character-host" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let cid = str_req("char_id")?;
+            let hid = str_req("host_id")?;
+            let entry = st.lib.set_character_host(&cid, &hid)?;
+            Ok(serde_json::json!(entry))
+        }
+        "rename-clip" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let new_name = st.lib.rename_clip(&str_req("clip_id")?, &str_req("name")?)?;
+            Ok(serde_json::json!({ "name": new_name }))
+        }
+        "set-loop" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let l = body.get("loop").and_then(|v| v.as_bool()).unwrap_or(true);
+            st.lib.set_loop(&str_req("clip_id")?, l)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "set-trim" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let s = body.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let e = body.get("end").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let (rs, re) = st.lib.set_trim(&str_req("clip_id")?, s, e)?;
+            Ok(serde_json::json!({ "start": rs, "end": re }))
+        }
+        "set-slot" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let cid = str_opt("char_id").unwrap_or_else(|| st.lib.settings.character.clone());
+            let slot = body.get("slot").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+            st.lib.set_slot(&cid, slot, str_opt("clip_id").as_deref())?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "export-clip" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let cid = str_req("clip_id")?;
+            let p = PathBuf::from(str_req("path")?);
+            st.lib.export_clip(&cid, &p)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "delete-clip" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            st.lib.delete_clip(&str_req("clip_id")?)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "apply" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let (sum, deployed) = if let Some(clip_id) = str_opt("clip_id") {
+                st.lib.apply(&clip_id)?
+            } else {
+                st.lib.apply_character(str_opt("char_id").as_deref())?
+            };
+            push_progress(
+                proxy,
+                &format!(
+                    "已部署 {} 幀 @ {:.0} fps → {}",
+                    sum.frames,
+                    sum.fps,
+                    deployed.display()
+                ),
+            );
+            Ok(serde_json::json!({
+                "deployed": deployed.to_string_lossy(),
+                "frames": sum.frames,
+                "fps": sum.fps,
+                "sections": sum.sections,
+                "bytes": sum.bytes,
+            }))
+        }
+        "remove-from-game" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let n = st.lib.remove_from_game(str_opt("char_id").as_deref())?;
+            Ok(serde_json::json!({ "removed": n }))
+        }
+        "set-settings" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let mut cur = serde_json::to_value(&st.lib.settings)?;
+            if let (Some(dst), Some(src)) = (cur.as_object_mut(), body.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            st.lib.settings = serde_json::from_value(cur)?;
+            st.key_sync.set_enabled(st.lib.settings.bgm_sync_keys);
+            st.lib.save()?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        other => bail!("unknown API endpoint '/api/{other}'"),
+    }
+}
+
+fn handle_protocol(
+    request: Request<Vec<u8>>,
+    responder: RequestAsyncResponder,
+    state: Arc<Mutex<AppState>>,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    let path = request.uri().path().to_string();
+    if path == "/" || path == "/index.html" {
+        match embedded::ui_index_html() {
+            Ok(html) => {
+                responder.respond(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                        .body(html.into_bytes())
+                        .unwrap(),
+                );
+            }
+            Err(e) => {
+                responder.respond(json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    serde_json::json!({ "error": format!("{e:#}") }),
+                ));
+            }
+        }
+        return;
+    }
+
+    if let Some(op) = path.strip_prefix("/api/") {
+        let op = op.to_string();
+        let body = request.into_body();
+        std::thread::spawn(move || {
+            let res = handle_api(&op, &body, &state, &proxy);
+            respond_result(responder, res);
+        });
+        return;
+    }
+
+    responder.respond(
+        Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Vec::new())
+            .unwrap(),
+    );
+}
+
+fn eval_on_both(main_wv: &WebView, overlay_wv: &WebView, js: &str) {
+    let _ = main_wv.evaluate_script(js);
+    let _ = overlay_wv.evaluate_script(js);
+}
+
+pub fn run_gui(_args: &[String]) -> Result<()> {
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let state = Arc::new(Mutex::new(AppState::open(proxy.clone())?));
+    let webview_data_dir = {
+        let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+        st.lib.data_dir.join("webview2")
+    };
+    fs::create_dir_all(&webview_data_dir)?;
+    let mut web_ctx = WebContext::new(Some(webview_data_dir));
+
+    let title = format!("鳴潮動畫匯入器 v{}", env!("CARGO_PKG_VERSION"));
+    let main_win = WindowBuilder::new()
+        .with_title(title)
+        .with_inner_size(LogicalSize::new(1260.0, 820.0))
+        .build(&event_loop)
+        .context("failed to create main window")?;
+    let main_win_id: WindowId = main_win.id();
+
+    let overlay_win = WindowBuilder::new()
+        .with_title("WAI 遊戲懸浮面板")
+        .with_inner_size(LogicalSize::new(OVERLAY_WIDTH, OVERLAY_HEIGHT))
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_always_on_top(true)
+        .with_skip_taskbar(true)
+        .with_visible(false)
+        .build(&event_loop)
+        .context("failed to create overlay window")?;
+    let overlay_win_id: WindowId = overlay_win.id();
+
+    let s1 = Arc::clone(&state);
+    let p1 = proxy.clone();
+    let main_wv = WebViewBuilder::with_web_context(&mut web_ctx)
+        .with_asynchronous_custom_protocol("wai".into(), move |_id, req, resp| {
+            handle_protocol(req, resp, Arc::clone(&s1), p1.clone());
+        })
+        .with_url("http://wai.localhost/index.html")
+        .build(&main_win)
+        .context("failed to initialize WebView2 for main window (ensure Microsoft Edge WebView2 Runtime is installed)")?;
+
+    let s2 = Arc::clone(&state);
+    let p2 = proxy.clone();
+    let overlay_wv = WebViewBuilder::with_web_context(&mut web_ctx)
+        .with_transparent(true)
+        .with_asynchronous_custom_protocol("wai".into(), move |_id, req, resp| {
+            handle_protocol(req, resp, Arc::clone(&s2), p2.clone());
+        })
+        .with_url("http://wai.localhost/index.html?overlay=1")
+        .build(&overlay_win)
+        .context("failed to initialize WebView2 for overlay window")?;
+
+    win32::spawn_global_hotkeys(proxy.clone());
+
+    let mut overlay_visible = false;
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                if window_id == main_win_id {
+                    *control_flow = ControlFlow::Exit;
+                } else if window_id == overlay_win_id {
+                    overlay_visible = false;
+                    overlay_win.set_visible(false);
+                }
+            }
+            Event::UserEvent(ue) => match ue {
+                UserEvent::ToggleOverlay => {
+                    overlay_visible = !overlay_visible;
+                    overlay_win.set_visible(overlay_visible);
+                    if overlay_visible {
+                        overlay_win.set_focus();
+                        let _ = overlay_wv.evaluate_script(
+                            "window.__WAI_PUSH&&window.__WAI_PUSH({type:'state'});",
+                        );
+                    }
+                }
+                UserEvent::HideOverlay => {
+                    overlay_visible = false;
+                    overlay_win.set_visible(false);
+                }
+                UserEvent::SetOverlayCollapsed(collapsed) => {
+                    let h = if collapsed {
+                        OVERLAY_COLLAPSED_HEIGHT
+                    } else {
+                        OVERLAY_HEIGHT
+                    };
+                    overlay_win.set_inner_size(LogicalSize::new(OVERLAY_WIDTH, h));
+                }
+                UserEvent::DragOverlay => {
+                    let _ = overlay_win.drag_window();
+                }
+                UserEvent::PushJs(js) => {
+                    eval_on_both(&main_wv, &overlay_wv, &js);
+                }
+                UserEvent::BgmKey(kev) => {
+                    if let Ok(st) = state.lock() {
+                        match kev {
+                            BgmKeyEvent::RestartF5 => st.bgm.restart(),
+                            BgmKeyEvent::ToggleF7 => st.bgm.toggle_pause(),
+                            BgmKeyEvent::Slot(slot) => {
+                                let cid = st.lib.settings.character.clone();
+                                let (bgm_opt, lp) = st.lib.bgm_for_slot(&cid, slot);
+                                if let Some(p) = bgm_opt {
+                                    st.bgm.play(Path::new(&p), lp, Some(st.lib.settings.bgm_volume));
+                                }
+                            }
+                        }
+                        let bgm = st.bgm.status();
+                        if let Ok(json_s) =
+                            serde_json::to_string(&serde_json::json!({ "type": "bgm", "bgm": bgm }))
+                        {
+                            let js = format!("window.__WAI_PUSH&&window.__WAI_PUSH({json_s});");
+                            eval_on_both(&main_wv, &overlay_wv, &js);
+                        }
+                    }
+                }
+            },
+            _ => {}
+        }
+    });
+}
+
+pub fn run_gui_smoke(with_window: bool) -> Result<serde_json::Value> {
+    let html = embedded::ui_index_html()?;
+    if !html.contains("window.__WAI_PUSH") || !html.contains("/api/") {
+        bail!("embedded UI HTML missing expected protocol hooks");
+    }
+    let lib = Library::open(None, None)?;
+    let state_json = build_state_json(&lib, &BgmStatus::default());
+    let chars_n = lib.characters.len();
+    let hosts_n = load_hosts_array().len();
+
+    if with_window {
+        let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+        let data_dir = lib.data_dir.join("webview2");
+        fs::create_dir_all(&data_dir)?;
+        let mut web_ctx = WebContext::new(Some(data_dir));
+        let win = WindowBuilder::new()
+            .with_title("WAI Smoke")
+            .with_inner_size(LogicalSize::new(320.0, 200.0))
+            .with_visible(false)
+            .build(&event_loop)?;
+        let wv = WebViewBuilder::with_web_context(&mut web_ctx)
+            .with_asynchronous_custom_protocol("wai".into(), move |_id, _req, resp| {
+                resp.respond(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                        .body(html.as_bytes().to_vec())
+                        .unwrap(),
+                );
+            })
+            .with_url("http://wai.localhost/index.html")
+            .build(&win)?;
+        use tao::platform::run_return::EventLoopExtRunReturn;
+        let _ = event_loop.run_return(|_ev, _, flow| {
+            *flow = ControlFlow::Exit;
+        });
+        drop(wv);
+        drop(win);
+    }
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "ui_html_bytes": embedded::ui_index_html()?.len(),
+        "characters": chars_n,
+        "hosts": hosts_n,
+        "state_keys": state_json.as_object().map(|o| o.len()).unwrap_or(0),
+        "window_smoke": with_window,
+    }))
+}

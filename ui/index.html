@@ -1,0 +1,1636 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>鳴潮動畫匯入器 1.0.0</title>
+<style>
+  :root {
+    --bg: #0f151d;
+    --sidebar: #161e28;
+    --card: #141d28;
+    --card2: #151e29;
+    --border: #253445;
+    --border2: #304256;
+    --input: #0e141c;
+    --text: #eaf0f6;
+    --muted: #93a8bc;
+    --accent: #f9ae6c;
+    --accent-bg: #d98236;
+    --teal: #399ca8;
+    --teal-bg: #1f5f68;
+    --danger: #a83c3c;
+    --ok: #4caf50;
+  }
+  * { box-sizing: border-box; user-select: none; }
+  input, textarea, select, pre { user-select: text; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    font-family: "Microsoft JhengHei UI", "Segoe UI", sans-serif;
+    font-size: 13px; color: var(--text); background: var(--bg);
+    overflow: hidden;
+  }
+  body.overlay-mode { background: transparent; }
+
+  /* Scrollbars */
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: #0c1118; }
+  ::-webkit-scrollbar-thumb { background: #2b3c50; border-radius: 4px; }
+  ::-webkit-scrollbar-thumb:hover { background: #3c5470; }
+
+  /* Buttons & Inputs */
+  button {
+    font-family: inherit; font-size: 12.5px; color: var(--text);
+    background: #1d2836; border: 1px solid var(--border2); border-radius: 6px;
+    padding: 5px 11px; cursor: pointer; transition: background 0.12s, border-color 0.12s;
+    white-space: nowrap;
+  }
+  button:hover:not(:disabled) { background: #273649; border-color: #4b698a; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary {
+    background: var(--accent-bg); border-color: var(--accent); color: #10151c; font-weight: 700;
+    padding: 7px 14px;
+  }
+  button.primary:hover:not(:disabled) { background: #eea055; }
+  button.teal {
+    background: var(--teal-bg); border-color: var(--teal); color: #eaf9fa; font-weight: 600;
+    padding: 7px 12px;
+  }
+  button.teal:hover:not(:disabled) { background: #287782; }
+  button.danger { background: #4a2024; border-color: var(--danger); color: #ffd6d6; }
+  button.danger:hover:not(:disabled) { background: #652a30; }
+  input[type="text"], input[type="number"], select, textarea {
+    font-family: inherit; font-size: 12.5px; color: var(--text);
+    background: var(--input); border: 1px solid #2c3d50; border-radius: 5px;
+    padding: 5px 8px; outline: none;
+  }
+  input[type="text"]:focus, input[type="number"]:focus, select:focus { border-color: var(--accent); }
+  label.chk { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  input[type="checkbox"] { accent-color: var(--accent-bg); width: 15px; height: 15px; cursor: pointer; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .row-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .grow { flex: 1 1 auto; min-width: 0; }
+  .hidden { display: none !important; }
+
+  /* Main App Layout */
+  #appShell { display: flex; width: 100%; height: 100%; }
+  #sidebar {
+    width: 215px; flex-shrink: 0; background: var(--sidebar);
+    border-right: 1px solid #243242; display: flex; flex-direction: column; padding: 14px;
+    gap: 6px;
+  }
+  .brand-logo { font-family: "Segoe UI", sans-serif; font-size: 30px; font-weight: 800; color: var(--accent); line-height: 1.05; }
+  .brand-sub { font-size: 12px; color: #9eb2c4; margin-bottom: 10px; }
+  .nav-btn {
+    text-align: left; padding: 9px 12px; border-radius: 6px;
+    border: 1px solid transparent; background: transparent; color: #b8c9d9; font-weight: 600;
+  }
+  .nav-btn:hover { background: #1e2a38; color: #fff; }
+  .nav-btn.active { background: #263547; border-color: var(--accent); color: var(--accent); }
+  .side-btn { text-align: left; padding: 7px 10px; background: #1b2532; border-color: #2a394b; color: #c7d6e4; font-size: 12px; }
+
+  #mainArea { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; padding: 10px 12px; gap: 8px; height: 100%; }
+  .top-bar {
+    background: var(--card2); border: 1px solid #263547; border-radius: 8px;
+    padding: 8px 12px; display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+  }
+  .pages { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+  .page { display: none; flex-direction: column; gap: 8px; height: 100%; }
+  .page.active { display: flex; }
+
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px;
+  }
+  .card-title { font-weight: 700; color: var(--accent); margin-bottom: 8px; font-size: 13px; }
+  .actor-bar {
+    background: #142830; border: 1px solid #2a5560; border-radius: 8px; padding: 8px 12px;
+  }
+  .pill {
+    padding: 4px 10px; border-radius: 13px; background: #18222e;
+    border: 1px solid #2b3c4f; color: #a9bdd0; font-size: 12px;
+  }
+  .pill.active { background: #3a2b1d; border-color: var(--accent); color: var(--accent); font-weight: 700; }
+
+  .stage-grid { display: grid; grid-template-columns: 1.08fr 1fr; gap: 10px; flex: 1 1 auto; min-height: 0; }
+  @media (max-width: 980px) { .stage-grid { grid-template-columns: 1fr; } }
+
+  /* Fine-step slider */
+  .fine-step { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
+  .fine-step .lbl { width: 70px; flex-shrink: 0; font-size: 12px; }
+  .fine-step .step-btn { width: 26px; padding: 2px 0; font-weight: 700; background: #1f2c3b; }
+  .fine-step input[type="range"] { flex: 1 1 auto; accent-color: var(--accent); height: 5px; }
+  .fine-step input[type="number"] { width: 78px; text-align: right; padding: 3px 6px; }
+
+  /* Radar canvas */
+  #radarCanvas {
+    width: 100%; height: 225px; background: #0f161f; border: 1px solid #2d3b4d;
+    border-radius: 8px; cursor: crosshair; display: block;
+  }
+
+  /* Log & Footer */
+  .log-box {
+    flex-shrink: 0; background: #131b25; border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 10px;
+  }
+  #logText {
+    width: 100%; height: 78px; background: var(--input); border: 1px solid #253445; border-radius: 5px;
+    color: #c8d6e5; font-family: Consolas, "Microsoft JhengHei UI", monospace; font-size: 11.5px;
+    padding: 5px 8px; resize: none;
+  }
+
+  /* Library Table */
+  .lib-split { display: grid; grid-template-columns: 1.35fr 1fr; gap: 10px; flex: 1 1 auto; min-height: 0; }
+  .table-wrap { flex: 1 1 auto; overflow-y: auto; border: 1px solid #2c3d50; border-radius: 6px; background: var(--input); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { position: sticky; top: 0; background: #18222f; color: #b8cadb; padding: 6px 8px; text-align: left; border-bottom: 1px solid #2a3a4d; }
+  td { padding: 6px 8px; border-bottom: 1px solid #1a2430; cursor: pointer; }
+  tr.selected td { background: #243b55; color: #fff; }
+  tr:hover:not(.selected) td { background: #17212d; }
+
+  /* Modals */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(6, 10, 16, 0.78);
+    display: flex; align-items: center; justify-content: center; z-index: 900;
+  }
+  .modal {
+    background: #131b25; border: 1px solid #354b63; border-radius: 10px;
+    width: 760px; max-width: 94vw; max-height: 90vh; display: flex; flex-direction: column;
+    box-shadow: 0 18px 50px rgba(0,0,0,0.65); overflow: hidden;
+  }
+  .modal.wide { width: 920px; height: 680px; }
+  .modal-head {
+    background: #172333; border-bottom: 1px solid #2d445e; padding: 10px 14px;
+    display: flex; align-items: center; justify-content: space-between; font-weight: 700; color: #7cc0ff;
+  }
+  .modal-body { padding: 14px; overflow-y: auto; flex: 1 1 auto; display: flex; flex-direction: column; gap: 10px; }
+  .modal-foot { padding: 10px 14px; border-top: 1px solid #253445; display: flex; justify-content: flex-end; gap: 8px; }
+
+  #previewCanvas {
+    width: 100%; flex: 1 1 auto; min-height: 400px; background: #181c24;
+    border: 1px solid #2d3d50; border-radius: 6px; cursor: grab; display: block;
+  }
+  #previewCanvas:active { cursor: grabbing; }
+
+  /* Overlay Mode Styles */
+  #overlayCard {
+    width: 440px; background: rgba(13, 20, 30, 0.93);
+    border: 1px solid #385576; border-radius: 10px; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  #overlayCard.translucent { background: rgba(13, 20, 30, 0.78); }
+  .ov-header {
+    background: rgba(23, 35, 51, 0.96); border-bottom: 1px solid #2d445e;
+    padding: 7px 8px 7px 12px; display: flex; align-items: center; gap: 6px; cursor: move;
+  }
+  .ov-title { color: #7cc0ff; font-weight: 700; font-size: 12.5px; flex: 1; }
+  .ov-win-btn { background: transparent; border: none; color: #a9c1d9; font-weight: 700; padding: 2px 7px; }
+  .ov-win-btn:hover { background: #2c4159; color: #fff; }
+  .ov-body { padding: 9px 12px 11px; display: flex; flex-direction: column; gap: 7px; }
+</style>
+</head>
+<body>
+
+<!-- ==================== MAIN LAUNCHER SHELL ==================== -->
+<div id="appShell" class="hidden">
+  <aside id="sidebar">
+    <div class="brand-logo">WAI</div>
+    <div class="brand-sub">WavesAnimation<br>Importer &middot; v1.0.0</div>
+    <button class="nav-btn active" data-tab="0">&#x1F3AD;  雙人舞台・生成角色</button>
+    <button class="nav-btn" data-tab="1">&#x1F4E6;  動作庫與角色模型</button>
+    <button class="nav-btn" data-tab="2">&#x2699;  物理與系統設定</button>
+    <div style="flex:1"></div>
+    <div class="muted" style="margin-bottom:2px">快捷工具與目錄</div>
+    <button class="side-btn" id="btnOpenMods">&#x1F4C2;  開啟 Mods 資料夾</button>
+    <button class="side-btn" id="btnOpenData">&#x1F5C2;  開啟資料目錄</button>
+    <button class="side-btn" id="btnSidePak">&#x26A1;  從鳴潮直讀角色…</button>
+    <button class="side-btn" id="btnSideMod">&#x1F457;  匯入外部外觀 Mod…</button>
+    <button class="side-btn" id="btnSideSetup">&#x1F527;  首次設定精靈…</button>
+  </aside>
+
+  <main id="mainArea">
+    <!-- Top WWMI Header Bar -->
+    <div class="top-bar">
+      <div id="wwmiStatusText" class="grow" style="font-size:12.5px">載入器檢測中…</div>
+      <button id="btnRefreshWwmi">重新檢測</button>
+      <button id="btnOpenXxmi">XXMI 設定</button>
+      <button class="teal" id="btnToggleOverlay">&#x1F4CC; 遊戲懸浮面板 (Alt+Num0)</button>
+      <button class="primary" id="btnLaunchGame">&#x25B6; 啟動鳴潮（自動掛載 WWMI）</button>
+    </div>
+
+    <div class="pages">
+      <!-- TAB 0: STAGE -->
+      <section class="page active" id="page0">
+        <!-- Pairs bar -->
+        <div class="row-wrap">
+          <span class="muted">&#x1F4BE; 已儲存配對舞台：</span>
+          <select id="pairSelect" style="min-width:210px"></select>
+          <button id="btnLoadPair">載入配對</button>
+          <button id="btnSavePair">＋ 儲存目前配對…</button>
+          <button id="btnDelPair">刪除</button>
+          <button id="btnExpZip">&#x1F4E4; 匯出 ZIP</button>
+          <button id="btnImpZip">&#x1F4E5; 匯入 ZIP</button>
+        </div>
+
+        <!-- Host bar -->
+        <div class="actor-bar row-wrap">
+          <span style="color:#7ee0d8;font-weight:700">&#x1F3AE; 場上主控</span>
+          <select id="stageHostChar"></select>
+          <span style="color:#7ee0d8;font-weight:700">主控動作</span>
+          <select id="stageHostMotion" class="grow"></select>
+          <button id="btnPickHostMotion">&#x1F4C1; 挑動作…</button>
+          <button id="btnPreviewHost">&#x1F441; 預覽</button>
+          <label class="chk" title="隱藏場上主控角色本體與武器，保留面前生成角色">
+            <input type="checkbox" id="chkHideHost" /> 隱藏主控（第一人稱）
+          </label>
+        </div>
+
+        <!-- Contact Offset Row (shown for pose:* interaction) -->
+        <div class="card row-wrap hidden" id="contactOffsetRow" style="padding:6px 10px">
+          <span class="muted">&#x1F91D; 雙手接觸微調（公分）：</span>
+          <label class="row">右偏移 <input type="number" id="offRight" step="1" style="width:72px" /></label>
+          <label class="row">前距離 <input type="number" id="offFwd" step="1" style="width:72px" /></label>
+          <label class="row">高度 <input type="number" id="offUp" step="1" style="width:72px" /></label>
+        </div>
+
+        <!-- Partner slot pills -->
+        <div class="row-wrap">
+          <span class="muted">&#x2728; 面前生成角色欄位：</span>
+          <div id="partnerPills" class="row" style="gap:5px"></div>
+          <div class="grow"></div>
+          <button id="btnRemovePartner">&#x2715; 移除此欄位角色</button>
+        </div>
+
+        <!-- Main Stage 2-Column Grid -->
+        <div class="stage-grid">
+          <!-- Left: Partner character & motion & BGM -->
+          <div class="card" style="display:flex;flex-direction:column;gap:8px">
+            <div class="card-title">&#x2460; 選擇生成角色與動作</div>
+            <div class="row">
+              <input type="text" id="partnerFilter" class="grow" placeholder="輸入名稱篩選角色（例如：守岸人、長離、千咲…）" />
+              <button class="teal" id="btnStagePak" style="padding:5px 9px">&#x26A1; 從遊戲直讀角色</button>
+              <button id="btnStageMod" style="padding:5px 9px">&#x1F457; 匯入外觀 Mod…</button>
+            </div>
+            <div class="row">
+              <span class="muted" style="width:68px">生成角色：</span>
+              <select id="partnerChar" class="grow"></select>
+            </div>
+            <div class="row">
+              <span class="muted" style="width:68px">顯示模式：</span>
+              <select id="partnerMode" class="grow">
+                <option value="spawn">面前生成（預設，遊戲內可開關／切換）</option>
+                <option value="companion">固定同框（並肩常駐顯示）</option>
+                <option value="alternate">替換主角色（Alt+←/→ 輪流替換）</option>
+              </select>
+              <span class="muted">槽位</span>
+              <select id="partnerSlot" style="width:78px"></select>
+            </div>
+            <div class="row">
+              <span class="muted" style="width:68px">播放動作：</span>
+              <select id="partnerMotion" class="grow"></select>
+            </div>
+            <div class="row-wrap">
+              <button id="btnPickPartnerMotion">&#x1F4C1; 挑動作檔…</button>
+              <label class="chk"><input type="checkbox" id="chkPartnerInPlace" checked /> 原地播放</label>
+              <label class="chk"><input type="checkbox" id="chkPaired1to1" /> &#x1F517; 雙人 1:1 鎖定</label>
+              <label class="chk"><input type="checkbox" id="chkSpawnEnabled" checked /> 預設顯示生成</label>
+            </div>
+            <!-- BGM Row -->
+            <div class="card" style="padding:7px 9px;background:#101720">
+              <div class="row">
+                <span id="bgmLabel" class="grow muted">&#x1F3B5; 音樂：未綁定</span>
+                <button id="btnBindBgm">綁定音樂…</button>
+                <button id="btnClearBgm">清除</button>
+              </div>
+              <div class="row" style="margin-top:6px">
+                <button id="btnBgmPlay">&#x25B6;/&#x23F8;</button>
+                <button id="btnBgmRestart">&#x23EE;</button>
+                <button id="btnBgmStop">&#x25A0;</button>
+                <span class="muted">音量</span>
+                <input type="range" id="bgmVol" min="0" max="100" value="70" style="width:85px;accent-color:var(--accent)" />
+                <label class="chk muted"><input type="checkbox" id="chkBgmSync" checked /> &#x1F3B6; 跟隨遊戲 F5/F7/Alt+1~9</label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Radar + Sliders -->
+          <div class="card" style="display:flex;flex-direction:column;gap:7px">
+            <div class="card-title">&#x2461; 決定站位與朝向（相對主控角色）</div>
+            <canvas id="radarCanvas" width="460" height="225"></canvas>
+            <div class="fine-step">
+              <span class="lbl">往前距離</span>
+              <button class="step-btn" data-target="slFwd" data-delta="-5">−</button>
+              <input type="range" id="slFwd" min="-500" max="500" step="1" value="120" />
+              <button class="step-btn" data-target="slFwd" data-delta="5">＋</button>
+              <input type="number" id="numFwd" step="1" value="120" />
+            </div>
+            <div class="fine-step">
+              <span class="lbl">往右偏移</span>
+              <button class="step-btn" data-target="slRight" data-delta="-5">−</button>
+              <input type="range" id="slRight" min="-500" max="500" step="1" value="0" />
+              <button class="step-btn" data-target="slRight" data-delta="5">＋</button>
+              <input type="number" id="numRight" step="1" value="0" />
+            </div>
+            <div class="fine-step">
+              <span class="lbl">上下高度</span>
+              <button class="step-btn" data-target="slUp" data-delta="-2">−</button>
+              <input type="range" id="slUp" min="-200" max="200" step="1" value="0" />
+              <button class="step-btn" data-target="slUp" data-delta="2">＋</button>
+              <input type="number" id="numUp" step="1" value="0" />
+            </div>
+            <div class="fine-step">
+              <span class="lbl">面對朝向</span>
+              <button class="step-btn" data-target="slYaw" data-delta="-15">−</button>
+              <input type="range" id="slYaw" min="-180" max="180" step="5" value="180" />
+              <button class="step-btn" data-target="slYaw" data-delta="15">＋</button>
+              <input type="number" id="numYaw" step="5" value="180" />
+            </div>
+            <div class="row-wrap">
+              <button class="preset-btn" data-r="0" data-f="120" data-u="0" data-y="180">面對面 120cm</button>
+              <button class="preset-btn" data-r="0" data-f="48" data-u="0" data-y="180">近距互動 48cm</button>
+              <button class="preset-btn" data-r="0" data-f="44" data-u="0" data-y="0">背後環抱 44cm</button>
+              <button class="preset-btn" data-r="55" data-f="0" data-u="0" data-y="0">右側並肩</button>
+              <button class="preset-btn" data-r="-55" data-f="0" data-u="0" data-y="0">左側並肩</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Stage Bottom Action Bar -->
+        <div class="card row-wrap" style="padding:9px 12px">
+          <div id="stageSummary" class="grow muted">舞台配置就緒</div>
+          <button id="btnStagePreview3d">&#x1F441; 3D 雙人舞台預覽</button>
+          <button class="teal" id="btnLivePlace">&#x26A1; 僅更新站位（0.01 秒免重烘）</button>
+          <button class="primary" id="btnApplyStage">&#x1F680; 套用舞台到遊戲（自動轉動作＋烘焙部署）</button>
+        </div>
+      </section>
+
+      <!-- TAB 1: LIBRARY & MODELS -->
+      <section class="page" id="page1">
+        <div class="lib-split">
+          <div class="card" style="display:flex;flex-direction:column;gap:8px;min-height:0">
+            <div class="card-title">角色模型與專屬動畫庫</div>
+            <div class="row-wrap">
+              <span>檢視角色</span>
+              <select id="libCharBox" class="grow"></select>
+              <button id="btnLibPak">&#x26A1; 從遊戲直讀角色…</button>
+              <button id="btnLibMod">&#x1F457; 匯入外觀 Mod…</button>
+              <button id="btnLibGlb">匯入 .glb…</button>
+            </div>
+            <div class="row hidden" id="libHostRow">
+              <span>單獨替換宿主</span>
+              <select id="libHostBox" class="grow"></select>
+              <button id="btnEditParts">調整模型部位材質…</button>
+            </div>
+            <div class="row-wrap">
+              <button id="btnLibImport">批次匯入動作…</button>
+              <label class="chk"><input type="checkbox" id="chkLibInPlace" /> 原地播放</label>
+              <label class="chk"><input type="checkbox" id="chkLibLoop" checked /> 循環</label>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>名稱</th><th>長度</th><th>來源</th><th>匯入時間</th></tr></thead>
+                <tbody id="libTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card" style="display:flex;flex-direction:column;gap:10px">
+            <div class="card-title">選取的動畫片段管理</div>
+            <div id="detName" style="font-size:16px;font-weight:700">尚未選取動畫</div>
+            <div id="detInfo" class="muted" style="white-space:pre-wrap;line-height:1.45">請從左側動畫庫選擇片段</div>
+            <label class="chk"><input type="checkbox" id="chkDetLoop" checked /> 循環播放</label>
+            <div class="row">
+              <span>裁剪區間（秒）：</span>
+              <input type="number" id="trimStart" step="0.5" min="0" style="width:82px" />
+              <span>到</span>
+              <input type="number" id="trimEnd" step="0.5" min="0" style="width:82px" />
+              <button id="btnSaveTrim">套用裁切</button>
+            </div>
+            <div class="row">
+              <span>動作槽位：</span>
+              <select id="detSlot" class="grow"></select>
+            </div>
+            <button class="primary" id="btnLibApply">套用此角色全部槽位到遊戲</button>
+            <div class="row-wrap">
+              <button id="btnLibPreview">&#x1F441; 預覽動作…</button>
+              <button id="btnLibRename">重新命名</button>
+              <button id="btnLibExport">另存 JSON…</button>
+              <button class="danger" id="btnLibDelete">刪除</button>
+            </div>
+            <div style="flex:1"></div>
+            <button id="btnLibRemoveMod">從遊戲移除此角色的模組</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: SETTINGS -->
+      <section class="page" id="page2">
+        <div class="card">
+          <div class="card-title">二次物理擺動與緩衝區最佳化</div>
+          <div style="display:flex;flex-direction:column;gap:9px">
+            <label class="chk"><input type="checkbox" id="setChestPhys" /> 胸部跟著動作輕微晃動（自動套用至所有含胸骨與 ZSpring 胸骨之角色）</label>
+            <label class="chk"><input type="checkbox" id="setHairPhys" /> 頭髮與衣襬跟著動作甩動（含膠囊防穿模碰撞）</label>
+            <label class="chk"><input type="checkbox" id="setFootIk" /> 腳底防穿地與水平防滑步雙骨 Leg IK（跨身高 1:1 與匯入時貼地）</label>
+            <label class="chk"><input type="checkbox" id="setCompact" /> 長動畫（&gt;30 秒）智慧 15fps 緩衝區瘦身（GPU 四元數內插，省 50% 記憶體）</label>
+          </div>
+        </div>
+        <div class="card" style="display:flex;flex-direction:column;gap:9px">
+          <div class="card-title">路徑與系統設定</div>
+          <div class="row">
+            <span style="width:150px">WWMI Mods 資料夾：</span>
+            <input type="text" id="setModsDir" class="grow" placeholder="例如 D:\Dev\XXMI-Launcher\WWMI\Mods" />
+            <button id="btnBrowseMods">瀏覽…</button>
+          </div>
+          <div class="row">
+            <span style="width:150px">鳴潮遊戲目錄：</span>
+            <input type="text" id="setGameDir" class="grow" placeholder="自動偵測或選 Wuthering Waves Game" />
+            <button id="btnBrowseGame">瀏覽…</button>
+          </div>
+          <div class="row">
+            <span style="width:150px">FModel 匯出目錄：</span>
+            <input type="text" id="setFmodelDir" class="grow" placeholder="選填（Pak 直讀無須 FModel）" />
+            <button id="btnBrowseFmodel">瀏覽…</button>
+          </div>
+          <div class="row-wrap" style="margin-top:4px">
+            <button id="btnSaveSettings" class="primary">儲存設定</button>
+            <button id="btnRefreshKeys">更新鳴潮 Pak 解密金鑰 (wuwa_keys.json)</button>
+            <span class="muted">FBX 已由內建 ufbx 原生讀取（免安裝 Blender 4.2）。</span>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Bottom Log -->
+    <div class="log-box">
+      <div class="muted" style="margin-bottom:4px">
+        快捷鍵：<b>Alt+Num0</b>（或 <b>Ctrl+Alt+0</b>）呼出遊戲置頂懸浮面板｜<b>Ctrl+Alt+Insert</b> 第一人稱隱藏主控｜<b>F10</b> 重載模組｜<b>Alt+Insert</b> 顯示/收起生成角色｜<b>Alt+←/→</b> 切換生成角色｜<b>Ctrl+Alt+方向鍵</b> 走位｜<b>Alt+小鍵盤 1–9</b> 槽位｜<b>Alt+↑/↓</b> 變速｜<b>F7</b> 開關主控動作
+      </div>
+      <textarea id="logText" readonly>準備就緒。在「雙人舞台・生成角色」選好面前要生成的角色、動作與站位後，按「套用舞台到遊戲」即可！</textarea>
+    </div>
+  </main>
+</div>
+
+<!-- ==================== OVERLAY SHELL (?overlay=1) ==================== -->
+<div id="overlayCard" class="hidden">
+  <div class="ov-header" id="ovDragHandle">
+    <span class="ov-title">&#x1F4CC; WAI 遊戲懸浮面板 (Alt+Num0 / Ctrl+Alt+0)</span>
+    <button class="ov-win-btn" id="ovOpacityBtn" title="切換半透明度">透</button>
+    <button class="ov-win-btn" id="ovCollapseBtn" title="摺疊／展開">—</button>
+    <button class="ov-win-btn" id="ovCloseBtn" title="隱藏面板">&#x2715;</button>
+  </div>
+  <div class="ov-body" id="ovBody">
+    <div class="row" style="justify-content:space-between">
+      <label class="chk"><input type="checkbox" id="ovHideHost" /> &#x1F441; 隱藏主控</label>
+      <label class="chk"><input type="checkbox" id="ovSpawnEn" /> &#x2728; 顯示生成角色</label>
+    </div>
+    <div class="row">
+      <span class="muted" style="width:62px">主控姿勢</span>
+      <select id="ovHostMotion" class="grow"></select>
+    </div>
+    <div class="row">
+      <span class="muted" style="width:62px">生成欄位</span>
+      <select id="ovPartnerSlot" style="width:82px"></select>
+      <select id="ovPartnerChar" class="grow"></select>
+    </div>
+    <div class="row">
+      <span class="muted" style="width:62px">角色動作</span>
+      <select id="ovPartnerMotion" class="grow"></select>
+    </div>
+    <div class="fine-step"><span class="lbl">往前距離</span><input type="range" id="ovFwd" min="-500" max="500" step="1" /><input type="number" id="ovNumFwd" step="1" /></div>
+    <div class="fine-step"><span class="lbl">往右偏移</span><input type="range" id="ovRight" min="-500" max="500" step="1" /><input type="number" id="ovNumRight" step="1" /></div>
+    <div class="fine-step"><span class="lbl">上下高度</span><input type="range" id="ovUp" min="-200" max="200" step="1" /><input type="number" id="ovNumUp" step="1" /></div>
+    <div class="fine-step"><span class="lbl">面對朝向</span><input type="range" id="ovYaw" min="-180" max="180" step="5" /><input type="number" id="ovNumYaw" step="5" /></div>
+    <div class="row" style="gap:4px">
+      <button class="ov-preset grow" data-r="0" data-f="120" data-u="0" data-y="180">面對面 120</button>
+      <button class="ov-preset grow" data-r="0" data-f="48" data-u="0" data-y="180">貼近 48</button>
+      <button class="ov-preset grow" data-r="0" data-f="44" data-u="0" data-y="0">環抱 44</button>
+      <button class="ov-preset grow" data-r="42" data-f="6" data-u="0" data-y="0">並肩 42</button>
+    </div>
+    <div class="row">
+      <span id="ovBgmLabel" class="grow muted">&#x1F3B5; BGM</span>
+      <button id="ovBgmPlay">&#x25B6;/&#x23F8;</button>
+      <button id="ovBgmRestart">&#x23EE;</button>
+      <button id="ovBgmStop">&#x25A0;</button>
+    </div>
+    <div class="row">
+      <button id="ovLiveBtn" class="teal">&#x26A1; 寫入站位 (按 F10)</button>
+      <button id="ovBakeBtn" class="primary grow">&#x1F680; 套用角色／動作變更</button>
+    </div>
+    <div id="ovStatus" class="muted">提示：站位滑桿 0.01 秒自動寫入 SpawnConfig.ini。</div>
+  </div>
+</div>
+
+<!-- ==================== MODALS ==================== -->
+<div id="modalRoot" class="modal-backdrop hidden"></div>
+
+<script>
+const IS_OVERLAY = new URLSearchParams(location.search).get('overlay') === '1';
+let APP = null;
+let ACTIVE_P_IDX = 0;
+let DRAFT_PARTNERS = [];
+let DRAFT_SLOTS = {};
+let DRAFT_HOST_MOTION = 'native';
+let LIB_SELECTED_CLIP = '';
+let LIB_SELECTED_CHAR = 'rover_male';
+let OVERLAY_TRANSLUCENT = false;
+let OVERLAY_COLLAPSED = false;
+let OVERLAY_LIVE_TIMER = null;
+
+const POST = async (op, body = {}) => {
+  const res = await fetch('/api/' + op, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+};
+
+function logLine(msg) {
+  if (IS_OVERLAY) {
+    const s = document.getElementById('ovStatus');
+    if (s) s.textContent = msg;
+    return;
+  }
+  const el = document.getElementById('logText');
+  if (!el) return;
+  el.value = (el.value ? el.value + '\n' : '') + msg;
+  el.scrollTop = el.scrollHeight;
+}
+
+window.__WAI_PUSH = (ev) => {
+  if (!ev) return;
+  if (ev.type === 'progress') logLine(ev.text || '');
+  if (ev.type === 'state') refreshState();
+  if (ev.type === 'bgm') updateBgmUi(ev.bgm);
+};
+
+const PALETTES = [
+  { body: '#5eaef8', hair: '#f0cd69', cloth: '#7dd2ff', chest: '#ff96b9', cloud: 'rgba(120,190,255,0.42)', accent: '#bae0ff' },
+  { body: '#f9ae6c', hair: '#ffda78', cloth: '#ff96c3', chest: '#ff78a5', cloud: 'rgba(255,190,140,0.45)', accent: '#ffe2c2' },
+  { body: '#3eccc0', hair: '#ebd778', cloth: '#82ebdc', chest: '#ff96be', cloud: 'rgba(90,220,205,0.42)', accent: '#b4f5ee' },
+  { body: '#b98eff', hair: '#f5d78c', cloth: '#d2afff', chest: '#ff9bcd', cloud: 'rgba(195,160,255,0.42)', accent: '#e4d2ff' }
+];
+
+function fmtDur(sec) {
+  const m = Math.floor((sec || 0) / 60);
+  const s = ((sec || 0) % 60).toFixed(1).padStart(4, '0');
+  return `${m}:${s}`;
+}
+
+function emptyPartner() {
+  return { character: '', right: 0, forward: 48, up: 0, yaw: 180, mode: 'spawn', alternate: false };
+}
+
+async function refreshState() {
+  APP = await POST('state');
+  const s = APP.settings;
+  if (!LIB_SELECTED_CHAR) LIB_SELECTED_CHAR = s.character || 'rover_male';
+  if (!APP.characters.some(c => c.id === LIB_SELECTED_CHAR)) LIB_SELECTED_CHAR = s.character || 'rover_male';
+
+  // Sync stage draft from settings
+  const partners = (s.partners && s.partners[s.character]) || [];
+  DRAFT_PARTNERS = Array.from({ length: 6 }, (_, i) => partners[i] ? { ...partners[i] } : null);
+  DRAFT_SLOTS = JSON.parse(JSON.stringify(s.slots || {}));
+  if (s.applied && s.applied[s.character]) {
+    DRAFT_HOST_MOTION = s.applied[s.character];
+  } else {
+    DRAFT_HOST_MOTION = (s.host_native_pose && s.host_native_pose[s.character]) ? 'native' : 'builtin:idle';
+  }
+  if (s.host_pose_action && s.host_pose_action[s.character]) {
+    DRAFT_HOST_MOTION = 'pose:' + s.host_pose_action[s.character];
+  }
+
+  if (IS_OVERLAY) renderOverlay();
+  else renderMain();
+  updateBgmUi(APP.bgm_status);
+}
+
+function updateBgmUi(bgm) {
+  if (!bgm) return;
+  const txt = bgm.file_name
+    ? `\u{1F3B5} ${bgm.playing ? (bgm.paused ? '已暫停' : '播放中') : '就緒'}：${bgm.file_name}`
+    : '\u{1F3B5} 音樂：未綁定';
+  const el = document.getElementById('bgmLabel');
+  if (el) el.textContent = txt;
+  const ov = document.getElementById('ovBgmLabel');
+  if (ov) ov.textContent = txt;
+}
+
+function fillMotionSelect(selectEl, charId, includeHostPresets) {
+  const prev = selectEl.value;
+  selectEl.innerHTML = '';
+  if (includeHostPresets) {
+    selectEl.add(new Option('\u{1F3AE} 保持遊戲原動作（自由走動，不覆寫主控）', 'native'));
+    for (const pr of APP.interaction_presets || []) {
+      selectEl.add(new Option(pr.label, 'pose:' + pr.key));
+    }
+  }
+  selectEl.add(new Option('\u{1F338} 自然呼吸待機 [內建放鬆站姿]', 'builtin:idle'));
+  const clips = (APP.index.clips || []).filter(c => c.character === charId);
+  const ownedSrc = new Set(clips.map(c => (c.source || '').toLowerCase()));
+  for (const c of clips) {
+    selectEl.add(new Option(`${c.name} (${fmtDur(c.duration)} \u00B7 ${c.kind})`, 'clip:' + c.id));
+  }
+  for (const mpath of (APP.motions || [])) {
+    const fn = mpath.split(/[/\\]/).pop();
+    if (!ownedSrc.has(fn.toLowerCase())) {
+      selectEl.add(new Option(`\u26A1 ${fn} [待自動轉換]`, 'file:' + mpath));
+    }
+  }
+  if ([...selectEl.options].some(o => o.value === prev)) selectEl.value = prev;
+}
+
+function renderMain() {
+  if (!APP) return;
+  const s = APP.settings;
+  // WWMI status
+  const st = APP.wwmi_status || {};
+  document.getElementById('wwmiStatusText').textContent = st.ready
+    ? `載入器就緒 (XXMI ${st.xxmi_version || '?'} / WWMI ${st.wwmi_version || '?'} | 啟用：${(st.active_mods || []).join('、') || '無'})`
+    : (st.summary || '尚未偵測到 WWMI');
+
+  // Pairs
+  const pairSel = document.getElementById('pairSelect');
+  pairSel.innerHTML = '';
+  for (const p of (APP.pairs.pairs || [])) {
+    pairSel.add(new Option(`${p.name} (${p.host_id})`, p.id));
+  }
+  if (!pairSel.options.length) pairSel.add(new Option('(尚無已儲存配對舞台)', ''));
+
+  // Host selector (native characters)
+  const hostSel = document.getElementById('stageHostChar');
+  hostSel.innerHTML = '';
+  for (const c of APP.characters) {
+    if (!c.custom_mesh) hostSel.add(new Option(c.name, c.id));
+  }
+  hostSel.value = s.character;
+  document.getElementById('chkHideHost').checked = !!s.hide_host;
+
+  const hmSel = document.getElementById('stageHostMotion');
+  fillMotionSelect(hmSel, s.character, true);
+  if ([...hmSel.options].some(o => o.value === DRAFT_HOST_MOTION)) hmSel.value = DRAFT_HOST_MOTION;
+  const isPose = hmSel.value.startsWith('pose:');
+  document.getElementById('contactOffsetRow').classList.toggle('hidden', !isPose);
+  const off = s.contact_offset || [0, 0, 0];
+  document.getElementById('offRight').value = off[0];
+  document.getElementById('offFwd').value = off[1];
+  document.getElementById('offUp').value = off[2];
+
+  // Partner pills
+  const pills = document.getElementById('partnerPills');
+  pills.innerHTML = '';
+  for (let i = 0; i < 6; i++) {
+    const p = DRAFT_PARTNERS[i];
+    const cname = p && p.character ? (APP.characters.find(x => x.id === p.character)?.name || p.character) : '空';
+    const b = document.createElement('button');
+    b.className = 'pill' + (i === ACTIVE_P_IDX ? ' active' : '');
+    b.textContent = `#${i + 1} ${cname}`;
+    b.onclick = () => { ACTIVE_P_IDX = i; renderPartnerControls(); drawRadar(); };
+    pills.appendChild(b);
+  }
+
+  renderPartnerControls();
+  drawRadar();
+  renderLibraryTab();
+  renderSettingsTab();
+}
+
+function renderPartnerControls() {
+  if (!APP) return;
+  const s = APP.settings;
+  const pills = document.getElementById('partnerPills').children;
+  for (let i = 0; i < pills.length; i++) {
+    pills[i].classList.toggle('active', i === ACTIVE_P_IDX);
+    const p = DRAFT_PARTNERS[i];
+    const cname = p && p.character ? (APP.characters.find(x => x.id === p.character)?.name || p.character) : '空';
+    pills[i].textContent = `#${i + 1} ${cname}`;
+  }
+
+  const filter = (document.getElementById('partnerFilter').value || '').trim().toLowerCase();
+  const pChar = document.getElementById('partnerChar');
+  pChar.innerHTML = '';
+  pChar.add(new Option('(不在此欄位生成)', ''));
+  for (const c of APP.characters) {
+    if (c.custom_mesh && c.id !== s.character) {
+      if (!filter || c.name.toLowerCase().includes(filter) || c.id.toLowerCase().includes(filter)) {
+        pChar.add(new Option(c.name, c.id));
+      }
+    }
+  }
+  const slotSel = document.getElementById('partnerSlot');
+  if (!slotSel.options.length) {
+    for (let k = 1; k <= 9; k++) slotSel.add(new Option(`槽位 ${k}`, String(k)));
+  }
+
+  const cur = DRAFT_PARTNERS[ACTIVE_P_IDX] || emptyPartner();
+  if ([...pChar.options].some(o => o.value === cur.character)) pChar.value = cur.character;
+  document.getElementById('partnerMode').value = cur.mode || 'spawn';
+
+  const pMot = document.getElementById('partnerMotion');
+  fillMotionSelect(pMot, cur.character || s.character, false);
+  const slotNum = slotSel.value || '1';
+  const savedCid = cur.character && DRAFT_SLOTS[cur.character] && DRAFT_SLOTS[cur.character][slotNum];
+  if (savedCid && [...pMot.options].some(o => o.value === 'clip:' + savedCid)) {
+    pMot.value = 'clip:' + savedCid;
+  }
+
+  const syncVal = (sl, num, val) => {
+    document.getElementById(sl).value = val;
+    document.getElementById(num).value = val;
+  };
+  syncVal('slFwd', 'numFwd', cur.forward ?? 48);
+  syncVal('slRight', 'numRight', cur.right ?? 0);
+  syncVal('slUp', 'numUp', cur.up ?? 0);
+  syncVal('slYaw', 'numYaw', cur.yaw ?? 180);
+
+  document.getElementById('chkPaired1to1').checked = !!s.paired_1to1;
+  document.getElementById('chkSpawnEnabled').checked = s.spawn_enabled !== false;
+  document.getElementById('bgmVol').value = s.bgm_volume ?? 70;
+  document.getElementById('chkBgmSync').checked = s.bgm_sync_keys !== false;
+
+  const activeList = DRAFT_PARTNERS.filter(x => x && x.character).map((x, idx) => {
+    const nm = APP.characters.find(c => c.id === x.character)?.name || x.character;
+    return `#${idx + 1} ${nm} (前${x.forward}/右${x.right}/${x.yaw}°)`;
+  });
+  const hName = APP.characters.find(c => c.id === s.character)?.name || s.character;
+  document.getElementById('stageSummary').textContent =
+    `主控：${hName} ｜ 生成：` + (activeList.length ? activeList.join('、') : '(未選擇)');
+}
+
+function drawRadar() {
+  const cv = document.getElementById('radarCanvas');
+  if (!cv || !APP) return;
+  const ctx = cv.getContext('2d');
+  const w = cv.width, h = cv.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#0f161f';
+  ctx.fillRect(0, 0, w, h);
+
+  const cx = w * 0.5, cy = h * 0.67;
+  const s = Math.min(w, h) / (260 * 1.45);
+  const stepPx = 50 * s;
+
+  ctx.strokeStyle = '#1b2634'; ctx.lineWidth = 1;
+  for (let k = -10; k <= 10; k++) {
+    ctx.beginPath(); ctx.moveTo(cx + k * stepPx, 0); ctx.lineTo(cx + k * stepPx, h); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, cy + k * stepPx); ctx.lineTo(w, cy + k * stepPx); ctx.stroke();
+  }
+  ctx.strokeStyle = '#263648'; ctx.setLineDash([4, 4]);
+  for (const dist of [100, 200]) {
+    ctx.beginPath(); ctx.arc(cx, cy, dist * s, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.strokeStyle = '#34475e';
+  ctx.beginPath(); ctx.moveTo(cx, 6); ctx.lineTo(cx, h - 6); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(6, cy); ctx.lineTo(w - 6, cy); ctx.stroke();
+
+  const drawMarker = (x, y, yawDeg, color, r, filled) => {
+    const rad = yawDeg * Math.PI / 180;
+    const dx = -Math.sin(rad), dy = -Math.cos(rad);
+    ctx.fillStyle = filled ? color : '#141c26';
+    ctx.strokeStyle = color; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x + dx * (r + 9), y + dy * (r + 9));
+    ctx.lineTo(x + dx * (r + 1) - dy * 5, y + dy * (r + 1) + dx * 5);
+    ctx.lineTo(x + dx * (r + 1) + dy * 5, y + dy * (r + 1) - dx * 5);
+    ctx.closePath(); ctx.fill();
+  };
+
+  drawMarker(cx, cy, 0, '#5eaef8', 8, true);
+  ctx.fillStyle = '#badafa'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center';
+  const hName = APP.characters.find(c => c.id === APP.settings.character)?.name || APP.settings.character;
+  ctx.fillText('主控：' + hName, cx, cy + 20);
+
+  for (let i = 0; i < 6; i++) {
+    const a = DRAFT_PARTNERS[i];
+    if (!a || !a.character) continue;
+    const isSel = i === ACTIVE_P_IDX;
+    const rCm = a.mode === 'alternate' ? 0 : (a.right || 0);
+    const fCm = a.mode === 'alternate' ? 0 : (a.forward ?? 48);
+    const px = Math.max(14, Math.min(w - 14, cx + rCm * s));
+    const py = Math.max(14, Math.min(h - 14, cy - fCm * s));
+    const col = isSel ? '#f9ae6c' : '#3eb8b0';
+    if (isSel) {
+      ctx.strokeStyle = 'rgba(249,174,108,0.45)'; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(px, py); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    drawMarker(px, py, a.yaw ?? 180, col, isSel ? 9 : 7, isSel);
+    ctx.fillStyle = isSel ? '#ffe2c2' : '#a8deda';
+    const nm = APP.characters.find(c => c.id === a.character)?.name || a.character;
+    ctx.fillText(`#${i + 1} ${nm}`, px, py - 15);
+  }
+}
+
+// Radar interaction
+(() => {
+  const cv = document.getElementById('radarCanvas');
+  let dragging = false;
+  const ptToCm = (e) => {
+    const rect = cv.getBoundingClientRect();
+    const x = (e.clientX - rect.left) * (cv.width / rect.width);
+    const y = (e.clientY - rect.top) * (cv.height / rect.height);
+    const cx = cv.width * 0.5, cy = cv.height * 0.67;
+    const s = Math.min(cv.width, cv.height) / (260 * 1.45);
+    return [Math.round((x - cx) / s), Math.round((cy - y) / s)];
+  };
+  cv.addEventListener('mousedown', (e) => { dragging = true; const [r, f] = ptToCm(e); setPartnerPos(r, f); });
+  window.addEventListener('mousemove', (e) => { if (dragging) { const [r, f] = ptToCm(e); setPartnerPos(r, f); } });
+  window.addEventListener('mouseup', () => { dragging = false; });
+  cv.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const p = DRAFT_PARTNERS[ACTIVE_P_IDX];
+    if (!p || !p.character) return;
+    let y = (p.yaw ?? 180) + (e.deltaY < 0 ? 15 : -15);
+    if (y > 180) y -= 360;
+    if (y < -180) y += 360;
+    p.yaw = y;
+    renderPartnerControls(); drawRadar();
+  }, { passive: false });
+})();
+
+function ensureActivePartner() {
+  if (!DRAFT_PARTNERS[ACTIVE_P_IDX]) DRAFT_PARTNERS[ACTIVE_P_IDX] = emptyPartner();
+  return DRAFT_PARTNERS[ACTIVE_P_IDX];
+}
+function setPartnerPos(r, f) {
+  const p = DRAFT_PARTNERS[ACTIVE_P_IDX];
+  if (!p || !p.character || p.mode === 'alternate') return;
+  p.right = Math.max(-500, Math.min(500, r));
+  p.forward = Math.max(-500, Math.min(500, f));
+  renderPartnerControls(); drawRadar();
+}
+
+function renderLibraryTab() {
+  if (!APP) return;
+  const chSel = document.getElementById('libCharBox');
+  chSel.innerHTML = '';
+  for (const c of APP.characters) {
+    const tag = !c.custom_mesh ? ' [場上宿主]'
+      : c.source_kind === 'wwmi_mod' ? ` [外觀 Mod → ${c.host}]`
+      : c.source_kind === 'pak_direct' ? ` [遊戲直讀 → ${c.host}]`
+      : ` [自訂 → ${c.host}]`;
+    chSel.add(new Option(c.name + tag, c.id));
+  }
+  chSel.value = LIB_SELECTED_CHAR;
+  const curChar = APP.characters.find(c => c.id === LIB_SELECTED_CHAR);
+  const hostRow = document.getElementById('libHostRow');
+  hostRow.classList.toggle('hidden', !curChar?.custom_mesh);
+  if (curChar?.custom_mesh) {
+    const hBox = document.getElementById('libHostBox');
+    hBox.innerHTML = '';
+    for (const h of APP.hosts || []) hBox.add(new Option(h.name, h.id));
+    hBox.value = curChar.host || 'yangyang';
+  }
+
+  const slotSel = document.getElementById('detSlot');
+  if (!slotSel.options.length) {
+    slotSel.add(new Option('不放進槽位', '0'));
+    for (let k = 1; k <= 9; k++) slotSel.add(new Option(`槽位 ${k} (Alt+小鍵盤 ${k})`, String(k)));
+  }
+
+  const tbody = document.getElementById('libTableBody');
+  tbody.innerHTML = '';
+  const clips = (APP.index.clips || []).filter(c => c.character === LIB_SELECTED_CHAR);
+  const charSlots = (APP.settings.slots && APP.settings.slots[LIB_SELECTED_CHAR]) || {};
+  const slotOf = (cid) => Object.keys(charSlots).find(k => charSlots[k] === cid) || '';
+
+  if (clips.length && !clips.some(c => c.id === LIB_SELECTED_CLIP)) LIB_SELECTED_CLIP = clips[0].id;
+  for (const c of clips) {
+    const tr = document.createElement('tr');
+    if (c.id === LIB_SELECTED_CLIP) tr.classList.add('selected');
+    const sl = slotOf(c.id);
+    tr.innerHTML = `<td>${sl ? `[${sl}] ` : ''}${c.name}</td><td>${fmtDur(c.duration)}</td><td>${c.kind}</td><td>${c.imported || ''}</td>`;
+    tr.onclick = () => { LIB_SELECTED_CLIP = c.id; renderLibraryTab(); };
+    tbody.appendChild(tr);
+  }
+
+  const sel = clips.find(c => c.id === LIB_SELECTED_CLIP);
+  document.getElementById('detName').textContent = sel ? sel.name : '尚未選取動畫';
+  document.getElementById('detInfo').textContent = sel
+    ? `${sel.frames} 幀 @ ${sel.fps} fps (${fmtDur(sel.duration)})\n來源：${sel.source} (${sel.kind})${sel.in_place ? '，原地播放' : ''}\n${sel.detail}`
+    : '請從左側動畫庫選擇片段';
+  if (sel) {
+    document.getElementById('chkDetLoop').checked = !!sel.loop;
+    document.getElementById('trimStart').value = sel.trim ? sel.trim[0] : 0;
+    document.getElementById('trimEnd').value = sel.trim ? sel.trim[1] : Number(sel.duration.toFixed(2));
+    slotSel.value = slotOf(sel.id) || '0';
+  }
+}
+
+function renderSettingsTab() {
+  if (!APP) return;
+  const s = APP.settings;
+  document.getElementById('setChestPhys').checked = s.chest_physics !== false;
+  document.getElementById('setHairPhys').checked = s.hair_physics !== false;
+  document.getElementById('setFootIk').checked = s.foot_ik !== false;
+  document.getElementById('setCompact').checked = s.compact_buffers !== false;
+  document.getElementById('setModsDir').value = s.wwmi_mods_dir || '';
+  document.getElementById('setGameDir').value = s.game_dir || '';
+  document.getElementById('setFmodelDir').value = s.fmodel_exports_dir || '';
+}
+
+function buildStageSavePayload() {
+  const s = APP.settings;
+  const hm = document.getElementById('stageHostMotion').value;
+  const hPosAction = hm.startsWith('pose:') ? hm.slice(5) : '';
+  const hNative = hm === 'native';
+  const partners = DRAFT_PARTNERS.filter(p => p && p.character);
+  const pChar = document.getElementById('partnerChar').value;
+  const slotNum = document.getElementById('partnerSlot').value || '1';
+  const pMot = document.getElementById('partnerMotion').value;
+  return {
+    host_id: s.character,
+    host_motion: hm,
+    host_native_pose: hNative,
+    host_pose_action: hPosAction,
+    hide_host: document.getElementById('chkHideHost').checked,
+    spawn_enabled: document.getElementById('chkSpawnEnabled').checked,
+    paired_1to1: document.getElementById('chkPaired1to1').checked,
+    contact_offset: [
+      Number(document.getElementById('offRight').value) || 0,
+      Number(document.getElementById('offFwd').value) || 0,
+      Number(document.getElementById('offUp').value) || 0
+    ],
+    partners,
+    active_partner_char: pChar,
+    active_partner_slot: Number(slotNum),
+    active_partner_motion: pMot,
+    in_place: document.getElementById('chkPartnerInPlace').checked
+  };
+}
+
+// ---------- Modals & 3D Preview ----------
+function closeModal() {
+  const mr = document.getElementById('modalRoot');
+  mr.classList.add('hidden');
+  mr.innerHTML = '';
+  if (window.__PREVIEW_RAF) { cancelAnimationFrame(window.__PREVIEW_RAF); window.__PREVIEW_RAF = null; }
+}
+
+function showModal(title, bodyHtml, buttons = [], wide = false) {
+  const mr = document.getElementById('modalRoot');
+  mr.innerHTML = `
+    <div class="modal ${wide ? 'wide' : ''}">
+      <div class="modal-head"><span>${title}</span><button class="ov-win-btn" id="mCloseX">\u2715</button></div>
+      <div class="modal-body" id="mBody">${bodyHtml}</div>
+      <div class="modal-foot" id="mFoot"></div>
+    </div>`;
+  mr.classList.remove('hidden');
+  document.getElementById('mCloseX').onclick = closeModal;
+  const foot = document.getElementById('mFoot');
+  for (const b of buttons) {
+    const btn = document.createElement('button');
+    btn.textContent = b.label;
+    if (b.cls) btn.className = b.cls;
+    btn.onclick = () => b.onClick && b.onClick();
+    foot.appendChild(btn);
+  }
+}
+
+async function openPreview3D(req) {
+  logLine('正在計算 3D 骨架與網格輪廓預覽…');
+  const payload = await POST('preview', req);
+  showModal(payload.title, `
+    <canvas id="previewCanvas" width="880" height="470"></canvas>
+    <div class="row-wrap">
+      <button id="pvPlay">\u23F8 暫停</button>
+      <input type="range" id="pvFrame" min="0" max="1" value="0" class="grow" style="accent-color:var(--accent)" />
+      <span id="pvFrameLbl" class="muted" style="min-width:110px">0 / 1</span>
+      <span class="muted">速度</span>
+      <select id="pvSpeed"><option value="0.5">0.5x</option><option value="1" selected>1.0x</option><option value="1.5">1.5x</option></select>
+      <label class="chk"><input type="checkbox" id="pvFollow" checked /> 跟隨角色</label>
+    </div>`,
+    [{ label: '關閉', onClick: closeModal }], true
+  );
+
+  // Decode actors base64 -> Float32Array
+  const b64ToF32 = (b64) => {
+    if (!b64) return null;
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Float32Array(bytes.buffer);
+  };
+  for (const a of payload.actors) {
+    a.joints = b64ToF32(a.joints_b64);
+    a.sil = b64ToF32(a.silhouette_b64);
+  }
+
+  const maxFrames = Math.max(1, ...payload.actors.map(a => a.frames));
+  const fps = payload.actors[0]?.fps || 30;
+  const sl = document.getElementById('pvFrame');
+  sl.max = String(maxFrames - 1);
+  let frameF = 0, playing = true, yaw = 25, pitch = 14, zoom = 1.0, panX = 0, panY = 0;
+
+  const cv = document.getElementById('previewCanvas');
+  let dragBtn = -1, lastX = 0, lastY = 0;
+  cv.oncontextmenu = (e) => e.preventDefault();
+  cv.onmousedown = (e) => { dragBtn = e.button; lastX = e.clientX; lastY = e.clientY; };
+  window.onmouseup = () => { dragBtn = -1; };
+  cv.onmousemove = (e) => {
+    if (dragBtn < 0) return;
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    lastX = e.clientX; lastY = e.clientY;
+    if (dragBtn === 2) { panX += dx; panY += dy; }
+    else { yaw += dx * 0.6; pitch = Math.max(-60, Math.min(75, pitch + dy * 0.45)); }
+  };
+  cv.onwheel = (e) => { e.preventDefault(); zoom = Math.max(0.3, Math.min(4.5, zoom * (e.deltaY < 0 ? 1.12 : 0.89))); };
+
+  document.getElementById('pvPlay').onclick = () => {
+    playing = !playing;
+    document.getElementById('pvPlay').textContent = playing ? '\u23F8 暫停' : '\u25B6 播放';
+  };
+  sl.oninput = () => { frameF = Number(sl.value); };
+
+  let lastTs = performance.now();
+  const drawFrame = (now) => {
+    const dt = (now - lastTs) / 1000;
+    lastTs = now;
+    const spd = Number(document.getElementById('pvSpeed')?.value || 1);
+    if (playing && document.getElementById('previewCanvas')) {
+      frameF = (frameF + dt * fps * spd) % maxFrames;
+      sl.value = String(Math.floor(frameF));
+    }
+    const fi = Math.floor(frameF);
+    const flbl = document.getElementById('pvFrameLbl');
+    if (flbl) flbl.textContent = `${fi + 1} / ${maxFrames} 幀`;
+
+    const ctx = cv.getContext('2d');
+    const w = cv.width, h = cv.height;
+    ctx.fillStyle = '#181c24'; ctx.fillRect(0, 0, w, h);
+
+    const hAct = payload.actors[0];
+    const follow = document.getElementById('pvFollow')?.checked;
+    const hf = fi % Math.max(1, hAct.frames);
+    const pbOff = (hf * hAct.bone_count + hAct.pelvis) * 3;
+    const cxWorld = follow ? hAct.joints[pbOff] : 0;
+    const cyWorld = follow ? hAct.joints[pbOff + 1] : 0;
+    const sc = (Math.min(w, h) / 260) * zoom;
+    const cxPx = w * 0.5 + panX, gyPx = h * 0.82 + panY;
+    const ry = yaw * Math.PI / 180, rp = pitch * Math.PI / 180;
+    const cy = Math.cos(ry), sy = Math.sin(ry), cp = Math.cos(rp), sp = Math.sin(rp);
+    const proj = (px, py, pz) => {
+      const dx = px - cxWorld, dy = py - cyWorld;
+      const rx = dx * cy + dy * sy, ryy = -dx * sy + dy * cy;
+      return [cxPx + rx * sc, gyPx - (pz * cp - ryy * sp) * sc, ryy * cp + pz * sp];
+    };
+
+    // 50cm floor grid
+    ctx.strokeStyle = '#2e3644'; ctx.lineWidth = 1;
+    for (let g = -200; g <= 200; g += 50) {
+      const [x1, y1] = proj(cxWorld - 200, cyWorld + g, 0);
+      const [x2, y2] = proj(cxWorld + 200, cyWorld + g, 0);
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      const [x3, y3] = proj(cxWorld + g, cyWorld - 200, 0);
+      const [x4, y4] = proj(cxWorld + g, cyWorld + 200, 0);
+      ctx.beginPath(); ctx.moveTo(x3, y3); ctx.lineTo(x4, y4); ctx.stroke();
+    }
+
+    // Actors
+    for (const act of payload.actors) {
+      const pal = PALETTES[act.palette_index % PALETTES.length];
+      const f = fi % Math.max(1, act.frames);
+      const base = f * act.bone_count * 3;
+      const j = act.joints;
+      const alpha = act.ghost ? 0.35 : 1.0;
+
+      // Silhouette point cloud
+      if (act.sil && act.silhouette_count > 0) {
+        const sbase = f * act.silhouette_count * 3;
+        ctx.fillStyle = pal.cloud;
+        for (let k = 0; k < act.silhouette_count; k++) {
+          const o = sbase + k * 3;
+          const [sx, sy] = proj(act.sil[o], act.sil[o + 1], act.sil[o + 2]);
+          ctx.fillRect(sx - 1, sy - 1, 2, 2);
+        }
+      }
+
+      // Depth-sorted skeleton segments
+      const segs = act.lines.map(([p, c, kind]) => {
+        const po = base + p * 3, co = base + c * 3;
+        const a = proj(j[po], j[po + 1], j[po + 2]);
+        const b = proj(j[co], j[co + 1], j[co + 2]);
+        return [a, b, kind, (a[2] + b[2]) * 0.5];
+      }).sort((u, v) => u[3] - v[3]);
+
+      ctx.globalAlpha = alpha;
+      for (const [a, b, kind] of segs) {
+        ctx.strokeStyle = pal[kind] || pal.body;
+        ctx.lineWidth = kind === 'body' ? 3 : 2;
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      }
+      ctx.fillStyle = pal.accent;
+      for (const hi of act.hands || []) {
+        const o = base + hi * 3;
+        const [hx, hy] = proj(j[o], j[o + 1], j[o + 2]);
+        ctx.beginPath(); ctx.arc(hx, hy, 4, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1.0;
+    }
+
+    if (document.getElementById('previewCanvas')) {
+      window.__PREVIEW_RAF = requestAnimationFrame(drawFrame);
+    }
+  };
+  window.__PREVIEW_RAF = requestAnimationFrame(drawFrame);
+}
+
+async function openPakModal() {
+  logLine('正在掃描《鳴潮》遊戲封包中的角色清單…');
+  try {
+    const cands = await POST('pak-discover');
+    let rows = cands.map((c, idx) => `
+      <label class="chk" style="padding:4px 0;border-bottom:1px solid #1d2735">
+        <input type="checkbox" class="pak-chk" value="${idx}" ${c.imported ? '' : ''} />
+        <span><b>${c.name}</b> <span class="muted">(${c.char_id})</span>${c.imported ? ' <span style="color:#4caf50">[已匯入]</span>' : ''}</span>
+      </label>`).join('');
+    showModal('從《鳴潮》遊戲 Pak 直讀未擁有角色', `
+      <div class="row">
+        <input type="text" id="pakSearch" class="grow" placeholder="搜尋角色名稱或代號…" />
+        <span>宿主</span>
+        <select id="pakHost"><option value="yangyang">秧秧</option><option value="rover_male">漂泊者（男）</option></select>
+      </div>
+      <div id="pakList" style="max-height:360px;overflow-y:auto;display:flex;flex-direction:column;gap:2px">${rows || '<div class="muted">找不到角色</div>'}</div>
+    `, [
+      { label: '取消', onClick: closeModal },
+      { label: '匯入勾選角色', cls: 'primary', onClick: async () => {
+        const picked = [...document.querySelectorAll('.pak-chk:checked')].map(el => cands[Number(el.value)]);
+        if (!picked.length) return;
+        const host = document.getElementById('pakHost').value;
+        closeModal();
+        await POST('pak-import', { targets: picked, host_id: host });
+        await refreshState();
+      }}
+    ]);
+    document.getElementById('pakSearch').oninput = (e) => {
+      const q = e.target.value.trim().toLowerCase();
+      document.querySelectorAll('#pakList label').forEach(lbl => {
+        lbl.classList.toggle('hidden', q && !lbl.textContent.toLowerCase().includes(q));
+      });
+    };
+  } catch (err) {
+    logLine('掃描 Pak 失敗：' + err.message);
+    alert(err.message);
+  }
+}
+
+async function openWwmiModModal() {
+  const path = await POST('pick-file', { kind: 'wwmi_mod_zip' });
+  if (!path || !path.path) return;
+  const guess = await POST('guess-base-char', { source: path.path });
+  const charOpts = (APP.characters || []).map(c => `<option value="${c.id}">${c.name} (${c.id})</option>`).join('');
+  showModal('匯入外部 WWMI 外觀 Mod', `
+    <div class="row"><span style="width:95px">來源檔案：</span><span class="muted grow">${path.path}</span></div>
+    <div class="row"><span style="width:95px">基底骨架：</span><select id="wmBase" class="grow">${charOpts}</select></div>
+    <div class="row"><span style="width:95px">顯示名稱：</span><input type="text" id="wmName" class="grow" placeholder="留空自動命名" /></div>
+    <div class="row"><span style="width:95px">英文代號：</span><input type="text" id="wmId" class="grow" placeholder="小寫英數字底線（留空自動產生）" /></div>
+    <div class="row"><span style="width:95px">替換宿主：</span><select id="wmHost" class="grow"><option value="yangyang">秧秧</option><option value="rover_male">漂泊者（男）</option></select></div>
+  `, [
+    { label: '取消', onClick: closeModal },
+    { label: '開始轉換', cls: 'primary', onClick: async () => {
+      const base = document.getElementById('wmBase').value;
+      const name = document.getElementById('wmName').value;
+      const char_id = document.getElementById('wmId').value;
+      const host = document.getElementById('wmHost').value;
+      closeModal();
+      await POST('import-wwmi-mod', { source: path.path, base, name, char_id, host });
+      await refreshState();
+    }}
+  ]);
+  if (guess.base_character) document.getElementById('wmBase').value = guess.base_character;
+}
+
+async function openSetupWizard() {
+  const renderWiz = async () => {
+    const st = await POST('wwmi-status');
+    const g = await POST('find-game');
+    showModal('首次設定精靈 (XXMI / WWMI)', `
+      <div class="card"><b>1. XXMI Launcher</b><br><span class="muted">${st.launcher_exe ? '已找到：' + st.xxmi_root : '尚未安裝，可按下方按鈕自動下載官方可攜版（約 60 MB）。'}</span></div>
+      <div class="card"><b>2. WWMI 套件</b><br><span class="muted">${st.ready ? '已就緒（WWMI ' + (st.wwmi_version || '?') + '），Mods：' + st.mods_dir : '尚未安裝 WWMI。請按「開啟 XXMI」，在裡面選鳴潮圖示安裝 WWMI 後回來按「重新檢查」。'}</span></div>
+      <div class="card"><b>3. 《鳴潮》遊戲位置</b><br><span class="muted">${st.game_folder || g.game_dir || '尚未自動偵測到，可在設定頁手動指定。'}</span></div>
+      <div class="card"><b>4. FBX / 封包解析元件</b><br><span class="muted">\u2714 已內建原生 ufbx 解析 FBX（免安裝 Blender 4.2）與原生 BC7Prep 解碼器。</span></div>
+    `, [
+      { label: '自動下載 XXMI', cls: 'teal', onClick: async () => { await POST('setup-install-xxmi'); renderWiz(); await refreshState(); } },
+      { label: '手動選 XXMI 資料夾…', onClick: async () => {
+        const d = await POST('pick-folder', { title: '選擇 XXMI Launcher 資料夾' });
+        if (d.path) { await POST('setup-pick-xxmi', { path: d.path }); renderWiz(); await refreshState(); }
+      }},
+      { label: '開啟 XXMI', onClick: () => POST('open-xxmi') },
+      { label: '重新檢查', onClick: () => renderWiz() },
+      { label: '關閉', cls: 'primary', onClick: closeModal }
+    ]);
+  };
+  await renderWiz();
+}
+
+// ---------- Wire Events ----------
+function wireMainEvents() {
+  document.querySelectorAll('.nav-btn').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('page' + btn.dataset.tab).classList.add('active');
+    };
+  });
+
+  document.getElementById('btnOpenMods').onclick = () => POST('open-mods').catch(e => alert(e.message));
+  document.getElementById('btnOpenData').onclick = () => POST('open-data').catch(e => alert(e.message));
+  document.getElementById('btnSidePak').onclick = openPakModal;
+  document.getElementById('btnStagePak').onclick = openPakModal;
+  document.getElementById('btnLibPak').onclick = openPakModal;
+  document.getElementById('btnSideMod').onclick = openWwmiModModal;
+  document.getElementById('btnStageMod').onclick = openWwmiModModal;
+  document.getElementById('btnLibMod').onclick = openWwmiModModal;
+  document.getElementById('btnSideSetup').onclick = openSetupWizard;
+
+  document.getElementById('btnRefreshWwmi').onclick = () => refreshState();
+  document.getElementById('btnOpenXxmi').onclick = () => POST('open-xxmi').catch(e => alert(e.message));
+  document.getElementById('btnToggleOverlay').onclick = () => POST('toggle-overlay');
+  document.getElementById('btnLaunchGame').onclick = () => POST('launch-game').then(r => logLine(r.message || '已透過 XXMI 啟動鳴潮')).catch(e => alert(e.message));
+
+  document.getElementById('stageHostChar').onchange = async (e) => {
+    await POST('set-settings', { character: e.target.value });
+    await refreshState();
+  };
+  document.getElementById('stageHostMotion').onchange = (e) => {
+    DRAFT_HOST_MOTION = e.target.value;
+    document.getElementById('contactOffsetRow').classList.toggle('hidden', !DRAFT_HOST_MOTION.startsWith('pose:'));
+  };
+  document.getElementById('partnerFilter').oninput = renderPartnerControls;
+  document.getElementById('partnerChar').onchange = (e) => {
+    const p = ensureActivePartner();
+    p.character = e.target.value;
+    if (!p.character) DRAFT_PARTNERS[ACTIVE_P_IDX] = null;
+    renderPartnerControls(); drawRadar();
+  };
+  document.getElementById('partnerMode').onchange = (e) => {
+    ensureActivePartner().mode = e.target.value;
+    renderPartnerControls(); drawRadar();
+  };
+  document.getElementById('btnRemovePartner').onclick = () => {
+    DRAFT_PARTNERS[ACTIVE_P_IDX] = null;
+    renderPartnerControls(); drawRadar();
+  };
+
+  // Fine step sliders
+  const bindAxis = (slId, numId, field) => {
+    const sl = document.getElementById(slId), num = document.getElementById(numId);
+    const upd = (v) => {
+      const n = Number(v) || 0;
+      sl.value = n; num.value = n;
+      if (DRAFT_PARTNERS[ACTIVE_P_IDX]) { DRAFT_PARTNERS[ACTIVE_P_IDX][field] = n; drawRadar(); renderPartnerControls(); }
+    };
+    sl.oninput = () => upd(sl.value);
+    num.onchange = () => upd(num.value);
+  };
+  bindAxis('slFwd', 'numFwd', 'forward');
+  bindAxis('slRight', 'numRight', 'right');
+  bindAxis('slUp', 'numUp', 'up');
+  bindAxis('slYaw', 'numYaw', 'yaw');
+  document.querySelectorAll('.step-btn').forEach(b => {
+    b.onclick = () => {
+      const sl = document.getElementById(b.dataset.target);
+      sl.value = Number(sl.value) + Number(b.dataset.delta);
+      sl.dispatchEvent(new Event('input'));
+    };
+  });
+  document.querySelectorAll('.preset-btn').forEach(b => {
+    b.onclick = () => {
+      const p = DRAFT_PARTNERS[ACTIVE_P_IDX];
+      if (!p || !p.character) return;
+      p.right = Number(b.dataset.r); p.forward = Number(b.dataset.f); p.up = Number(b.dataset.u); p.yaw = Number(b.dataset.y);
+      renderPartnerControls(); drawRadar();
+    };
+  });
+
+  // Pick motion files
+  document.getElementById('btnPickPartnerMotion').onclick = async () => {
+    const r = await POST('pick-file', { kind: 'motion' });
+    if (r.path) {
+      const sel = document.getElementById('partnerMotion');
+      sel.add(new Option('\u26A1 ' + r.path.split(/[/\\]/).pop(), 'file:' + r.path));
+      sel.value = 'file:' + r.path;
+    }
+  };
+  document.getElementById('btnPickHostMotion').onclick = async () => {
+    const r = await POST('pick-file', { kind: 'motion' });
+    if (r.path) {
+      const sel = document.getElementById('stageHostMotion');
+      sel.add(new Option('\u26A1 ' + r.path.split(/[/\\]/).pop(), 'file:' + r.path));
+      sel.value = 'file:' + r.path;
+      DRAFT_HOST_MOTION = sel.value;
+    }
+  };
+
+  // BGM
+  document.getElementById('btnBindBgm').onclick = async () => {
+    const r = await POST('pick-file', { kind: 'bgm' });
+    if (!r.path) return;
+    const pMot = document.getElementById('partnerMotion').value;
+    const src = pMot.replace(/^(clip:|file:)/, '');
+    await POST('set-bgm', { source: src, path: r.path });
+    logLine('已綁定舞蹈 BGM：' + r.path);
+  };
+  document.getElementById('btnClearBgm').onclick = async () => {
+    const pMot = document.getElementById('partnerMotion').value;
+    await POST('set-bgm', { source: pMot.replace(/^(clip:|file:)/, ''), path: '' });
+  };
+  document.getElementById('btnBgmPlay').onclick = () => POST('bgm-play-slot', { slot: Number(document.getElementById('partnerSlot').value || 1), toggle: true });
+  document.getElementById('btnBgmRestart').onclick = () => POST('bgm-restart');
+  document.getElementById('btnBgmStop').onclick = () => POST('bgm-stop');
+  document.getElementById('bgmVol').onchange = (e) => POST('bgm-volume', { volume: Number(e.target.value) });
+  document.getElementById('chkBgmSync').onchange = (e) => POST('set-settings', { bgm_sync_keys: e.target.checked });
+
+  // Pairs
+  document.getElementById('btnSavePair').onclick = async () => {
+    const nm = prompt('請輸入配對舞台名稱：');
+    if (!nm || !nm.trim()) return;
+    await POST('stage-save', buildStageSavePayload());
+    await POST('save-pair', { name: nm.trim(), char_id: APP.settings.character });
+    await refreshState();
+  };
+  document.getElementById('btnLoadPair').onclick = async () => {
+    const pid = document.getElementById('pairSelect').value;
+    if (!pid) return;
+    await POST('apply-pair', { pair_id: pid });
+    await refreshState();
+  };
+  document.getElementById('btnDelPair').onclick = async () => {
+    const pid = document.getElementById('pairSelect').value;
+    if (!pid) return;
+    await POST('delete-pair', { pair_id: pid });
+    await refreshState();
+  };
+  document.getElementById('btnExpZip').onclick = async () => {
+    const r = await POST('pick-file', { kind: 'save_pairs_zip' });
+    if (r.path) await POST('export-pairs-zip', { path: r.path, pair_ids: [] });
+  };
+  document.getElementById('btnImpZip').onclick = async () => {
+    const r = await POST('pick-file', { kind: 'pairs_zip' });
+    if (r.path) { await POST('import-pairs-zip', { path: r.path }); await refreshState(); }
+  };
+
+  // Stage actions
+  document.getElementById('btnStagePreview3d').onclick = () => {
+    const st = buildStageSavePayload();
+    const partners = (st.partners || []).map((p, idx) => ({
+      ...p,
+      motion_token: idx === ACTIVE_P_IDX ? st.active_partner_motion : (DRAFT_SLOTS[p.character]?.[1] ? 'clip:' + DRAFT_SLOTS[p.character][1] : 'builtin:idle'),
+      in_place: st.in_place
+    }));
+    openPreview3D({ stage: true, char_id: st.host_id, motion_token: st.host_motion, hide_host: st.hide_host, partners }).catch(e => alert(e.message));
+  };
+  document.getElementById('btnPreviewHost').onclick = () => openPreview3D({ stage: false, char_id: APP.settings.character, motion_token: document.getElementById('stageHostMotion').value }).catch(e => alert(e.message));
+  document.getElementById('btnLivePlace').onclick = async () => {
+    const res = await POST('live-spawn-config', buildStageSavePayload()).catch(e => { alert(e.message); return null; });
+    if (res) logLine('已即時寫入站位（' + res.path + '）— 遊戲內按 F10 立即生效！');
+  };
+  document.getElementById('btnApplyStage').onclick = async () => {
+    try {
+      const r = await POST('apply-stage', buildStageSavePayload());
+      logLine(`套用完成：${r.frames} 幀 @ ${r.fps} fps → ${r.deployed}`);
+      await refreshState();
+    } catch (e) { alert(e.message); }
+  };
+
+  // Library Tab
+  document.getElementById('libCharBox').onchange = (e) => { LIB_SELECTED_CHAR = e.target.value; renderLibraryTab(); };
+  document.getElementById('libHostBox').onchange = async (e) => {
+    await POST('set-character-host', { char_id: LIB_SELECTED_CHAR, host_id: e.target.value });
+    await refreshState();
+  };
+  document.getElementById('btnLibGlb').onclick = async () => {
+    const r = await POST('pick-file', { kind: 'glb' });
+    if (!r.path) return;
+    const cid = prompt('英文代號（小寫）：', 'custom_glb');
+    if (!cid) return;
+    const nm = prompt('顯示名稱：', cid) || cid;
+    await POST('import-glb', { glb: r.path, char_id: cid, name: nm, host: 'yangyang' });
+    await refreshState();
+  };
+  document.getElementById('btnEditParts').onclick = async () => {
+    const secs = await POST('parts', { char_id: LIB_SELECTED_CHAR });
+    const kindOpts = (APP.part_kinds || []).map(([k, lbl]) => `<option value="${k}">${lbl} (${k})</option>`).join('');
+    const html = secs.map(s => `
+      <div class="row">
+        <span class="grow">${s.section}. ${s.material} (${s.vertex_count}v)</span>
+        <select class="part-kind-sel" data-sec="${s.section}">${kindOpts}</select>
+      </div>`).join('');
+    showModal('調整部位分類與隱藏', html, [
+      { label: '取消', onClick: closeModal },
+      { label: '儲存', cls: 'primary', onClick: async () => {
+        const kinds = {};
+        document.querySelectorAll('.part-kind-sel').forEach(el => { kinds[Number(el.dataset.sec)] = el.value; });
+        await POST('set-part-kinds', { char_id: LIB_SELECTED_CHAR, kinds });
+        closeModal(); await refreshState();
+      }}
+    ]);
+    document.querySelectorAll('.part-kind-sel').forEach((el, i) => { el.value = secs[i].kind; });
+  };
+  document.getElementById('btnLibImport').onclick = async () => {
+    const r = await POST('pick-file', { kind: 'motion' });
+    if (!r.path) return;
+    await POST('import-motion', {
+      source: r.path, targets: [LIB_SELECTED_CHAR],
+      in_place: document.getElementById('chkLibInPlace').checked,
+      loop: document.getElementById('chkLibLoop').checked
+    });
+    await refreshState();
+  };
+  document.getElementById('chkDetLoop').onchange = (e) => LIB_SELECTED_CLIP && POST('set-loop', { clip_id: LIB_SELECTED_CLIP, loop: e.target.checked }).then(refreshState);
+  document.getElementById('btnSaveTrim').onclick = () => LIB_SELECTED_CLIP && POST('set-trim', {
+    clip_id: LIB_SELECTED_CLIP,
+    start: Number(document.getElementById('trimStart').value),
+    end: Number(document.getElementById('trimEnd').value)
+  }).then(refreshState).catch(e => alert(e.message));
+  document.getElementById('detSlot').onchange = (e) => LIB_SELECTED_CLIP && POST('set-slot', {
+    char_id: LIB_SELECTED_CHAR, slot: Number(e.target.value), clip_id: LIB_SELECTED_CLIP
+  }).then(refreshState);
+  document.getElementById('btnLibPreview').onclick = () => LIB_SELECTED_CLIP && openPreview3D({ stage: false, clip_id: LIB_SELECTED_CLIP }).catch(e => alert(e.message));
+  document.getElementById('btnLibRename').onclick = async () => {
+    if (!LIB_SELECTED_CLIP) return;
+    const nm = prompt('新的動作名稱：', document.getElementById('detName').textContent);
+    if (!nm) return;
+    await POST('rename-clip', { clip_id: LIB_SELECTED_CLIP, name: nm });
+    await refreshState();
+  };
+  document.getElementById('btnLibExport').onclick = async () => {
+    if (!LIB_SELECTED_CLIP) return;
+    const r = await POST('pick-file', { kind: 'save_json' });
+    if (r.path) await POST('export-clip', { clip_id: LIB_SELECTED_CLIP, path: r.path });
+  };
+  document.getElementById('btnLibDelete').onclick = async () => {
+    if (!LIB_SELECTED_CLIP || !confirm('確定要刪除這支動作？')) return;
+    await POST('delete-clip', { clip_id: LIB_SELECTED_CLIP });
+    LIB_SELECTED_CLIP = ''; await refreshState();
+  };
+  document.getElementById('btnLibApply').onclick = () => POST('apply', { char_id: LIB_SELECTED_CHAR }).then(refreshState).catch(e => alert(e.message));
+  document.getElementById('btnLibRemoveMod').onclick = () => POST('remove-from-game', { char_id: LIB_SELECTED_CHAR }).then(() => logLine('已從遊戲移除該角色模組')).catch(e => alert(e.message));
+
+  // Settings Tab
+  document.getElementById('btnBrowseMods').onclick = async () => {
+    const d = await POST('pick-folder', { title: '選擇 WWMI\\Mods 資料夾' });
+    if (d.path) document.getElementById('setModsDir').value = d.path;
+  };
+  document.getElementById('btnBrowseGame').onclick = async () => {
+    const d = await POST('pick-folder', { title: '選擇 Wuthering Waves Game 資料夾' });
+    if (d.path) document.getElementById('setGameDir').value = d.path;
+  };
+  document.getElementById('btnBrowseFmodel').onclick = async () => {
+    const d = await POST('pick-folder', { title: '選擇 FModel Exports 資料夾' });
+    if (d.path) document.getElementById('setFmodelDir').value = d.path;
+  };
+  document.getElementById('btnSaveSettings').onclick = async () => {
+    await POST('set-settings', {
+      chest_physics: document.getElementById('setChestPhys').checked,
+      hair_physics: document.getElementById('setHairPhys').checked,
+      foot_ik: document.getElementById('setFootIk').checked,
+      compact_buffers: document.getElementById('setCompact').checked,
+      wwmi_mods_dir: document.getElementById('setModsDir').value.trim(),
+      game_dir: document.getElementById('setGameDir').value.trim(),
+      fmodel_exports_dir: document.getElementById('setFmodelDir').value.trim(),
+    });
+    logLine('設定已儲存。');
+    await refreshState();
+  };
+  document.getElementById('btnRefreshKeys').onclick = () => POST('setup-refresh-keys').then(() => logLine('已從遠端同步 wuwa_keys.json')).catch(e => alert(e.message));
+}
+
+// ---------- Overlay Mode ----------
+function renderOverlay() {
+  if (!APP) return;
+  const s = APP.settings;
+  document.getElementById('ovHideHost').checked = !!s.hide_host;
+  document.getElementById('ovSpawnEn').checked = s.spawn_enabled !== false;
+  const hm = document.getElementById('ovHostMotion');
+  fillMotionSelect(hm, s.character, true);
+  if ([...hm.options].some(o => o.value === DRAFT_HOST_MOTION)) hm.value = DRAFT_HOST_MOTION;
+
+  const pSlot = document.getElementById('ovPartnerSlot');
+  if (!pSlot.options.length) {
+    for (let i = 0; i < 6; i++) pSlot.add(new Option(`欄位 #${i + 1}`, String(i)));
+  }
+  pSlot.value = String(ACTIVE_P_IDX);
+
+  const pChar = document.getElementById('ovPartnerChar');
+  pChar.innerHTML = ''; pChar.add(new Option('(停用)', ''));
+  for (const c of APP.characters) if (c.custom_mesh && c.id !== s.character) pChar.add(new Option(c.name, c.id));
+  const cur = DRAFT_PARTNERS[ACTIVE_P_IDX] || emptyPartner();
+  pChar.value = cur.character || '';
+
+  const pm = document.getElementById('ovPartnerMotion');
+  fillMotionSelect(pm, cur.character || s.character, false);
+  const cid = DRAFT_SLOTS[cur.character]?.['1'];
+  if (cid && [...pm.options].some(o => o.value === 'clip:' + cid)) pm.value = 'clip:' + cid;
+
+  document.getElementById('ovFwd').value = document.getElementById('ovNumFwd').value = cur.forward ?? 48;
+  document.getElementById('ovRight').value = document.getElementById('ovNumRight').value = cur.right ?? 0;
+  document.getElementById('ovUp').value = document.getElementById('ovNumUp').value = cur.up ?? 0;
+  document.getElementById('ovYaw').value = document.getElementById('ovNumYaw').value = cur.yaw ?? 180;
+}
+
+function scheduleOverlayLiveWrite() {
+  clearTimeout(OVERLAY_LIVE_TIMER);
+  OVERLAY_LIVE_TIMER = setTimeout(() => {
+    POST('live-spawn-config', {
+      host_id: APP.settings.character,
+      hide_host: document.getElementById('ovHideHost').checked,
+      spawn_enabled: document.getElementById('ovSpawnEn').checked,
+      partners: DRAFT_PARTNERS.filter(p => p && p.character)
+    }).then(() => logLine('已自動寫入站位，按 F10 立即生效')).catch(() => {});
+  }, 90);
+}
+
+function wireOverlayEvents() {
+  document.getElementById('ovDragHandle').onmousedown = (e) => {
+    if (e.target.tagName !== 'BUTTON') POST('window-drag');
+  };
+  document.getElementById('ovOpacityBtn').onclick = () => {
+    OVERLAY_TRANSLUCENT = !OVERLAY_TRANSLUCENT;
+    document.getElementById('overlayCard').classList.toggle('translucent', OVERLAY_TRANSLUCENT);
+  };
+  document.getElementById('ovCollapseBtn').onclick = () => {
+    OVERLAY_COLLAPSED = !OVERLAY_COLLAPSED;
+    document.getElementById('ovBody').classList.toggle('hidden', OVERLAY_COLLAPSED);
+    POST('overlay-collapse', { collapsed: OVERLAY_COLLAPSED });
+  };
+  document.getElementById('ovCloseBtn').onclick = () => POST('overlay-hide');
+  document.getElementById('ovHideHost').onchange = scheduleOverlayLiveWrite;
+  document.getElementById('ovSpawnEn').onchange = scheduleOverlayLiveWrite;
+  document.getElementById('ovPartnerSlot').onchange = (e) => { ACTIVE_P_IDX = Number(e.target.value); renderOverlay(); };
+  document.getElementById('ovPartnerChar').onchange = (e) => {
+    if (!DRAFT_PARTNERS[ACTIVE_P_IDX]) DRAFT_PARTNERS[ACTIVE_P_IDX] = emptyPartner();
+    DRAFT_PARTNERS[ACTIVE_P_IDX].character = e.target.value;
+    if (!e.target.value) DRAFT_PARTNERS[ACTIVE_P_IDX] = null;
+    renderOverlay();
+  };
+
+  const bindOv = (rId, nId, field) => {
+    const r = document.getElementById(rId), n = document.getElementById(nId);
+    const applyV = (v) => {
+      r.value = n.value = v;
+      if (DRAFT_PARTNERS[ACTIVE_P_IDX]) { DRAFT_PARTNERS[ACTIVE_P_IDX][field] = Number(v); scheduleOverlayLiveWrite(); }
+    };
+    r.oninput = () => applyV(r.value);
+    n.onchange = () => applyV(n.value);
+  };
+  bindOv('ovFwd', 'ovNumFwd', 'forward');
+  bindOv('ovRight', 'ovNumRight', 'right');
+  bindOv('ovUp', 'ovNumUp', 'up');
+  bindOv('ovYaw', 'ovNumYaw', 'yaw');
+
+  document.querySelectorAll('.ov-preset').forEach(b => {
+    b.onclick = () => {
+      const p = DRAFT_PARTNERS[ACTIVE_P_IDX];
+      if (!p || !p.character) return;
+      p.right = Number(b.dataset.r); p.forward = Number(b.dataset.f); p.up = Number(b.dataset.u); p.yaw = Number(b.dataset.y);
+      renderOverlay(); scheduleOverlayLiveWrite();
+    };
+  });
+  document.getElementById('ovBgmPlay').onclick = () => POST('bgm-play-slot', { slot: 1, toggle: true });
+  document.getElementById('ovBgmRestart').onclick = () => POST('bgm-restart');
+  document.getElementById('ovBgmStop').onclick = () => POST('bgm-stop');
+  document.getElementById('ovLiveBtn').onclick = () => scheduleOverlayLiveWrite();
+  document.getElementById('ovBakeBtn').onclick = async () => {
+    const hm = document.getElementById('ovHostMotion').value;
+    const p = DRAFT_PARTNERS[ACTIVE_P_IDX];
+    await POST('apply-stage', {
+      host_id: APP.settings.character,
+      host_motion: hm,
+      host_native_pose: hm === 'native',
+      host_pose_action: hm.startsWith('pose:') ? hm.slice(5) : '',
+      hide_host: document.getElementById('ovHideHost').checked,
+      spawn_enabled: document.getElementById('ovSpawnEn').checked,
+      paired_1to1: !!APP.settings.paired_1to1,
+      contact_offset: APP.settings.contact_offset || [0, 0, 0],
+      partners: DRAFT_PARTNERS.filter(x => x && x.character),
+      active_partner_char: p ? p.character : '',
+      active_partner_slot: 1,
+      active_partner_motion: document.getElementById('ovPartnerMotion').value,
+      in_place: true
+    });
+  };
+}
+
+// Boot
+window.addEventListener('DOMContentLoaded', async () => {
+  if (IS_OVERLAY) {
+    document.body.classList.add('overlay-mode');
+    document.getElementById('overlayCard').classList.remove('hidden');
+    wireOverlayEvents();
+  } else {
+    document.getElementById('appShell').classList.remove('hidden');
+    wireMainEvents();
+  }
+  await refreshState();
+});
+</script>
+</body>
+</html>

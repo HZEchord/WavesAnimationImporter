@@ -1,37 +1,37 @@
 # 鳴潮動畫匯入器：交接文件
 
-更新日期：2026-12-10。這份文件寫給接手的 AI 或開發者，讀完應能直接繼續工作。
+更新日期：2026-12-13（v1.0.0 原生 Rust + WebView2 單一執行檔版）。這份文件寫給接手的 AI 或開發者，讀完應能直接繼續工作。
 
-## 1. 目標
+## 1. 目標與架構演進
 
-把外部動作檔（FBX、VMD）套到《鳴潮》的角色模型上，只在使用者自己的畫面看得到。靈感來自朋友的 [EndfieldAnimationImporter](https://github.com/kevindaze/EndfieldAnimationImporter)（終末地用，Unity 注入式），但本專案的做法完全不同：**只產生 WWMI（3DMigoto DX11）模組檔案**，由 compute shader 在繪圖層改寫骨骼矩陣。
+把外部動作檔（FBX、VMD）套到《鳴潮》的角色模型上，只在使用者自己的畫面看得到。靈感來自 [EndfieldAnimationImporter](https://github.com/kevindaze/EndfieldAnimationImporter)，架構上**只產生 WWMI（3DMigoto DX11）模組檔案**，由 compute shader 在繪圖層改寫骨骼矩陣，不注入遊戲行程。
 
-使用者要的是：重現朋友工具中「VR 以外」的選項與 GUI，並打包成可分享的工具。目前仍在**可行性驗證階段**。
+`v1.0.0` 已完成自 Python / PySide6 / Blender 全面遷移至 **Rust + Windows WebView2（`tao` + `wry`）單一執行檔**：
+- 產出單一靜態 CRT `WavesAnimationImporter.exe`（< 5 MB，3.48 MB；發布壓縮包 1.75 MB），不附帶 `_internal/` 或任何第三方 `.dll`（無需 `Python`、無需 `PySide6`、無需 `Blender`）。
+- `#![cfg_attr(not(test), windows_subsystem = "windows")]`：雙擊直接啟動原生 WebView2 UI（無黑窗閃爍）；帶 CLI 參數（如 `info`、`gui-smoke`、`preview-json`、`library-cmd`、`import-motion` 等）時於終端或管道正常輸出。
+- 使用 `ui/index.html` 透過自訂 `wai` 非同步協定提供單頁應用程式（主視窗 `1260x820` ＋ `Alt+Num0`/`Ctrl+Alt+0` 切換之 `440x515` 無邊框半透明懸浮面板）。
 
-## 3. 使用者偏好
+## 2. 開發與建置環境
 
-- 用繁體中文（zh-TW）回覆。
-- 長時間沒回應會不耐煩，工作中要簡短回報進度。
-- 大改動前先問清楚需求。
-- **不要每次修改都打包**；由開發者判斷合適的里程碑再打包（見第 10 節）。
-- 安裝檔下載到 E:，安裝到 C:。
-
-## 4. 環境
-
-| 項目 | 位置 |
+| 項目 | 說明 |
 |---|---|
 | 專案根目錄 | `D:\Dev\WavesAnimationImporter` |
-| Python | `py -3.13`，已裝 numpy、PySide6、PyInstaller |
-| XXMI / WWMI | `D:\Dev\XXMI-Launcher\WWMI`，Mods 在其下的 `Mods` |
-| 遊戲 | `D:\Games\SteamLibrary\steamapps\common\Wuthering Waves\Wuthering Waves Game` |
-| FModel | `C:\Tools\FModel`，匯出在 `C:\Tools\FModel\Output\Exports`，模型格式 glTF 2.0 |
-| Blender | `C:\Tools\blender-4.2.23-windows-x64\blender.exe`（匯入 FBX 用） |
-| 既有畫面傾印 | `D:\Dev\XXMI-Launcher\WWMI\FrameAnalysis-2026-12-10-023444`（男漂泊者，測試仍會用到，勿刪） |
+| Rust 工具鏈 | `stable-x86_64-pc-windows-msvc`（`.cargo/config.toml` 設定 `+crt-static`） |
+| 內嵌資源 | `build.rs` 於編譯期 gzip 壓縮 `ui/index.html`、`BodyPoseOverride.hlsl`、`FaceMorphOverride.hlsl`、`hosts.json`、`wuwa_keys.json` 及預設 `rover_male`/`yangyang` 骨架 |
+| XXMI / WWMI | 執行時自動偵測或透過首次設定精靈從官方發布頁下載可攜版 |
+| 保留使用者資料 | `userdata/`、`motions/`、`skeletons/meshes/`、`dist/WavesAnimationImporter/userdata`、`dist/WavesAnimationImporter/motions`（NTFS Junction）皆不可誤刪 |
 
-WWMI 按鍵（`d3dx.ini`）：F10 重新載入模組、小鍵盤 0 開關獵取模式、F8 畫面傾印、F9 顯示原始畫面。
-模組自己的按鍵：F7 開關動畫、F6 從頭播放。
+## 3. 主要模組導覽（`src/`）
 
-**帳號狀況**：這是為本計畫新開的帳號，目前只有男漂泊者，所以遊戲內只能驗證男漂泊者。
+- `src/main.rs`：程式進入點、GUI 啟動與完整 CLI 子命令路由（`gui`, `info`, `bake`, `import-motion`, `host-interaction`, `bake-stage`, `write-spawn-config`, `bc7prep-decode`, `pak-discover`, `pak-import`, `import-wwmi-mod`, `import-glb`, `library-cmd`, `preview-json`, `gui-smoke`）。
+- `src/gui.rs` + `ui/index.html`：`tao`/`wry` 雙 WebView2 視窗、Win32 原生開檔／選資料夾／ShellExecute、`RegisterHotKey` 全域熱鍵與 `/api/*` 非同步狀態機。
+- `src/bgm.rs`：`winmm.dll`（`mciSendStringW`）音樂播放與 `GetAsyncKeyState` `F5`/`F7`/`Alt+Num1~9` 同步輪詢。
+- `src/preview.rs`：3D 雙人／多人舞台關節軌跡與網格輪廓取樣（Base64 `f32` LE payload）。
+- `src/bake.rs` / `src/physics.rs` / `src/group_bake.rs` / `src/paired.rs`：多核心平行烘焙、彈簧與膠囊碰撞模擬、6 夥伴與 9 組程序化雙臂 IK 互動姿勢。
+- `src/vmd.rs` / `src/fbx.rs` / `src/retarget.rs` / `src/face_morph.rs`：原生 VMD + `ufbx` FBX 解析、雙骨 Leg IK、1:1 身高鎖定與 16 通道臉部表情視線。
+- `src/pak_reader.rs` / `src/fmodel_char.rs` / `src/wwmi_mod_import.rs`：UE4 `.pak` VFS、原生 `BC7Prep` 解碼、`.glb`/WWMI 外觀 Mod 轉換匯入。
+- `src/library.rs` / `src/wwmi_loader.rs` / `src/deps.rs`：角色與動畫庫管理、配對舞台 ZIP 匯出入與 XXMI/WWMI 管理。
+- `tools/package_release.ps1` & `tests/test_v1_release.py`：打包成 `< 5 MB` 單一執行檔發布包與獨立測試套件。
 
 ## 5. 技術原理
 

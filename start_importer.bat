@@ -1,9 +1,14 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-where pyw >nul 2>nul
-if %ERRORLEVEL%==0 (
-    start "" pyw -3.13 "%~dp0launcher\body_launcher.py" %*
-) else (
-    start "" py -3.13 "%~dp0launcher\body_launcher.py" %*
+if exist "%~dp0dist\WavesAnimationImporter\WavesAnimationImporter.exe" (
+    start "" "%~dp0dist\WavesAnimationImporter\WavesAnimationImporter.exe" %*
+    exit /b 0
 )
+if exist "%~dp0target\release\WavesAnimationImporter.exe" (
+    start "" "%~dp0target\release\WavesAnimationImporter.exe" %*
+    exit /b 0
+)
+echo WavesAnimationImporter.exe not found. Run tools\package_release.ps1 or cargo build --release first.
+pause
+exit /b 1

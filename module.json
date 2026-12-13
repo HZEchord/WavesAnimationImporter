@@ -3,9 +3,9 @@
   "id": "local.wuwa.animation-importer",
   "name": "WavesAnimationImporter",
   "author": "Local Research",
-  "version": "0.9.5",
-  "entry": "launcher/body_launcher.py",
+  "version": "1.0.0",
+  "entry": "WavesAnimationImporter.exe",
   "loader": "XXMI Launcher + WWMI (DirectX 11)",
-  "dependencies": ["Python 3.13", "PySide6", "numpy", "Pillow"],
-  "description": "把 FBX / VMD 動作套到《鳴潮》角色上的 WWMI 模組產生器；只產生模組檔案，不注入遊戲行程。"
+  "dependencies": ["Microsoft Edge WebView2 Runtime (Windows 10/11 built-in)"],
+  "description": "原生單一執行檔（Rust + WebView2）《鳴潮》WWMI 動畫匯入與雙人舞台模組產生器；免安裝 Python 與 Blender，只產生模組檔案，不注入遊戲行程。"
 }

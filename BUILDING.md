@@ -2,48 +2,45 @@
 
 倉庫結構：
 
-- `launcher/`　啟動器與烘焙程式（進入點 `body_launcher.py`）
-- `mod/WuWaBodyAnim/Shaders/`　改寫骨骼的 compute shader
-- `skeletons/`　宿主角色的骨架對照表、碰撞體、掛件設定與宿主清單
-- `tools/`　加入角色、量測碰撞體、打包等腳本
-- `tests/`　單元測試與測試用的合成動作
+- `src/`　原生 Rust 應用程式碼（`main.rs`、`gui.rs`、`bake.rs`、`physics.rs`、`retarget.rs`、`fbx.rs`、`vmd.rs`、`pak_reader.rs`、`wwmi_mod_import.rs`、`fmodel_char.rs`、`library.rs`、`bgm.rs`、`preview.rs`、`embedded.rs` 等）
+- `ui/`　內嵌 WebView2 單頁介面（`index.html`，經 `build.rs` 以 gzip 壓縮嵌入執行檔）
+- `mod/WuWaBodyAnim/Shaders/`　改寫骨骼與臉部表情的 compute shader（經 `build.rs` 壓縮嵌入）
+- `skeletons/`　宿主角色預設骨架對照表、碰撞體、掛件設定與宿主清單
+- `tools/package_release.ps1`　`v1.0.0` 單一執行檔打包與 `dist\` 原地更新腳本
+- `tests/`　Rust CLI 與發布套件獨立驗證（`tests/test_v1_release.py` 與 `tests/data/` 合成測試動作）
 - `docs/`　更新紀錄與開發交接筆記
 
-以下不進版本控制，只留在本機：`userdata/`（動畫庫、設定、快取）、`motions/`（動作檔）、`skeletons/meshes/` 與由 FModel 匯入的角色骨架對照表、`mod/WuWaBodyAnim/Buffers/`、`build/`、`dist/`。
+以下不進版本控制，只留在本機：`userdata/`（動畫庫、設定、快取）、`motions/`（動作檔）、`skeletons/meshes/` 與使用者匯入的額外角色對照表、`mod/WuWaBodyAnim/Buffers/`、`target/`、`dist/`。
 
-## 從原始碼執行
+## 建置（Rust Windows MSVC）
 
-```powershell
-py -3.13 -m pip install PySide6 numpy Pillow
-```
+需安裝 Rust 工具鏈（`stable-x86_64-pc-windows-msvc`，`.cargo/config.toml` 已啟用 `+crt-static`）：
 
 ```powershell
-py -3.13 launcher/body_launcher.py
+cargo test
+cargo build --release
 ```
+
+建置產出為單一靜態 CRT 執行檔 `target\release\WavesAnimationImporter.exe`（< 5 MB，無額外 `.dll` 相依，雙擊開啟原生 WebView2 視窗，帶子命令時作為 CLI 執行）。
 
 ## 測試
 
 ```powershell
-py -3.13 -m unittest discover -s tests -p "test_*.py"
+cargo test
+py -3.13 -m unittest tests/test_v1_release.py -v
 ```
-
-用到 FModel 匯入角色的測試，在本機沒有對應模型時會自動略過。
 
 ## 打包
 
 ```powershell
-py -3.13 -m pip install pyinstaller
+powershell -ExecutionPolicy Bypass -File tools\package_release.ps1
 ```
 
-```powershell
-py -3.13 tools/build_package.py
-```
-
-輸出 `dist/WavesAnimationImporter/` 與 `dist/WavesAnimationImporter-<版本>.zip`。套件只含執行檔、著色器與宿主角色的骨架資料，不含遊戲模型、貼圖、動作檔與使用者資料。
+輸出 `dist\WavesAnimationImporter-1.0.0.zip` 並原地更新 `dist\WavesAnimationImporter\`（保留既有 `userdata\` 與 `motions\` 聯結）。套件只含單一 `WavesAnimationImporter.exe` 與 `使用說明.txt`。
 
 ## 發布新版本
 
-1. 同步修改 `module.json` 的 `version` 與 `launcher/body_launcher.py` 的 `VERSION`；兩者不一致時打包會中止。
-2. 在 `docs/updateInfo.md` 最上方新增一節，寫明改了什麼、驗證了什麼、哪些還沒在遊戲內確認。
-3. 使用者操作有變時才更新 `README.md`。
-4. 改了模擬算法時把 `launcher/body_anim.py` 的 `SIM_VERSION` 加一，讓舊的烘焙快取失效。
+1. 同步修改 `Cargo.toml` 的 `version` 與 `module.json` 的 `version`。
+2. 在 `docs/updateInfo.md` 最上方新增一節，記錄變更項目與實測驗證結果。
+3. 使用者操作有變時更新 `README.md`。
+4. 改了模擬演算法時將 `src/bake.rs` 的 `SIM_VERSION` 遞增，讓舊的烘焙快取失效。

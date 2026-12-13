@@ -32,7 +32,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "ogg", "flac", "m4a", "aac", "wma"];
+use regex::Regex;
+pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "m4a", "flac", "ogg"];
 pub const MIN_TRIM_SECONDS: f64 = 0.2;
 const MAX_PAIR_ZIP_BYTES: u64 = 128 * 1024 * 1024;
 static CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -336,50 +337,74 @@ pub fn load_characters(
 }
 
 pub fn normalize_bgm_key(name: &str) -> String {
-    let stem = Path::new(name)
-        .file_stem()
+    Path::new(name.trim())
+        .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or(name);
-    let mut out = String::new();
-    for ch in stem.to_ascii_lowercase().chars() {
-        if ch.is_alphanumeric() {
-            out.push(ch);
-        }
-    }
-    out
+        .unwrap_or(name.trim())
+        .to_ascii_lowercase()
 }
 
 pub fn find_matching_bgm(source_name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
-    let key = normalize_bgm_key(source_name);
-    if key.is_empty() {
+    let raw = source_name.trim();
+    if raw.is_empty() {
         return None;
     }
-    let mut files = Vec::new();
-    for dir in dirs {
-        if !dir.is_dir() {
-            continue;
+    let p = Path::new(raw);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").trim();
+    if stem.is_empty() {
+        return None;
+    }
+    let re_strip =
+        Regex::new(r"(?i)(?:[_\-\s]*(?:motion|dance|anim|vmd|fbx|1p|2p|paired|loop))+$").unwrap();
+    let alt_stem = re_strip.replace(stem, "").trim().to_string();
+    let mut candidate_stems = vec![stem.to_ascii_lowercase()];
+    let alt_low = alt_stem.to_ascii_lowercase();
+    if !alt_low.is_empty() && !candidate_stems.contains(&alt_low) {
+        candidate_stems.push(alt_low);
+    }
+
+    let mut search = Vec::new();
+    if p.is_absolute() {
+        if let Some(par) = p.parent().filter(|d| d.is_dir()) {
+            search.push(par.to_path_buf());
         }
-        if let Ok(rd) = fs::read_dir(dir) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                if p.is_file() {
-                    if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
-                        if AUDIO_EXTENSIONS
-                            .iter()
-                            .any(|&ae| ae.eq_ignore_ascii_case(ext))
-                        {
-                            files.push(p);
-                        }
-                    }
+    }
+    for dir in dirs {
+        if dir.is_dir() && !search.iter().any(|d| d == dir) {
+            search.push(dir.clone());
+        }
+    }
+
+    for folder in &search {
+        for st in &candidate_stems {
+            for ext in AUDIO_EXTENSIONS {
+                let direct = folder.join(format!("{st}.{ext}"));
+                if direct.is_file() {
+                    return Some(fs::canonicalize(&direct).unwrap_or(direct));
                 }
             }
         }
-    }
-    files.sort();
-    for p in &files {
-        let fname = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        if normalize_bgm_key(fname) == key {
-            return Some(p.clone());
+        if let Ok(rd) = fs::read_dir(folder) {
+            let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            entries.sort();
+            for child in entries {
+                if !child.is_file() {
+                    continue;
+                }
+                let ext_ok = child
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(|e| AUDIO_EXTENSIONS.iter().any(|&ae| ae.eq_ignore_ascii_case(e)))
+                    .unwrap_or(false);
+                let stem_ok = child
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| candidate_stems.contains(&s.to_ascii_lowercase()))
+                    .unwrap_or(false);
+                if ext_ok && stem_ok {
+                    return Some(fs::canonicalize(&child).unwrap_or(child));
+                }
+            }
         }
     }
     None
