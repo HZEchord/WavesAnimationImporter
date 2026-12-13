@@ -6,7 +6,7 @@ use crate::math::{
 };
 use crate::physics;
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -114,15 +114,15 @@ pub struct Skeleton {
     pub anchor_slots: HashMap<usize, usize>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Track {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<Vec<[f64; 4]>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translation: Option<Vec<[f64; 3]>>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Clip {
     pub format: String,
     pub version: i32,
@@ -130,12 +130,12 @@ pub struct Clip {
     pub name: String,
     #[serde(default = "default_fps")]
     pub fps: f64,
-    #[serde(default = "default_true")]
+    #[serde(rename = "loop", default = "default_true")]
     pub loop_anim: bool,
     pub frame_count: usize,
     #[serde(default)]
     pub tracks: HashMap<String, Track>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub morphs: HashMap<String, Vec<f32>>,
     #[serde(skip)]
     pub gaze_yaw: Option<Vec<f32>>,
@@ -241,6 +241,10 @@ impl Clip {
             gaze_yaw: None,
             gentle_smile: 0.0,
         })
+    }
+
+    pub fn to_json_string(&self) -> Result<String> {
+        serde_json::to_string(self).context("failed to serialize clip JSON")
     }
 }
 

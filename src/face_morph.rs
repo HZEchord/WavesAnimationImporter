@@ -26,6 +26,64 @@ pub fn channel_index(name: &str) -> Option<usize> {
     MORPH_CHANNELS.iter().position(|&c| c == name)
 }
 
+pub fn map_vmd_morph_name(raw_name: &str) -> &'static [(&'static str, f32)] {
+    let key = raw_name.trim();
+    match key {
+        "あ" => &[("A", 1.0)],
+        "あ２" | "あ2" => &[("A", 0.85)],
+        "い" => &[("I", 1.0)],
+        "う" => &[("U", 1.0)],
+        "え" => &[("E", 1.0)],
+        "お" => &[("O", 1.0)],
+        "ワ" => &[("M_Laugh", 1.0)],
+        "ω" => &[("M_Smile_L", 0.7), ("M_Smile_R", 0.7)],
+        "にやり" => &[("M_Smile_L", 0.9), ("M_Smile_R", 0.9)],
+        "にやり２" => &[("M_Smile_L", 1.0), ("M_Smile_R", 1.0)],
+        "にっこり" => &[("M_Smile_L", 0.8), ("M_Smile_R", 0.8), ("B_Happy", 0.6)],
+        "口角上げ" => &[("M_Smile_L", 0.9), ("M_Smile_R", 0.9)],
+        "微笑" => &[("M_Smile_L", 0.65), ("M_Smile_R", 0.65)],
+        "まばたき" => &[("E_Close", 1.0)],
+        "笑い" => &[
+            ("E_Smile_L", 1.0),
+            ("E_Smile_R", 1.0),
+            ("M_Smile_L", 0.35),
+            ("M_Smile_R", 0.35),
+        ],
+        "なごみ" => &[("E_Smile_L", 0.8), ("E_Smile_R", 0.8)],
+        "ウィンク" | "ウィンク２" => &[("E_Smile_L", 1.0)],
+        "ウィンク右" | "ｳｨﾝｸ右" | "ウィンク２右" => &[("E_Smile_R", 1.0)],
+        "にこり" => &[("B_Happy", 1.0)],
+        "上" => &[("B_Happy", 0.6)],
+        "困る" => &[("B_Sad", 1.0)],
+        "真面目" => &[("B_Anger", 0.45)],
+        "怒り" => &[("B_Anger", 1.0)],
+        _ => match key.to_lowercase().as_str() {
+            "blink" => &[("E_Close", 1.0)],
+            "a" | "aa" => &[("A", 1.0)],
+            "i" | "ih" => &[("I", 1.0)],
+            "u" | "ou" => &[("U", 1.0)],
+            "e" | "ee" => &[("E", 1.0)],
+            "o" | "oh" => &[("O", 1.0)],
+            "joy" => &[
+                ("E_Smile_L", 0.9),
+                ("E_Smile_R", 0.9),
+                ("M_Smile_L", 0.7),
+                ("M_Smile_R", 0.7),
+            ],
+            "happy" => &[
+                ("E_Smile_L", 0.8),
+                ("E_Smile_R", 0.8),
+                ("M_Smile_L", 0.7),
+                ("M_Smile_R", 0.7),
+            ],
+            "fun" => &[("M_Smile_L", 0.8), ("M_Smile_R", 0.8), ("B_Happy", 0.6)],
+            "sorrow" => &[("B_Sad", 1.0)],
+            "angry" => &[("B_Anger", 1.0)],
+            _ => &[],
+        },
+    }
+}
+
 pub fn has_morph_buffers(mesh_dir: Option<&Path>) -> bool {
     let Some(dir) = mesh_dir else {
         return false;

@@ -226,7 +226,10 @@ pub fn write_atomic(path: &Path, payload: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn fmt_fps(v: f64) -> String {
+pub(crate) fn fmt_fps(v: f64) -> String {
+    if v.abs() < 1e-12 {
+        return "0".to_string();
+    }
     if (v - v.round()).abs() < 1e-9 && v.abs() < 1e12 {
         return format!("{}", v.round() as i64);
     }
@@ -241,59 +244,58 @@ struct HostsRoot {
 }
 
 #[derive(Debug, Deserialize)]
-struct HostProfile {
-    vb0_hash: String,
-    blend_stride: usize,
+pub(crate) struct HostProfile {
+    pub vb0_hash: String,
+    pub blend_stride: usize,
     #[serde(default)]
-    skip_vb0_hashes: Vec<String>,
+    pub skip_vb0_hashes: Vec<String>,
     #[serde(default)]
-    props: Vec<PropDef>,
+    pub props: Vec<PropDef>,
     #[serde(default)]
-    shared_textures: HashMap<String, HostTexSlot>,
-    sections: Vec<HostSection>,
+    pub shared_textures: HashMap<String, HostTexSlot>,
+    pub sections: Vec<HostSection>,
 }
 
 #[derive(Debug, Deserialize)]
-struct HostTexSlot {
-    role: String,
-    format: String,
-    dhash: String,
+pub(crate) struct HostTexSlot {
+    pub role: String,
+    pub format: String,
+    pub dhash: String,
 }
 
 #[derive(Debug, Deserialize)]
-struct HostSection {
-    section: usize,
-    kind: String,
-    material: String,
-    first_index: usize,
-    index_count: usize,
+pub(crate) struct HostSection {
+    pub section: usize,
+    pub kind: String,
+    pub material: String,
+    pub first_index: usize,
+    pub index_count: usize,
     #[serde(default)]
-    textures: Vec<HostTexSlot>,
+    pub textures: Vec<HostTexSlot>,
 }
 
-fn load_host_profile(skeleton: &Skeleton) -> Result<HostProfile> {
-    let raw = if let Some(md) = &skeleton.mesh_dir {
-        let candidate = md.parent().and_then(|p| p.parent()).map(|p| p.join("hosts.json"));
-        if let Some(cp) = candidate.filter(|p| p.is_file()) {
-            fs::read_to_string(&cp)?
-        } else {
-            embedded::hosts_json()?
-        }
+pub(crate) fn load_host_by_id(host_id: &str, skeletons_dir: Option<&Path>) -> Result<HostProfile> {
+    let raw = if let Some(candidate) = skeletons_dir.map(|d| d.join("hosts.json")).filter(|p| p.is_file()) {
+        fs::read_to_string(&candidate)?
     } else {
         embedded::hosts_json()?
     };
     let mut root: HostsRoot = serde_json::from_str(&raw)?;
-    let host_id = if skeleton.host_id.is_empty() {
-        "yangyang"
-    } else {
-        &skeleton.host_id
-    };
+    let key = if host_id.is_empty() { "yangyang" } else { host_id };
     root.hosts
-        .remove(host_id)
-        .with_context(|| format!("hosts.json 找不到宿主定義：{host_id}"))
+        .remove(key)
+        .with_context(|| format!("hosts.json 找不到宿主定義：{key}"))
 }
 
-fn route_primitives_to_host<'a>(
+pub(crate) fn load_host_profile(skeleton: &Skeleton) -> Result<HostProfile> {
+    let skel_dir = skeleton
+        .mesh_dir
+        .as_ref()
+        .and_then(|md| md.parent().and_then(|p| p.parent()));
+    load_host_by_id(&skeleton.host_id, skel_dir)
+}
+
+pub(crate) fn route_primitives_to_host<'a>(
     primitives: &'a [SectionDef],
     host: &HostProfile,
 ) -> BTreeMap<usize, Vec<&'a SectionDef>> {
@@ -625,7 +627,7 @@ pub struct BakedSlotMeta {
     pub name: String,
 }
 
-fn morph_weights_bytes(clip: &Clip) -> Vec<u8> {
+pub(crate) fn morph_weights_bytes(clip: &Clip) -> Vec<u8> {
     let w = face_morph::build_morph_weights(
         clip,
         clip.frame_count,
