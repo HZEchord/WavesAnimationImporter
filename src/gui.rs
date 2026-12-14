@@ -50,6 +50,7 @@ enum UserEvent {
     DragOverlay,
     PushJs(String),
     BgmKey(BgmKeyEvent),
+    QuitApp,
 }
 
 struct AppState {
@@ -63,7 +64,8 @@ impl AppState {
         let lib = Library::open(None, None)?;
         let bgm = BgmController::new(lib.settings.bgm_volume);
         let initial_sync = lib.settings.bgm_sync_keys;
-        let key_sync = KeySyncPoller::start(initial_sync, move |ev| {
+        let initial_no_numpad = lib.settings.no_numpad_mode;
+        let key_sync = KeySyncPoller::start(initial_sync, initial_no_numpad, move |ev| {
             let _ = proxy.send_event(UserEvent::BgmKey(ev));
         });
         Ok(Self { lib, bgm, key_sync })
@@ -382,12 +384,9 @@ mod win32 {
         }
     }
 
-    pub fn open_folder(path: &Path) -> Result<()> {
-        if !path.exists() {
-            fs::create_dir_all(path)?;
-        }
+    pub fn open_target(target: &str) -> Result<()> {
         let op = to_wide_null("open");
-        let file = to_wide_null(&path.to_string_lossy());
+        let file = to_wide_null(target);
         let rc = unsafe {
             ShellExecuteW(
                 std::ptr::null_mut(),
@@ -399,9 +398,16 @@ mod win32 {
             )
         };
         if rc <= 32 {
-            bail!("無法開啟資料夾：{}", path.display());
+            bail!("無法開啟目標：{target}");
         }
         Ok(())
+    }
+
+    pub fn open_folder(path: &Path) -> Result<()> {
+        if !path.exists() {
+            fs::create_dir_all(path)?;
+        }
+        open_target(&path.to_string_lossy())
     }
 
     pub fn spawn_global_hotkeys(proxy: EventLoopProxy<UserEvent>) {
@@ -527,6 +533,10 @@ fn resolve_motion_token_to_clip(
     if let Some(cid) = token.strip_prefix("clip:") {
         return Ok(Some(cid.to_string()));
     }
+    if let Some(src_cid) = token.strip_prefix("reuse:") {
+        let reused = lib.reuse_clip_for_character(src_cid, char_id, Some(in_place))?;
+        return Ok(Some(reused.id));
+    }
     if token == "builtin:idle" {
         let idle_id = lib.ensure_builtin_idle_entry(char_id)?;
         return Ok(Some(idle_id));
@@ -578,6 +588,30 @@ fn apply_stage_draft(
     }
     if let Some(v) = body.get("paired_1to1").and_then(|v| v.as_bool()) {
         lib.settings.paired_1to1 = v;
+    }
+    if let Some(v) = body.get("no_numpad_mode").and_then(|v| v.as_bool()) {
+        lib.settings.no_numpad_mode = v;
+    }
+    if let Some(v) = body.get("expr_preset").and_then(|v| v.as_u64()) {
+        lib.settings.expr_preset = (v as usize).min(5);
+    }
+    if let Some(v) = body.get("expr_blend").and_then(|v| v.as_f64()) {
+        lib.settings.expr_blend = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = body.get("expr_smile").and_then(|v| v.as_f64()) {
+        lib.settings.expr_smile = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = body.get("expr_eye").and_then(|v| v.as_f64()) {
+        lib.settings.expr_eye = v.clamp(-1.0, 1.0);
+    }
+    if let Some(v) = body.get("expr_mouth").and_then(|v| v.as_f64()) {
+        lib.settings.expr_mouth = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = body.get("expr_brow").and_then(|v| v.as_f64()) {
+        lib.settings.expr_brow = v.clamp(-1.0, 1.0);
+    }
+    if let Some(v) = body.get("expr_gaze").and_then(|v| v.as_f64()) {
+        lib.settings.expr_gaze = v.clamp(-1.0, 1.0);
     }
     if let Some(arr) = body.get("contact_offset").and_then(|v| v.as_array()) {
         if arr.len() == 3 {
@@ -855,11 +889,13 @@ fn handle_api(
         "stage-save" => {
             let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
             let host_id = apply_stage_draft(&mut st.lib, &body, false, proxy)?;
+            st.key_sync.set_no_numpad(st.lib.settings.no_numpad_mode);
             Ok(serde_json::json!({ "ok": true, "host_id": host_id }))
         }
         "live-spawn-config" => {
             let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
             let host_id = apply_stage_draft(&mut st.lib, &body, false, proxy)?;
+            st.key_sync.set_no_numpad(st.lib.settings.no_numpad_mode);
             let out_path = st.lib.update_spawn_config_live(Some(&host_id))?;
             Ok(serde_json::json!({ "path": out_path.to_string_lossy() }))
         }
@@ -867,6 +903,7 @@ fn handle_api(
             let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
             push_progress(proxy, "正在套用舞台配置並烘焙動態緩衝…");
             let host_id = apply_stage_draft(&mut st.lib, &body, true, proxy)?;
+            st.key_sync.set_no_numpad(st.lib.settings.no_numpad_mode);
             let (sum, deployed) = st.lib.apply_character(Some(&host_id))?;
             let res = serde_json::json!({
                 "deployed": deployed.to_string_lossy(),
@@ -1210,8 +1247,31 @@ fn handle_api(
             }
             st.lib.settings = serde_json::from_value(cur)?;
             st.key_sync.set_enabled(st.lib.settings.bgm_sync_keys);
+            st.key_sync.set_no_numpad(st.lib.settings.no_numpad_mode);
             st.lib.save()?;
             Ok(serde_json::json!({ "ok": true }))
+        }
+        "check-update" => {
+            let info = deps::check_app_update()?;
+            Ok(serde_json::to_value(info)?)
+        }
+        "open-release-page" => {
+            let url = str_opt("url").unwrap_or_else(|| deps::WAI_RELEASES_PAGE.to_string());
+            win32::open_target(&url)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "apply-update" => {
+            push_progress(proxy, "正在檢查 GitHub 最新發布版本…");
+            let info = deps::check_app_update()?;
+            let p_clone = proxy.clone();
+            let exe = deps::apply_self_update(&info, &move |m| push_progress(&p_clone, m))?;
+            wwmi_loader::spawn_detached(&exe, &[])?;
+            let p_quit = proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let _ = p_quit.send_event(UserEvent::QuitApp);
+            });
+            Ok(serde_json::json!({ "ok": true, "restarting": true, "latest_version": info.latest_version }))
         }
         other => bail!("unknown API endpoint '/api/{other}'"),
     }
@@ -1405,6 +1465,9 @@ pub fn run_gui(_args: &[String]) -> Result<()> {
                             eval_on_both(&main_wv, &overlay_wv, &js);
                         }
                     }
+                }
+                UserEvent::QuitApp => {
+                    *control_flow = ControlFlow::Exit;
                 }
             },
             _ => {}

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>鳴潮動畫匯入器 1.0.0</title>
+<title>鳴潮動畫匯入器 1.1.0</title>
 <link rel="icon" type="image/png" href="/icon.png" />
 <style>
   :root {
@@ -200,7 +200,7 @@
       <img src="/icon.png" alt="WAI" style="width:40px;height:40px;border-radius:9px;flex-shrink:0" />
       <div style="min-width:0">
         <div class="brand-logo" style="font-size:24px;line-height:1">WAI</div>
-        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter &middot; Rust v1.0</div>
+        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter &middot; v1.1.0</div>
       </div>
     </div>
     <button class="nav-btn active" data-tab="0">&#x1F3AD;  雙人舞台・生成角色</button>
@@ -213,12 +213,14 @@
     <button class="side-btn" id="btnSidePak">&#x26A1;  從鳴潮直讀角色…</button>
     <button class="side-btn" id="btnSideMod">&#x1F457;  匯入外部外觀 Mod…</button>
     <button class="side-btn" id="btnSideSetup">&#x1F527;  首次設定精靈…</button>
+    <button class="side-btn" id="btnCheckUpdate">&#x1F504;  檢查版本更新…</button>
   </aside>
 
   <main id="mainArea">
     <!-- Top WWMI Header Bar -->
     <div class="top-bar">
       <div id="wwmiStatusText" class="grow" style="font-size:12.5px">載入器檢測中…</div>
+      <button class="teal hidden" id="btnUpdateTop">&#x2B06; 發現新版</button>
       <button id="btnRefreshWwmi">重新檢測</button>
       <button id="btnOpenXxmi">XXMI 設定</button>
       <button class="teal" id="btnToggleOverlay">&#x1F4CC; 遊戲懸浮面板 (Alt+Num0)</button>
@@ -301,6 +303,23 @@
               <label class="chk"><input type="checkbox" id="chkPartnerInPlace" checked /> 原地播放</label>
               <label class="chk"><input type="checkbox" id="chkPaired1to1" /> &#x1F517; 雙人 1:1 鎖定</label>
               <label class="chk"><input type="checkbox" id="chkSpawnEnabled" checked /> 預設顯示生成</label>
+              <label class="chk" title="無右側小鍵盤的筆電／80% 鍵盤，改用 Ctrl+Alt+主鍵盤 1~9 切換動作槽位"><input type="checkbox" id="chkNoNumpad" /> &#x2328; 無小鍵盤模式</label>
+            </div>
+            <!-- Collapsible Expression Studio (GPU Live Override) -->
+            <div class="card" style="padding:7px 9px;background:#101720">
+              <div class="row">
+                <span class="grow" style="font-size:12px;color:#ffd8a8;font-weight:700">&#x1F60A; 表情預設與微調（Ctrl+Alt+M・0.01 秒免重烘）</span>
+                <select id="exprPresetSel" style="width:140px"></select>
+                <button id="btnExprToggle">微調 &#x25BC;</button>
+              </div>
+              <div id="exprStudioBody" class="hidden" style="margin-top:6px;display:flex;flex-direction:column;gap:4px">
+                <div class="fine-step"><span class="lbl">覆蓋強度</span><input type="range" id="slExprBlend" min="0" max="1" step="0.05" value="0" /><span id="valExprBlend" class="muted" style="width:40px;text-align:right">0.00</span></div>
+                <div class="fine-step"><span class="lbl">微笑幅度</span><input type="range" id="slExprSmile" min="0" max="1" step="0.05" value="0" /><span id="valExprSmile" class="muted" style="width:40px;text-align:right">0.00</span></div>
+                <div class="fine-step"><span class="lbl">閉眼 / 笑眼</span><input type="range" id="slExprEye" min="-1" max="1" step="0.05" value="0" /><span id="valExprEye" class="muted" style="width:40px;text-align:right">0.00</span></div>
+                <div class="fine-step"><span class="lbl">張口度</span><input type="range" id="slExprMouth" min="0" max="1" step="0.05" value="0" /><span id="valExprMouth" class="muted" style="width:40px;text-align:right">0.00</span></div>
+                <div class="fine-step"><span class="lbl">眉型情緒</span><input type="range" id="slExprBrow" min="-1" max="1" step="0.05" value="0" /><span id="valExprBrow" class="muted" style="width:40px;text-align:right">0.00</span></div>
+                <div class="fine-step"><span class="lbl">眼神左右</span><input type="range" id="slExprGaze" min="-1" max="1" step="0.05" value="0" /><span id="valExprGaze" class="muted" style="width:40px;text-align:right">0.00</span></div>
+              </div>
             </div>
             <!-- BGM Row -->
             <div class="card" style="padding:7px 9px;background:#101720">
@@ -437,8 +456,9 @@
           <div style="display:flex;flex-direction:column;gap:9px">
             <label class="chk"><input type="checkbox" id="setChestPhys" /> 胸部跟著動作輕微晃動（自動套用至所有含胸骨與 ZSpring 胸骨之角色）</label>
             <label class="chk"><input type="checkbox" id="setHairPhys" /> 頭髮與衣襬跟著動作甩動（含膠囊防穿模碰撞）</label>
-            <label class="chk"><input type="checkbox" id="setFootIk" /> 腳底防穿地與水平防滑步雙骨 Leg IK（跨身高 1:1 與匯入時貼地）</label>
+            <label class="chk"><input type="checkbox" id="setFootIk" /> 腳底防穿地與水平防滑步雙骨 Leg IK（跨身高 1:1 與匯入時貼地；VMD 自動保留高跟鞋型／腳趾）</label>
             <label class="chk"><input type="checkbox" id="setCompact" /> 長動畫（&gt;30 秒）智慧 15fps 緩衝區瘦身（GPU 四元數內插，省 50% 記憶體）</label>
+            <label class="chk"><input type="checkbox" id="setNoNumpad" /> 無小鍵盤模式（無右側數字鍵盤時改用 Ctrl+Alt+主鍵盤 1～9 切換槽位）</label>
           </div>
         </div>
         <div class="card" style="display:flex;flex-direction:column;gap:9px">
@@ -461,6 +481,7 @@
           <div class="row-wrap" style="margin-top:4px">
             <button id="btnSaveSettings" class="primary">儲存設定</button>
             <button id="btnRefreshKeys">更新鳴潮 Pak 解密金鑰 (wuwa_keys.json)</button>
+            <button id="btnSettingsCheckUpdate">&#x1F504; 檢查並自動更新…</button>
             <span class="muted">FBX 已由內建 ufbx 原生讀取（免安裝 Blender 4.2）。</span>
           </div>
         </div>
@@ -470,7 +491,7 @@
     <!-- Bottom Log -->
     <div class="log-box">
       <div class="muted" style="margin-bottom:4px">
-        快捷鍵：<b>Alt+Num0</b>（或 <b>Ctrl+Alt+0</b>）呼出遊戲置頂懸浮面板｜<b>Ctrl+Alt+Insert</b> 第一人稱隱藏主控｜<b>F10</b> 重載模組｜<b>Alt+Insert</b> 顯示/收起生成角色｜<b>Alt+←/→</b> 切換生成角色｜<b>Ctrl+Alt+方向鍵</b> 走位｜<b>Alt+小鍵盤 1–9</b> 槽位｜<b>Alt+↑/↓</b> 變速｜<b>F7</b> 開關主控動作
+        快捷鍵：<b>Alt+Num0</b>（或 <b>Ctrl+Alt+0</b>）懸浮面板｜<b>Ctrl+Alt+M</b> 表情預設｜<b>Ctrl+Alt+Insert</b> 隱藏主控｜<b>F10</b> 重載｜<b>Alt+Insert</b> 顯示/收起生成｜<b>Alt+←/→</b> 切換生成｜<b>Alt+小鍵盤 1–9</b>（無小鍵盤開 <b>Ctrl+Alt+1–9</b>）槽位｜<b>Alt+↑/↓</b> 變速｜<b>F7</b> 開關主控
       </div>
       <textarea id="logText" readonly>準備就緒。在「雙人舞台・生成角色」選好面前要生成的角色、動作與站位後，按「套用舞台到遊戲」即可！</textarea>
     </div>
@@ -502,6 +523,10 @@
     <div class="row">
       <span class="muted" style="width:62px">角色動作</span>
       <select id="ovPartnerMotion" class="grow"></select>
+    </div>
+    <div class="row">
+      <span class="muted" style="width:62px">表情預設</span>
+      <select id="ovExprPreset" class="grow"></select>
     </div>
     <div class="fine-step"><span class="lbl">往前距離</span><input type="range" id="ovFwd" min="-500" max="500" step="1" /><input type="number" id="ovNumFwd" step="1" /></div>
     <div class="fine-step"><span class="lbl">往右偏移</span><input type="range" id="ovRight" min="-500" max="500" step="1" /><input type="number" id="ovNumRight" step="1" /></div>
@@ -625,6 +650,18 @@ function updateBgmUi(bgm) {
   if (ov) ov.textContent = txt;
 }
 
+const EXPR_PRESETS = [
+  { id: 0, label: '0. 原動畫表情', blend: 0.0, smile: 0.0, eye: 0.0, mouth: 0.0, brow: 0.0, gaze: 0.0 },
+  { id: 1, label: '1. 溫柔微笑', blend: 0.85, smile: 0.75, eye: -0.35, mouth: 0.05, brow: 0.0, gaze: 0.0 },
+  { id: 2, label: '2. 羞怯忍耐', blend: 0.90, smile: 0.10, eye: 0.38, mouth: 0.18, brow: -0.85, gaze: 0.0 },
+  { id: 3, label: '3. 嬌羞愉悅', blend: 0.90, smile: 0.80, eye: -0.75, mouth: 0.35, brow: -0.35, gaze: 0.0 },
+  { id: 4, label: '4. 迷離沉淪', blend: 0.95, smile: 0.45, eye: 0.58, mouth: 0.75, brow: -0.90, gaze: 0.0 },
+  { id: 5, label: '5. 傲嬌羞憤', blend: 0.90, smile: 0.0, eye: 0.15, mouth: 0.12, brow: 0.80, gaze: 0.40 }
+];
+let DRAFT_EXPR = { expr_preset: 0, expr_blend: 0.0, expr_smile: 0.0, expr_eye: 0.0, expr_mouth: 0.0, expr_brow: 0.0, expr_gaze: 0.0 };
+let EXPR_LIVE_TIMER = null;
+let LATEST_UPDATE_INFO = null;
+
 function fillMotionSelect(selectEl, charId, includeHostPresets) {
   const prev = selectEl.value;
   selectEl.innerHTML = '';
@@ -637,8 +674,18 @@ function fillMotionSelect(selectEl, charId, includeHostPresets) {
   selectEl.add(new Option('\u{1F338} 自然呼吸待機 [內建放鬆站姿]', 'builtin:idle'));
   const clips = (APP.index.clips || []).filter(c => c.character === charId);
   const ownedSrc = new Set(clips.map(c => (c.source || '').toLowerCase()));
+  const ownedSig = new Set(clips.map(c => `${c.name}|${c.source}|${!!c.in_place}`.toLowerCase()));
   for (const c of clips) {
     selectEl.add(new Option(`${c.name} (${fmtDur(c.duration)} \u00B7 ${c.kind})`, 'clip:' + c.id));
+  }
+  const seenCross = new Set();
+  for (const c of (APP.index.clips || [])) {
+    if (c.character === charId || c.kind === 'Builtin') continue;
+    const sig = `${c.name}|${c.source}|${!!c.in_place}`.toLowerCase();
+    if (ownedSig.has(sig) || seenCross.has(sig)) continue;
+    seenCross.add(sig);
+    const cname = APP.characters.find(x => x.id === c.character)?.name || c.character;
+    selectEl.add(new Option(`\u{1F504} ${c.name} [通用・來自 ${cname}]`, 'reuse:' + c.id));
   }
   for (const mpath of (APP.motions || [])) {
     const fn = mpath.split(/[/\\]/).pop();
@@ -647,6 +694,30 @@ function fillMotionSelect(selectEl, charId, includeHostPresets) {
     }
   }
   if ([...selectEl.options].some(o => o.value === prev)) selectEl.value = prev;
+}
+
+function syncExprUi() {
+  const pSel = document.getElementById('exprPresetSel');
+  if (pSel) {
+    if (!pSel.options.length) {
+      for (const p of EXPR_PRESETS) pSel.add(new Option(p.label, String(p.id)));
+    }
+    pSel.value = String(DRAFT_EXPR.expr_preset ?? 0);
+  }
+  const map = [
+    ['slExprBlend', 'valExprBlend', 'expr_blend'],
+    ['slExprSmile', 'valExprSmile', 'expr_smile'],
+    ['slExprEye', 'valExprEye', 'expr_eye'],
+    ['slExprMouth', 'valExprMouth', 'expr_mouth'],
+    ['slExprBrow', 'valExprBrow', 'expr_brow'],
+    ['slExprGaze', 'valExprGaze', 'expr_gaze']
+  ];
+  for (const [sId, vId, key] of map) {
+    const sl = document.getElementById(sId), lb = document.getElementById(vId);
+    const val = Number(DRAFT_EXPR[key] ?? 0);
+    if (sl) sl.value = val;
+    if (lb) lb.textContent = val.toFixed(2);
+  }
 }
 
 function renderMain() {
@@ -754,6 +825,17 @@ function renderPartnerControls() {
 
   document.getElementById('chkPaired1to1').checked = !!s.paired_1to1;
   document.getElementById('chkSpawnEnabled').checked = s.spawn_enabled !== false;
+  document.getElementById('chkNoNumpad').checked = !!s.no_numpad_mode;
+  DRAFT_EXPR = {
+    expr_preset: s.expr_preset ?? 0,
+    expr_blend: s.expr_blend ?? 0.0,
+    expr_smile: s.expr_smile ?? 0.0,
+    expr_eye: s.expr_eye ?? 0.0,
+    expr_mouth: s.expr_mouth ?? 0.0,
+    expr_brow: s.expr_brow ?? 0.0,
+    expr_gaze: s.expr_gaze ?? 0.0
+  };
+  syncExprUi();
   document.getElementById('bgmVol').value = s.bgm_volume ?? 70;
   document.getElementById('chkBgmSync').checked = s.bgm_sync_keys !== false;
 
@@ -936,6 +1018,7 @@ function renderSettingsTab() {
   document.getElementById('setHairPhys').checked = s.hair_physics !== false;
   document.getElementById('setFootIk').checked = s.foot_ik !== false;
   document.getElementById('setCompact').checked = s.compact_buffers !== false;
+  document.getElementById('setNoNumpad').checked = !!s.no_numpad_mode;
   document.getElementById('setModsDir').value = s.wwmi_mods_dir || '';
   document.getElementById('setGameDir').value = s.game_dir || '';
   document.getElementById('setFmodelDir').value = s.fmodel_exports_dir || '';
@@ -958,6 +1041,14 @@ function buildStageSavePayload() {
     hide_host: document.getElementById('chkHideHost').checked,
     spawn_enabled: document.getElementById('chkSpawnEnabled').checked,
     paired_1to1: document.getElementById('chkPaired1to1').checked,
+    no_numpad_mode: document.getElementById('chkNoNumpad').checked,
+    expr_preset: DRAFT_EXPR.expr_preset ?? 0,
+    expr_blend: DRAFT_EXPR.expr_blend ?? 0.0,
+    expr_smile: DRAFT_EXPR.expr_smile ?? 0.0,
+    expr_eye: DRAFT_EXPR.expr_eye ?? 0.0,
+    expr_mouth: DRAFT_EXPR.expr_mouth ?? 0.0,
+    expr_brow: DRAFT_EXPR.expr_brow ?? 0.0,
+    expr_gaze: DRAFT_EXPR.expr_gaze ?? 0.0,
     contact_offset: [
       Number(document.getElementById('offRight').value) || 0,
       Number(document.getElementById('offFwd').value) || 0,
@@ -1235,6 +1326,49 @@ async function openSetupWizard() {
   await renderWiz();
 }
 
+async function openUpdateModal(silent = false) {
+  try {
+    const info = LATEST_UPDATE_INFO && silent ? LATEST_UPDATE_INFO : await POST('check-update');
+    LATEST_UPDATE_INFO = info;
+    const topBtn = document.getElementById('btnUpdateTop');
+    if (topBtn) {
+      topBtn.classList.toggle('hidden', !info.has_update);
+      if (info.has_update) topBtn.textContent = `\u2B06 發現新版 v${info.latest_version}`;
+    }
+    if (silent) return;
+
+    const statusHtml = info.has_update
+      ? `<div class="card"><b>發現新版本：v${info.latest_version}</b>（目前為 v${info.current_version}）<br><span class="muted">更新會完整保留 userdata/ 與 motions/ 資料並自動重啟啟動器。</span></div>`
+      : `<div class="card"><b>目前已是最新版本（v${info.current_version}）</b></div>`;
+    const notesHtml = info.notes
+      ? `<pre style="max-height:220px;overflow-y:auto;background:#0c1118;border:1px solid var(--border);border-radius:6px;padding:8px;white-space:pre-wrap;font-size:12px">${info.notes.replace(/</g, '&lt;')}</pre>`
+      : '';
+    const btns = [{ label: '關閉', onClick: closeModal }];
+    if (info.release_url) {
+      btns.unshift({ label: '開啟 GitHub 發布頁', onClick: () => POST('open-release-page', { url: info.release_url }) });
+    }
+    if (info.has_update && info.download_url) {
+      btns.unshift({
+        label: '一鍵下載並自動更新重啟',
+        cls: 'primary',
+        onClick: async () => {
+          closeModal();
+          logLine(`正在下載並更新至 v${info.latest_version}…`);
+          try {
+            await POST('apply-update');
+          } catch (err) {
+            logLine('自動更新失敗：' + err.message);
+            alert('自動更新失敗：' + err.message);
+          }
+        }
+      });
+    }
+    showModal('檢查軟體更新', statusHtml + notesHtml, btns);
+  } catch (err) {
+    if (!silent) alert('檢查更新失敗：' + err.message);
+  }
+}
+
 // ---------- Wire Events ----------
 function wireMainEvents() {
   document.querySelectorAll('.nav-btn').forEach(btn => {
@@ -1255,6 +1389,48 @@ function wireMainEvents() {
   document.getElementById('btnStageMod').onclick = openWwmiModModal;
   document.getElementById('btnLibMod').onclick = openWwmiModModal;
   document.getElementById('btnSideSetup').onclick = openSetupWizard;
+  document.getElementById('btnCheckUpdate').onclick = () => openUpdateModal(false);
+  document.getElementById('btnUpdateTop').onclick = () => openUpdateModal(false);
+  document.getElementById('chkNoNumpad').onchange = (e) => {
+    POST('set-settings', { no_numpad_mode: e.target.checked })
+      .then(() => {
+        document.getElementById('setNoNumpad').checked = e.target.checked;
+        return POST('live-spawn-config', buildStageSavePayload()).catch(() => {});
+      })
+      .then(() => logLine('無小鍵盤模式已切換（按 F10 生效）：' + (e.target.checked ? '開啟' : '關閉')));
+  };
+  document.getElementById('btnExprToggle').onclick = () => {
+    document.getElementById('exprStudioBody').classList.toggle('hidden');
+  };
+  const pushLiveExpr = () => {
+    clearTimeout(EXPR_LIVE_TIMER);
+    EXPR_LIVE_TIMER = setTimeout(() => {
+      POST('live-spawn-config', buildStageSavePayload())
+        .then(() => logLine('已即時寫入表情微調（遊戲內按 F10 立即生效）'))
+        .catch(() => POST('stage-save', buildStageSavePayload()).catch(() => {}));
+    }, 90);
+  };
+  document.getElementById('exprPresetSel').onchange = (e) => {
+    const p = EXPR_PRESETS.find(x => x.id === Number(e.target.value)) || EXPR_PRESETS[0];
+    DRAFT_EXPR = { expr_preset: p.id, expr_blend: p.blend, expr_smile: p.smile, expr_eye: p.eye, expr_mouth: p.mouth, expr_brow: p.brow, expr_gaze: p.gaze };
+    syncExprUi();
+    pushLiveExpr();
+  };
+  for (const [sId, vId, key] of [
+    ['slExprBlend', 'valExprBlend', 'expr_blend'],
+    ['slExprSmile', 'valExprSmile', 'expr_smile'],
+    ['slExprEye', 'valExprEye', 'expr_eye'],
+    ['slExprMouth', 'valExprMouth', 'expr_mouth'],
+    ['slExprBrow', 'valExprBrow', 'expr_brow'],
+    ['slExprGaze', 'valExprGaze', 'expr_gaze']
+  ]) {
+    document.getElementById(sId).oninput = (e) => {
+      const val = Number(e.target.value);
+      DRAFT_EXPR[key] = val;
+      document.getElementById(vId).textContent = val.toFixed(2);
+      pushLiveExpr();
+    };
+  }
 
   document.getElementById('btnRefreshWwmi').onclick = () => refreshState();
   document.getElementById('btnOpenXxmi').onclick = () => POST('open-xxmi').catch(e => alert(e.message));
@@ -1499,6 +1675,7 @@ function wireMainEvents() {
       hair_physics: document.getElementById('setHairPhys').checked,
       foot_ik: document.getElementById('setFootIk').checked,
       compact_buffers: document.getElementById('setCompact').checked,
+      no_numpad_mode: document.getElementById('setNoNumpad').checked,
       wwmi_mods_dir: document.getElementById('setModsDir').value.trim(),
       game_dir: document.getElementById('setGameDir').value.trim(),
       fmodel_exports_dir: document.getElementById('setFmodelDir').value.trim(),
@@ -1507,6 +1684,7 @@ function wireMainEvents() {
     await refreshState();
   };
   document.getElementById('btnRefreshKeys').onclick = () => POST('setup-refresh-keys').then(() => logLine('已從遠端同步 wuwa_keys.json')).catch(e => alert(e.message));
+  document.getElementById('btnSettingsCheckUpdate').onclick = () => openUpdateModal(false);
 }
 
 // ---------- Overlay Mode ----------
@@ -1540,17 +1718,34 @@ function renderOverlay() {
   document.getElementById('ovRight').value = document.getElementById('ovNumRight').value = cur.right ?? 0;
   document.getElementById('ovUp').value = document.getElementById('ovNumUp').value = cur.up ?? 0;
   document.getElementById('ovYaw').value = document.getElementById('ovNumYaw').value = cur.yaw ?? 180;
+
+  const ovEx = document.getElementById('ovExprPreset');
+  if (ovEx) {
+    if (!ovEx.options.length) {
+      for (const p of EXPR_PRESETS) ovEx.add(new Option(p.label, String(p.id)));
+    }
+    ovEx.value = String(s.expr_preset ?? 0);
+  }
 }
 
 function scheduleOverlayLiveWrite() {
   clearTimeout(OVERLAY_LIVE_TIMER);
   OVERLAY_LIVE_TIMER = setTimeout(() => {
+    const ep = Number(document.getElementById('ovExprPreset')?.value || 0);
+    const pr = EXPR_PRESETS.find(x => x.id === ep) || EXPR_PRESETS[0];
     POST('live-spawn-config', {
       host_id: APP.settings.character,
       hide_host: document.getElementById('ovHideHost').checked,
       spawn_enabled: document.getElementById('ovSpawnEn').checked,
+      expr_preset: pr.id,
+      expr_blend: pr.blend,
+      expr_smile: pr.smile,
+      expr_eye: pr.eye,
+      expr_mouth: pr.mouth,
+      expr_brow: pr.brow,
+      expr_gaze: pr.gaze,
       partners: DRAFT_PARTNERS.filter(p => p && p.character)
-    }).then(() => logLine('已自動寫入站位，按 F10 立即生效')).catch(() => {});
+    }).then(() => logLine('已自動寫入站位／表情，按 F10 立即生效')).catch(() => {});
   }, 90);
 }
 
@@ -1570,6 +1765,7 @@ function wireOverlayEvents() {
   document.getElementById('ovCloseBtn').onclick = () => POST('overlay-hide');
   document.getElementById('ovHideHost').onchange = scheduleOverlayLiveWrite;
   document.getElementById('ovSpawnEn').onchange = scheduleOverlayLiveWrite;
+  document.getElementById('ovExprPreset').onchange = scheduleOverlayLiveWrite;
   document.getElementById('ovPartnerSlot').onchange = (e) => { ACTIVE_P_IDX = Number(e.target.value); renderOverlay(); };
   document.getElementById('ovPartnerChar').onchange = (e) => {
     if (!DRAFT_PARTNERS[ACTIVE_P_IDX]) DRAFT_PARTNERS[ACTIVE_P_IDX] = emptyPartner();
@@ -1636,6 +1832,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     wireMainEvents();
   }
   await refreshState();
+  if (!IS_OVERLAY) {
+    setTimeout(() => openUpdateModal(true), 1500);
+  }
 });
 </script>
 </body>

@@ -1,4 +1,4 @@
-"""Standalone release verification suite for WavesAnimationImporter v1.0.0.
+"""Standalone release verification suite for WavesAnimationImporter v1.1.0.
 
 Tests ONLY the compiled single-executable binary and release package with zero
 imports from legacy Python modules.
@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RUST_EXE = ROOT / "target" / "release" / "WavesAnimationImporter.exe"
-DIST_ZIP = ROOT / "dist" / "WavesAnimationImporter-1.0.0.zip"
+DIST_ZIP = ROOT / "dist" / "WavesAnimationImporter-1.1.0.zip"
 VMD_FIXTURE = ROOT / "tests" / "data" / "synthetic.vmd"
 FBX_FIXTURE = ROOT / "tests" / "data" / "synthetic_mixamo.fbx"
 PRESET_KEYS = [
@@ -235,7 +235,7 @@ class V1ReleaseTests(unittest.TestCase):
     def test_02_info_and_gui_smoke(self) -> None:
         res_info = run_rust(["info"])
         self.assertEqual(res_info.returncode, 0, res_info.stderr)
-        self.assertIn("WavesAnimationImporter 1.0.0", res_info.stdout)
+        self.assertIn("WavesAnimationImporter 1.1.0", res_info.stdout)
         self.assertIn("UI=", res_info.stdout)
 
         res_smoke = run_rust(["gui-smoke", "--window"])
@@ -467,8 +467,21 @@ class V1ReleaseTests(unittest.TestCase):
         deployed = Path(applied["deployed"])
         ini_text = (deployed / "mod.ini").read_text(encoding="utf-8")
         self.assertIn("P1_Position.buf", ini_text)
-        self.assertTrue((deployed / "SpawnConfig.ini").is_file())
+        self.assertIn("[KeySlot1_NoNumpad]", ini_text)
+        self.assertIn("[KeyCycleExpression]", ini_text)
+        spawn_ini = (deployed / "SpawnConfig.ini").read_text(encoding="utf-8")
+        self.assertIn("post $no_numpad", spawn_ini)
+        self.assertIn("post $expr_preset", spawn_ini)
+        self.assertIn("post $expr_blend", spawn_ini)
         self.assertTrue(any(deployed.rglob("BodyPoseOverride.hlsl")))
+
+        # Cross-character universal motion reuse without needing original FBX path
+        reused = lib_cmd("reuse-clip", {
+            "clip_id": rover_clip["id"],
+            "target_char_id": "yangyang",
+            "in_place": True,
+        })
+        self.assertEqual(reused["character"], "yangyang")
 
         pair = lib_cmd("save-pair", {"name": "雙人測試", "char_id": "rover_male"})
         pzip = self.tmp / "pairs.zip"

@@ -299,6 +299,7 @@ fn cmd_import_motion(args: &[String]) -> Result<()> {
         fixed_scale,
         preserve_origin,
         foot_ik,
+        preserve_toe_bind: ext == "vmd",
     };
     let (clip, info) = retarget::retarget(&src, &sk, &opts).map_err(|e| anyhow!(e.message))?;
     bake::write_atomic(&out_path, clip.to_json_string()?.as_bytes())?;
@@ -1256,6 +1257,12 @@ fn cmd_library_cmd(args: &[String]) -> Result<()> {
             let p = lib.resolved_game_dir();
             serde_json::json!({"game_dir": p.map(|x| x.to_string_lossy().into_owned())})
         }
+        "reuse-clip" => {
+            let src_clip = str_arg("clip_id").context("clip_id required")?;
+            let target_cid = str_arg("target_char_id").unwrap_or_else(|| lib.settings.character.clone());
+            let in_place = json_args.get("in_place").and_then(|v| v.as_bool());
+            serde_json::json!(lib.reuse_clip_for_character(&src_clip, &target_cid, in_place)?)
+        }
         other => bail!("unknown library-cmd op: {other}"),
     };
     println!("{}", serde_json::to_string_pretty(&res)?);
@@ -1341,6 +1348,12 @@ fn cmd_preview_json(args: &[String]) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    if let Ok(exe) = std::env::current_exe() {
+        let old = exe.with_extension("exe.old");
+        if old.is_file() {
+            let _ = fs::remove_file(old);
+        }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(first) = args.first().map(|s| s.as_str()) {
         if first != "gui" && first != "--gui" {

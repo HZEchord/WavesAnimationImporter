@@ -20,11 +20,19 @@ pub const OODLE_DOWNLOAD_PREFIX: &str =
 pub const OODLE_WIN64_ZIP: &str =
     "https://github.com/WorkingRobot/OodleUE/releases/download/2026-06-04-1357/clang-cl-x64-release.zip";
 pub const WUWA_KEYS_URL: &str = "https://yarik0chka.github.io/wuwa-keys/keys.json";
+pub const WAI_RELEASE_API: &str =
+    "https://api.github.com/repos/HZEchord/WavesAnimationImporter/releases/latest";
+pub const WAI_RELEASES_PAGE: &str =
+    "https://github.com/HZEchord/WavesAnimationImporter/releases/latest";
+const WAI_DOWNLOAD_PREFIX: &str =
+    "https://github.com/HZEchord/WavesAnimationImporter/releases/download/";
 pub const ALLOWED_PREFIXES: &[&str] = &[
     "https://api.github.com/repos/SpectrumQT/",
     XXMI_DOWNLOAD_PREFIX,
     OODLE_DOWNLOAD_PREFIX,
     WUWA_KEYS_URL,
+    "https://api.github.com/repos/HZEchord/WavesAnimationImporter/",
+    WAI_DOWNLOAD_PREFIX,
 ];
 
 pub const GAME_EXE_REL: &str = "Client/Binaries/Win64/Client-Win64-Shipping.exe";
@@ -741,5 +749,202 @@ pub fn free_space_mb(folder: &Path) -> f64 {
         avail as f64 / 1_048_576.0
     } else {
         0.0
+    }
+}
+
+pub fn parse_semver(s: &str) -> (u32, u32, u32) {
+    let clean = s.trim().trim_start_matches(['v', 'V']);
+    let core = clean.split(['-', '+']).next().unwrap_or("");
+    let mut it = core.split('.');
+    let major = it.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let minor = it.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let patch = it.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+    pub download_url: String,
+    pub asset_name: String,
+    pub asset_size: u64,
+    pub sha256: String,
+    pub notes: String,
+}
+
+pub fn check_app_update_from_release(release: &serde_json::Value, current: &str) -> Result<AppUpdateInfo> {
+    let tag = release
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if tag.is_empty() {
+        bail!("GitHub release JSON 缺少 tag_name");
+    }
+    let latest_clean = tag.trim_start_matches(['v', 'V']).to_string();
+    let release_url = release
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or(WAI_RELEASES_PAGE)
+        .to_string();
+    let notes = release
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let mut download_url = String::new();
+    let mut asset_name = String::new();
+    let mut asset_size = 0u64;
+    let mut sha256 = String::new();
+    if let Some(assets) = release.get("assets").and_then(|v| v.as_array()) {
+        for asset in assets {
+            let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let url = asset
+                .get("browser_download_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if name.to_ascii_lowercase().ends_with(".zip") && url.starts_with(WAI_DOWNLOAD_PREFIX) {
+                download_url = url.to_string();
+                asset_name = name.to_string();
+                asset_size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                sha256 = asset
+                    .get("digest")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .strip_prefix("sha256:")
+                    .unwrap_or("")
+                    .to_string();
+                break;
+            }
+        }
+    }
+
+    Ok(AppUpdateInfo {
+        current_version: current.to_string(),
+        latest_version: latest_clean.clone(),
+        has_update: parse_semver(&latest_clean) > parse_semver(current),
+        release_url,
+        download_url,
+        asset_name,
+        asset_size,
+        sha256,
+        notes,
+    })
+}
+
+pub fn check_app_update() -> Result<AppUpdateInfo> {
+    let raw = fetch_text(WAI_RELEASE_API)?;
+    let val: serde_json::Value = serde_json::from_str(&raw)?;
+    check_app_update_from_release(&val, env!("CARGO_PKG_VERSION"))
+}
+
+fn find_file_recursive(dir: &Path, filename: &str) -> Option<PathBuf> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if ent.file_name().to_string_lossy().eq_ignore_ascii_case(filename) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+pub fn apply_self_update(info: &AppUpdateInfo, progress: &dyn Fn(&str)) -> Result<PathBuf> {
+    if !info.has_update {
+        bail!("目前已經是最新版本（v{}）。", info.current_version);
+    }
+    if !info.download_url.starts_with(WAI_DOWNLOAD_PREFIX) {
+        bail!("更新檔案位址不在官方發布頁內：{}", info.download_url);
+    }
+    let current_exe = std::env::current_exe().context("無法取得目前執行檔路徑")?;
+    let exe_dir = current_exe
+        .parent()
+        .context("無法取得執行檔所在目錄")?
+        .to_path_buf();
+    let stage = std::env::temp_dir().join(format!("wai_self_update_{}", std::process::id()));
+    if stage.exists() {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    fs::create_dir_all(&stage)?;
+
+    let res = (|| -> Result<PathBuf> {
+        let fname = if info.asset_name.is_empty() {
+            "update.zip"
+        } else {
+            info.asset_name.as_str()
+        };
+        let zip_path = stage.join(fname);
+        progress(&format!(
+            "下載新版 v{}（{:.2} MB）…",
+            info.latest_version,
+            info.asset_size as f64 / 1_048_576.0
+        ));
+        download(&info.download_url, &zip_path, &info.sha256, None, &|| false)?;
+        progress("解壓縮並驗證更新檔案…");
+        let unpack = stage.join("unpack");
+        safe_extract(&zip_path, &unpack)?;
+        let new_exe = find_file_recursive(&unpack, "WavesAnimationImporter.exe")
+            .context("更新壓縮包內找不到 WavesAnimationImporter.exe")?;
+
+        let old_exe = current_exe.with_extension("exe.old");
+        if old_exe.exists() {
+            let _ = fs::remove_file(&old_exe);
+        }
+        fs::rename(&current_exe, &old_exe)
+            .with_context(|| format!("無法備份舊版執行檔：{}", old_exe.display()))?;
+        if let Err(err) = fs::copy(&new_exe, &current_exe) {
+            let _ = fs::rename(&old_exe, &current_exe);
+            return Err(err.into());
+        }
+        if let Some(readme) = find_file_recursive(&unpack, "使用說明.txt") {
+            let _ = fs::copy(&readme, exe_dir.join("使用說明.txt"));
+        }
+        progress("更新完成，準備重新啟動新版啟動器…");
+        Ok(current_exe.clone())
+    })();
+
+    let _ = fs::remove_dir_all(&stage);
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_parsing_and_update_detection() {
+        assert_eq!(parse_semver("v1.1.0"), (1, 1, 0));
+        assert_eq!(parse_semver("1.2.10-beta1"), (1, 2, 10));
+        assert!(parse_semver("v1.2.0") > parse_semver("1.1.0"));
+        assert!(parse_semver("1.1.0") == parse_semver("v1.1.0"));
+
+        let mock = serde_json::json!({
+            "tag_name": "v1.2.0",
+            "html_url": "https://github.com/HZEchord/WavesAnimationImporter/releases/tag/v1.2.0",
+            "body": "Test notes",
+            "assets": [{
+                "name": "WavesAnimationImporter-1.2.0.zip",
+                "size": 1950000,
+                "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "browser_download_url": "https://github.com/HZEchord/WavesAnimationImporter/releases/download/v1.2.0/WavesAnimationImporter-1.2.0.zip"
+            }]
+        });
+        let info = check_app_update_from_release(&mock, "1.1.0").unwrap();
+        assert!(info.has_update);
+        assert_eq!(info.latest_version, "1.2.0");
+        assert_eq!(info.asset_name, "WavesAnimationImporter-1.2.0.zip");
+        let same = check_app_update_from_release(&mock, "1.2.0").unwrap();
+        assert!(!same.has_update);
     }
 }

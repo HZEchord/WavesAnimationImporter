@@ -202,12 +202,42 @@ fn slot_clip_plan(primary_slots: &[usize], partner_clips: &BTreeMap<usize, Clip>
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LiveStageOptions {
+    pub no_numpad: bool,
+    pub expr_preset: usize,
+    pub expr_blend: f64,
+    pub expr_smile: f64,
+    pub expr_eye: f64,
+    pub expr_mouth: f64,
+    pub expr_brow: f64,
+    pub expr_gaze: f64,
+}
+
 pub fn build_spawn_config_ini(
     mod_name: &str,
     partners: &[PartnerSpec],
     spawn_enabled: bool,
     default_spawn_sel: i32,
     hide_host: bool,
+) -> String {
+    build_spawn_config_ini_ext(
+        mod_name,
+        partners,
+        spawn_enabled,
+        default_spawn_sel,
+        hide_host,
+        &LiveStageOptions::default(),
+    )
+}
+
+pub fn build_spawn_config_ini_ext(
+    mod_name: &str,
+    partners: &[PartnerSpec],
+    spawn_enabled: bool,
+    default_spawn_sel: i32,
+    hide_host: bool,
+    live: &LiveStageOptions,
 ) -> String {
     let spawns: Vec<i32> = partners
         .iter()
@@ -228,13 +258,21 @@ pub fn build_spawn_config_ini(
 
     let mut lines = vec![
         SPAWN_CONFIG_MARKER.to_string(),
-        "; 由 WuWaAnimationImporter 自動產生：修改站位／預設生成對象免重烘緩衝區".to_string(),
+        "; 由 WuWaAnimationImporter 自動產生：修改站位／預設生成／表情／無小鍵盤免重烘緩衝區".to_string(),
         format!("namespace = {mod_name}"),
         String::new(),
         "[Constants]".to_string(),
         format!("post $spawn_enabled = {}", u8::from(spawn_enabled)),
         format!("post $hide_host = {}", u8::from(hide_host)),
         format!("post $spawn_sel = {sel}"),
+        format!("post $no_numpad = {}", u8::from(live.no_numpad)),
+        format!("post $expr_preset = {}", live.expr_preset.min(5)),
+        format!("post $expr_blend = {}", fmt_fps(live.expr_blend)),
+        format!("post $expr_smile = {}", fmt_fps(live.expr_smile)),
+        format!("post $expr_eye = {}", fmt_fps(live.expr_eye)),
+        format!("post $expr_mouth = {}", fmt_fps(live.expr_mouth)),
+        format!("post $expr_brow = {}", fmt_fps(live.expr_brow)),
+        format!("post $expr_gaze = {}", fmt_fps(live.expr_gaze)),
         "post $spawn_nudge_right = 0.0".to_string(),
         "post $spawn_nudge_forward = 0.0".to_string(),
         "post $spawn_nudge_up = 0.0".to_string(),
@@ -265,13 +303,34 @@ pub fn write_spawn_config(
     default_spawn_sel: i32,
     hide_host: bool,
 ) -> Result<PathBuf> {
-    let cfg_path = mod_dir.join("SpawnConfig.ini");
-    let payload = build_spawn_config_ini(
+    write_spawn_config_ext(
+        mod_dir,
         mod_name,
         partners,
         spawn_enabled,
         default_spawn_sel,
         hide_host,
+        &LiveStageOptions::default(),
+    )
+}
+
+pub fn write_spawn_config_ext(
+    mod_dir: &Path,
+    mod_name: &str,
+    partners: &[PartnerSpec],
+    spawn_enabled: bool,
+    default_spawn_sel: i32,
+    hide_host: bool,
+    live: &LiveStageOptions,
+) -> Result<PathBuf> {
+    let cfg_path = mod_dir.join("SpawnConfig.ini");
+    let payload = build_spawn_config_ini_ext(
+        mod_name,
+        partners,
+        spawn_enabled,
+        default_spawn_sel,
+        hide_host,
+        live,
     );
     write_atomic(&cfg_path, payload.as_bytes())?;
     Ok(cfg_path)
@@ -550,6 +609,12 @@ pub(crate) fn add_partners(
                 "local $bak_my1 = y1".to_string(),
                 "local $bak_mz1 = z1".to_string(),
                 "local $bak_mw1 = w1".to_string(),
+                "local $bak_mx2 = x2".to_string(),
+                "local $bak_my2 = y2".to_string(),
+                "local $bak_mz2 = z2".to_string(),
+                "local $bak_mw2 = w2".to_string(),
+                "local $bak_mx3 = x3".to_string(),
+                "local $bak_my3 = y3".to_string(),
                 format!("z = {p_morph_verts}"),
                 format!("ResourceActiveMorph = ref ResourceMorph_P{n}_C{}", plan[&first_slot]),
                 format!(
@@ -558,6 +623,12 @@ pub(crate) fn add_partners(
                 ),
                 format!("z1 = {}", default_clip.frame_count),
                 format!("w1 = {}", u8::from(default_clip.loop_anim)),
+                "x2 = $expr_blend".to_string(),
+                "y2 = $expr_smile".to_string(),
+                "z2 = $expr_eye".to_string(),
+                "w2 = $expr_mouth".to_string(),
+                "x3 = $expr_brow".to_string(),
+                "y3 = $expr_gaze".to_string(),
             ];
             for &slot in &sorted_primary[1..] {
                 let mc = &baked_meta[&plan[&slot]];
@@ -587,6 +658,12 @@ pub(crate) fn add_partners(
                 "y1 = $bak_my1".to_string(),
                 "z1 = $bak_mz1".to_string(),
                 "w1 = $bak_mw1".to_string(),
+                "x2 = $bak_mx2".to_string(),
+                "y2 = $bak_my2".to_string(),
+                "z2 = $bak_mz2".to_string(),
+                "w2 = $bak_mw2".to_string(),
+                "x3 = $bak_mx3".to_string(),
+                "y3 = $bak_my3".to_string(),
                 format!("ResourceP{n}Position = copy ResourceP{n}PosRW"),
             ]);
             morph_cmd = format!("{}\n", m_lines.join("\n"));

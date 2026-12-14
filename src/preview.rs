@@ -237,6 +237,10 @@ fn resolve_token_to_clip(
     if let Some(cid) = token.strip_prefix("clip:") {
         return lib.clip_for_bake(cid, sk);
     }
+    if let Some(src_cid) = token.strip_prefix("reuse:") {
+        let reused = lib.reuse_clip_for_character(src_cid, char_id, Some(in_place))?;
+        return lib.clip_for_bake(&reused.id, sk);
+    }
     if let Some(path_str) = token.strip_prefix("file:") {
         let path = PathBuf::from(path_str);
         if !path.is_file() {

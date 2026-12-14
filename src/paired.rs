@@ -1192,6 +1192,7 @@ pub fn generate_natural_idle_clip(sk: &Skeleton, frames: usize, fps: f64) -> Res
             loop_anim: true,
             in_place: true,
             foot_ik: true,
+            preserve_toe_bind: false,
             ..Default::default()
         },
     )?;

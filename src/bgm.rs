@@ -12,6 +12,7 @@ pub const VK_CONTROL: i32 = 0x11;
 pub const VK_MENU: i32 = 0x12; // Alt
 pub const VK_SHIFT: i32 = 0x10;
 pub const VK_NUMPAD1: i32 = 0x61; // 0x61..0x69 = NumPad 1..9
+pub const VK_KEY_1: i32 = 0x31; // 0x31..0x39 = Top-row '1'..'9' (no-numpad mode)
 
 #[link(name = "winmm")]
 extern "system" {
@@ -335,6 +336,7 @@ impl KeySyncState {
         &mut self,
         down_vks: &HashSet<i32>,
         enabled: bool,
+        no_numpad: bool,
     ) -> Vec<BgmKeyEvent> {
         let ctrl = down_vks.contains(&VK_CONTROL);
         let alt = down_vks.contains(&VK_MENU);
@@ -350,9 +352,13 @@ impl KeySyncState {
         let f5_edge = rising(VK_F5);
         let f7_edge = rising(VK_F7);
         let mut slot_edges = Vec::new();
+        let mut toprow_edges = Vec::new();
         for s in 1..=9 {
             if rising(VK_NUMPAD1 + (s as i32) - 1) {
                 slot_edges.push(s);
+            }
+            if rising(VK_KEY_1 + (s as i32) - 1) {
+                toprow_edges.push(s);
             }
         }
 
@@ -371,24 +377,32 @@ impl KeySyncState {
                 events.push(BgmKeyEvent::Slot(s));
             }
         }
+        if no_numpad && ctrl && alt && !shift {
+            for s in toprow_edges {
+                events.push(BgmKeyEvent::Slot(s));
+            }
+        }
         events
     }
 }
 
 pub struct KeySyncPoller {
     enabled: Arc<AtomicBool>,
+    no_numpad: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl KeySyncPoller {
-    pub fn start<F>(initial_enabled: bool, on_event: F) -> Self
+    pub fn start<F>(initial_enabled: bool, initial_no_numpad: bool, on_event: F) -> Self
     where
         F: Fn(BgmKeyEvent) + Send + 'static,
     {
         let enabled = Arc::new(AtomicBool::new(initial_enabled));
+        let no_numpad = Arc::new(AtomicBool::new(initial_no_numpad));
         let shutdown = Arc::new(AtomicBool::new(false));
         let en = Arc::clone(&enabled);
+        let nn = Arc::clone(&no_numpad);
         let sd = Arc::clone(&shutdown);
         let worker = thread::spawn(move || {
             let mut state = KeySyncState::default();
@@ -407,9 +421,19 @@ impl KeySyncPoller {
                 VK_NUMPAD1 + 6,
                 VK_NUMPAD1 + 7,
                 VK_NUMPAD1 + 8,
+                VK_KEY_1,
+                VK_KEY_1 + 1,
+                VK_KEY_1 + 2,
+                VK_KEY_1 + 3,
+                VK_KEY_1 + 4,
+                VK_KEY_1 + 5,
+                VK_KEY_1 + 6,
+                VK_KEY_1 + 7,
+                VK_KEY_1 + 8,
             ];
             while !sd.load(Ordering::Relaxed) {
                 let is_on = en.load(Ordering::Relaxed);
+                let use_nn = nn.load(Ordering::Relaxed);
                 let mut down = HashSet::new();
                 if is_on {
                     for &vk in &watched {
@@ -420,7 +444,7 @@ impl KeySyncPoller {
                 } else {
                     state.reset();
                 }
-                for ev in state.handle_key_snapshot(&down, is_on) {
+                for ev in state.handle_key_snapshot(&down, is_on, use_nn) {
                     on_event(ev);
                 }
                 thread::sleep(Duration::from_millis(45));
@@ -428,6 +452,7 @@ impl KeySyncPoller {
         });
         Self {
             enabled,
+            no_numpad,
             shutdown,
             worker: Some(worker),
         }
@@ -435,6 +460,10 @@ impl KeySyncPoller {
 
     pub fn set_enabled(&self, val: bool) {
         self.enabled.store(val, Ordering::Relaxed);
+    }
+
+    pub fn set_no_numpad(&self, val: bool) {
+        self.no_numpad.store(val, Ordering::Relaxed);
     }
 }
 
@@ -456,27 +485,35 @@ mod tests {
         let mut st = KeySyncState::default();
         // F5 pressed without modifiers triggers once on rising edge
         let mut down = HashSet::from([VK_F5]);
-        assert_eq!(st.handle_key_snapshot(&down, true), vec![BgmKeyEvent::RestartF5]);
-        assert_eq!(st.handle_key_snapshot(&down, true), vec![]);
+        assert_eq!(st.handle_key_snapshot(&down, true, false), vec![BgmKeyEvent::RestartF5]);
+        assert_eq!(st.handle_key_snapshot(&down, true, false), vec![]);
 
         // Ctrl+F5 does not trigger RestartF5
         down.clear();
-        assert_eq!(st.handle_key_snapshot(&down, true), vec![]);
+        assert_eq!(st.handle_key_snapshot(&down, true, false), vec![]);
         down = HashSet::from([VK_CONTROL, VK_F5]);
-        assert_eq!(st.handle_key_snapshot(&down, true), vec![]);
+        assert_eq!(st.handle_key_snapshot(&down, true, false), vec![]);
 
         // Alt+NumPad3 triggers Slot(3)
         down = HashSet::from([VK_MENU, VK_NUMPAD1 + 2]);
-        assert_eq!(st.handle_key_snapshot(&down, true), vec![BgmKeyEvent::Slot(3)]);
-        assert_eq!(st.handle_key_snapshot(&down, true), vec![]);
+        assert_eq!(st.handle_key_snapshot(&down, true, false), vec![BgmKeyEvent::Slot(3)]);
+        assert_eq!(st.handle_key_snapshot(&down, true, false), vec![]);
 
         // Bare NumPad1 without Alt does not trigger
         down = HashSet::from([VK_NUMPAD1]);
-        assert_eq!(st.handle_key_snapshot(&down, true), vec![]);
+        assert_eq!(st.handle_key_snapshot(&down, true, false), vec![]);
+
+        // Ctrl+Alt+2 triggers Slot(2) only when no_numpad is enabled
+        down = HashSet::from([VK_CONTROL, VK_MENU, VK_KEY_1 + 1]);
+        assert_eq!(st.handle_key_snapshot(&down, true, false), vec![]);
+        down.clear();
+        assert_eq!(st.handle_key_snapshot(&down, true, true), vec![]);
+        down = HashSet::from([VK_CONTROL, VK_MENU, VK_KEY_1 + 1]);
+        assert_eq!(st.handle_key_snapshot(&down, true, true), vec![BgmKeyEvent::Slot(2)]);
 
         // F7 toggles when alone
         down = HashSet::from([VK_F7]);
-        assert_eq!(st.handle_key_snapshot(&down, true), vec![BgmKeyEvent::ToggleF7]);
-        assert_eq!(st.handle_key_snapshot(&down, false), vec![]);
+        assert_eq!(st.handle_key_snapshot(&down, true, true), vec![BgmKeyEvent::ToggleF7]);
+        assert_eq!(st.handle_key_snapshot(&down, false, true), vec![]);
     }
 }

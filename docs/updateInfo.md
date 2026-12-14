@@ -1,3 +1,18 @@
+## 1.1.0（2026-12-15）
+
+- **表情預設與微調工作台（GPU 即時疊加・0.01 秒免重烘）**（`mod/WuWaBodyAnim/Shaders/FaceMorphOverride.hlsl`、`src/bake.rs`、`src/group_bake.rs`、`ui/index.html`）：
+  - `FaceMorphOverride.hlsl` 支援透過 `IniParams[2..3]` 即時混入 6 組表情預設（原動畫表情、溫柔微笑、羞怯忍耐、嬌羞愉悅、迷離沉淪、傲嬌羞憤）與 6 軸獨立微調滑桿（覆蓋強度、微笑、閉眼／笑眼、張口度、眉型情緒、眼神左右）。
+  - 主介面與 `Alt+Num0` 遊戲內懸浮面板皆可直接切換並 0.01 秒寫入 `SpawnConfig.ini`；遊戲內亦支援 `Ctrl+Alt+M` 循環切換表情預設。
+- **無小鍵盤模式（`no_numpad_mode`）**（`src/bake.rs`、`src/bgm.rs`、`src/group_bake.rs`、`src/library.rs`）：
+  - 筆電或 80% 鍵盤無右側數字鍵盤時可開啟此開關，`mod.ini` 與 BGM 熱鍵輪詢自動啟用 `Ctrl+Alt+主鍵盤 1～9` 切換動作槽位與同步音樂（免重烘即時開關）。
+- **側躺／傾斜胸部重力下垂物理＋VMD 高跟鞋腳趾角度保留**（`src/physics.rs`、`src/retarget.rs`、`src/library.rs`）：
+  - 調高胸部物理骨重力係數與傾角上限（`gravity: 680.0`、`max_angle: 20.0`），角色側躺或俯仰傾斜時自然隨上身傾向地面下垂，站直時保持零靜態偏移。
+  - VMD 匯入自動啟用 `preserve_toe_bind`，保留鳴潮角色原生高跟鞋／腳趾角度，避免被 MMD 平底足骨壓平。
+- **全角色通用動作一鍵跨角色沿用＋多段 FBX 堆疊匯入**（`src/fbx.rs`、`src/library.rs`、`src/preview.rs`、`ui/index.html`）：
+  - 舞台下拉選單直接列出其他角色已匯入動作的 `[通用]` 項目，選擇時自動對齊至目標角色骨架並套用／預覽；同時 `load_fbx_motions` 支援單檔多段 `AnimStack` 不撞名完整匯入。
+- **啟動器內建檢查與自動更新＋三種貼圖等級 Pak 相容**（`src/deps.rs`、`src/pak_reader.rs`、`src/gui.rs`、`src/main.rs`）：
+  - 啟動器啟動時單次檢查 GitHub Releases 並提供左側欄「檢查版本更新…」與一鍵下載校驗 SHA-256 自動更新重啟（完整保留 `userdata/` 與 `motions/`）；Pak 貼圖萃取支援 `.uptnl` → `.ubulk` → `.uexp` inline 三層自動回退，並嵌入全新設計的多解析度 `.ico` 應用圖標。
+
 ## 1.0.0（2026-12-13）
 
 - **全量重寫為原生 Rust 單一執行檔（`WavesAnimationImporter.exe`）＋ Windows 10/11 WebView2 原生視窗**（移除 Python 3.13 / PySide6 / PyInstaller / Blender 4.2 全部外部執行時期相依）：

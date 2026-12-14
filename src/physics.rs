@@ -65,8 +65,8 @@ const CHEST_PARAMS: SpringParams = SpringParams {
     decay: 1.0,
     min_stiffness: 0.22,
     drag: 0.55,
-    gravity: 250.0,
-    max_angle: 16.0,
+    gravity: 680.0,
+    max_angle: 20.0,
     thickness: 0.0,
 };
 

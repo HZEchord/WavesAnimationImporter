@@ -819,6 +819,7 @@ pub struct RetargetOptions<'a> {
     pub fixed_scale: Option<f64>,
     pub preserve_origin: bool,
     pub foot_ik: bool,
+    pub preserve_toe_bind: bool,
 }
 
 impl<'a> Default for RetargetOptions<'a> {
@@ -832,6 +833,7 @@ impl<'a> Default for RetargetOptions<'a> {
             fixed_scale: None,
             preserve_origin: false,
             foot_ik: false,
+            preserve_toe_bind: false,
         }
     }
 }
@@ -877,6 +879,9 @@ pub fn retarget(
     // 3. Rotation delta
     let mut world_rot: HashMap<usize, Vec<Mat3>> = HashMap::new();
     for (target, &s) in &mapping {
+        if opts.preserve_toe_bind && (target == "Bip001LToe0" || target == "Bip001RToe0") {
+            continue;
+        }
         let ti = tidx[target];
         let s_rest_r_t = mat3_transpose(&rotation_of(&source.rest[s]));
         let tb_r = &tbind_rot[ti];
@@ -892,6 +897,9 @@ pub fn retarget(
     // 4. Segment direction alignment
     if opts.align_directions {
         for &(target, child) in SEGMENT_CHILD {
+            if opts.preserve_toe_bind && (child == "Bip001LToe0" || child == "Bip001RToe0") {
+                continue;
+            }
             let (Some(&s_t), Some(&s_c)) = (mapping.get(target), mapping.get(child)) else {
                 continue;
             };

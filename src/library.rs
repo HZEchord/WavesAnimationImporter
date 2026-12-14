@@ -2,12 +2,14 @@ use crate::bake::{
     bake_slots_to_mod, load_host_by_id, write_atomic, HostProfile, MAX_SLOTS, MOD_NAME,
 };
 use crate::deps::{app_root_dir, find_game};
-use crate::fbx::load_fbx_motion;
+use crate::fbx::{load_fbx_motion, load_fbx_motions};
 use crate::fmodel_char::{
     discover_fmodel_exports, import_fmodel_glb, switch_character_host, BundleSummary,
     CharacterEntry, CharactersFile, PART_KINDS,
 };
-use crate::group_bake::{add_partners, write_spawn_config, PartnerMode, PartnerSpec, MAX_PARTNERS};
+use crate::group_bake::{
+    add_partners, write_spawn_config_ext, LiveStageOptions, PartnerMode, PartnerSpec, MAX_PARTNERS,
+};
 use crate::live_bridge::clean_live_buffers;
 use crate::paired::{
     compute_partner_gaze_yaw, find_preset, generate_host_interaction_clip,
@@ -17,7 +19,7 @@ use crate::pak_reader::{
     discover_pak_characters, ensure_character_morph_buffers, import_character_from_store,
     KuroPakStore, PakCharacterCandidate, ROLE_PREFIX,
 };
-use crate::retarget::{leg_height_scale, retarget, RetargetOptions};
+use crate::retarget::{leg_height_scale, retarget, MotionSource, RetargetOptions};
 use crate::skeleton::{Clip, SectionDef, Skeleton, FORMAT_NAME};
 use crate::vmd::VmdMotion;
 use crate::wwmi_mod_import::{guess_base_character, import_wwmi_mod};
@@ -121,6 +123,22 @@ pub struct Settings {
     pub character: String,
     #[serde(default)]
     pub bone_overrides: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
+    pub no_numpad_mode: bool,
+    #[serde(default)]
+    pub expr_preset: usize,
+    #[serde(default)]
+    pub expr_blend: f64,
+    #[serde(default)]
+    pub expr_smile: f64,
+    #[serde(default)]
+    pub expr_eye: f64,
+    #[serde(default)]
+    pub expr_mouth: f64,
+    #[serde(default)]
+    pub expr_brow: f64,
+    #[serde(default)]
+    pub expr_gaze: f64,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -163,6 +181,14 @@ impl Default for Settings {
             partners: BTreeMap::new(),
             character: "rover_male".to_string(),
             bone_overrides: BTreeMap::new(),
+            no_numpad_mode: false,
+            expr_preset: 0,
+            expr_blend: 0.0,
+            expr_smile: 0.0,
+            expr_eye: 0.0,
+            expr_mouth: 0.0,
+            expr_brow: 0.0,
+            expr_gaze: 0.0,
             extra: BTreeMap::new(),
         }
     }
@@ -706,6 +732,19 @@ impl Library {
 
     pub fn springs_enabled(&self) -> bool {
         self.settings.hair_physics || self.settings.chest_physics
+    }
+
+    pub fn live_stage_options(&self) -> LiveStageOptions {
+        LiveStageOptions {
+            no_numpad: self.settings.no_numpad_mode,
+            expr_preset: self.settings.expr_preset,
+            expr_blend: self.settings.expr_blend,
+            expr_smile: self.settings.expr_smile,
+            expr_eye: self.settings.expr_eye,
+            expr_mouth: self.settings.expr_mouth,
+            expr_brow: self.settings.expr_brow,
+            expr_gaze: self.settings.expr_gaze,
+        }
     }
 
     pub fn skeleton_of(&self, char_id: &str) -> Result<Skeleton> {
@@ -1334,81 +1373,224 @@ impl Library {
                 added.push(entry);
             }
         } else {
-            let src = match ext.as_str() {
-                "vmd" => VmdMotion::load(source_path)?.sample()?,
-                "fbx" => load_fbx_motion(source_path)?,
+            let takes: Vec<(Option<String>, MotionSource)> = match ext.as_str() {
+                "vmd" => vec![(None, VmdMotion::load(source_path)?.sample()?)],
+                "fbx" => load_fbx_motions(source_path)?,
                 _ => bail!("不支援的動作檔格式：{}", source_path.display()),
             };
             let kind_str = if ext == "fbx" { "FBX" } else { "VMD" };
+            let preserve_toe_bind = ext == "vmd";
             let eff_scale = if fixed_scale.is_some() {
                 fixed_scale
             } else if let Some(ref_cid) = scale_reference_character.filter(|s| !s.is_empty()) {
                 let ref_sk = self.skeleton_of(ref_cid)?;
-                Some(leg_height_scale(&src, &ref_sk, overrides)?)
+                let first_src = &takes
+                    .first()
+                    .context("動作檔內沒有可用軌道")?.1;
+                Some(leg_height_scale(first_src, &ref_sk, overrides)?)
             } else {
                 None
             };
             let paired_tag = eff_scale.is_some() || preserve_origin;
 
-            for char_id in &target_list {
-                if let Some(existing) = self.index.clips.iter().rev().find(|e| {
-                    e.character == *char_id
-                        && e.source.eq_ignore_ascii_case(src_fname)
-                        && e.in_place == in_place
-                        && e.paired_1to1 == paired_tag
-                }) {
-                    added.push(existing.clone());
-                    continue;
-                }
-
-                let sk = self.skeleton_of(char_id)?;
-                let desired = if paired_tag {
-                    format!("{base_name} [1:1]")
+            for (take_idx, (take_tag, src)) in takes.iter().enumerate() {
+                let take_base = if let Some(tn) = take_tag {
+                    format!("{base_name} - {tn}")
                 } else {
                     base_name.to_string()
                 };
-                let opts = RetargetOptions {
-                    name: &desired,
-                    loop_anim,
-                    in_place,
-                    align_directions: true,
-                    overrides,
-                    fixed_scale: eff_scale,
-                    preserve_origin,
-                    foot_ik: self.settings.foot_ik,
+                let src_tag = if let Some(tn) = take_tag {
+                    format!("{src_fname}#{tn}")
+                } else {
+                    src_fname.to_string()
                 };
-                let (clip, info) = retarget(&src, &sk, &opts).map_err(|e| anyhow!(e.message))?;
-                let active_bones = clip
-                    .tracks
-                    .values()
-                    .filter(|t| t.rotation.as_ref().map(|r| !r.is_empty()).unwrap_or(false))
-                    .count();
-                let det = format!(
-                    "有動作的骨頭 {active_bones} 根，對應 {} 根骨頭，尺寸換算 ×{:.2}",
-                    info.mapped.len(),
-                    info.height_scale
-                );
-                let entry = self.add_clip_entry(
-                    &clip,
-                    &desired,
-                    src_fname,
-                    kind_str,
-                    in_place,
-                    paired_tag,
-                    det,
-                    char_id,
-                )?;
-                added.push(entry);
+
+                for char_id in &target_list {
+                    if let Some(existing) = self
+                        .index
+                        .clips
+                        .iter()
+                        .rev()
+                        .find(|e| {
+                            e.character == *char_id
+                                && e.source.eq_ignore_ascii_case(&src_tag)
+                                && e.in_place == in_place
+                                && e.paired_1to1 == paired_tag
+                        })
+                        .cloned()
+                    {
+                        if take_idx == 0 && slot >= 1 {
+                            self.set_slot(char_id, slot, Some(&existing.id))?;
+                        }
+                        added.push(existing);
+                        continue;
+                    }
+
+                    let sk = self.skeleton_of(char_id)?;
+                    let desired = if paired_tag {
+                        format!("{take_base} [1:1]")
+                    } else {
+                        take_base.clone()
+                    };
+                    let opts = RetargetOptions {
+                        name: &desired,
+                        loop_anim,
+                        in_place,
+                        align_directions: true,
+                        overrides,
+                        fixed_scale: eff_scale,
+                        preserve_origin,
+                        foot_ik: self.settings.foot_ik,
+                        preserve_toe_bind,
+                    };
+                    let (clip, info) = retarget(src, &sk, &opts).map_err(|e| anyhow!(e.message))?;
+                    let active_bones = clip
+                        .tracks
+                        .values()
+                        .filter(|t| t.rotation.as_ref().map(|r| !r.is_empty()).unwrap_or(false))
+                        .count();
+                    let det = format!(
+                        "有動作的骨頭 {active_bones} 根，對應 {} 根骨頭，尺寸換算 ×{:.2}",
+                        info.mapped.len(),
+                        info.height_scale
+                    );
+                    let entry = self.add_clip_entry(
+                        &clip,
+                        &desired,
+                        &src_tag,
+                        kind_str,
+                        in_place,
+                        paired_tag,
+                        det,
+                        char_id,
+                    )?;
+                    if take_idx == 0 && slot >= 1 {
+                        self.set_slot(&entry.character, slot, Some(&entry.id))?;
+                    }
+                    added.push(entry);
+                }
             }
         }
 
-        if slot >= 1 {
+        if ext == "json" && slot >= 1 {
             for e in &added {
                 self.set_slot(&e.character, slot, Some(&e.id))?;
             }
         }
         self.save()?;
         Ok(added)
+    }
+
+    pub fn reuse_clip_for_character(
+        &mut self,
+        source_clip_id: &str,
+        target_char_id: &str,
+        in_place_override: Option<bool>,
+    ) -> Result<ClipEntry> {
+        let src_entry = self.get_entry(source_clip_id)?.clone();
+        if src_entry.character == target_char_id {
+            return Ok(src_entry);
+        }
+        let in_place = in_place_override.unwrap_or(src_entry.in_place);
+        if let Some(existing) = self.index.clips.iter().rev().find(|e| {
+            e.character == target_char_id
+                && !src_entry.source.is_empty()
+                && e.source.eq_ignore_ascii_case(&src_entry.source)
+                && e.in_place == in_place
+                && e.paired_1to1 == src_entry.paired_1to1
+        }) {
+            return Ok(existing.clone());
+        }
+
+        let src_base = src_entry.source.split('#').next().unwrap_or(&src_entry.source);
+        if !src_base.is_empty() && src_entry.kind != "Builtin" && src_entry.kind != "JSON" {
+            let p_direct = PathBuf::from(src_base);
+            let mut found_path = p_direct.is_file().then_some(p_direct);
+            if found_path.is_none() {
+                for dir in self.motion_dirs() {
+                    let cand = dir.join(src_base);
+                    if cand.is_file() {
+                        found_path = Some(cand);
+                        break;
+                    }
+                }
+            }
+            if let Some(src_path) = found_path {
+                let imported = self.import_motion_multi(
+                    &src_path,
+                    &[target_char_id.to_string()],
+                    Some(&src_entry.name),
+                    src_entry.loop_anim,
+                    in_place,
+                    None,
+                    None,
+                    false,
+                    None,
+                    0,
+                )?;
+                if let Some(matched) = imported
+                    .iter()
+                    .find(|c| c.source.eq_ignore_ascii_case(&src_entry.source))
+                    .cloned()
+                    .or_else(|| imported.into_iter().next())
+                {
+                    return Ok(matched);
+                }
+            }
+        }
+
+        let src_sk = self.skeleton_of(&src_entry.character)?;
+        let src_clip_path = self.clips_dir.join(format!("{}.json", src_entry.id));
+        let src_clip = Clip::load_file(&src_clip_path, Some(&src_sk))?;
+        let local = src_sk.locals_from_clip(&src_clip);
+        let frames = src_sk.fk(&local);
+        let ms = MotionSource {
+            names: src_sk.names.clone(),
+            parents: src_sk.parents.clone(),
+            rest: src_sk.bind.clone(),
+            frames,
+            fps: src_clip.fps,
+            morphs: src_clip.morphs.clone(),
+        };
+        let target_sk = self.skeleton_of(target_char_id)?;
+        let opts = RetargetOptions {
+            name: &src_entry.name,
+            loop_anim: src_entry.loop_anim,
+            in_place,
+            align_directions: true,
+            overrides: None,
+            fixed_scale: None,
+            preserve_origin: false,
+            foot_ik: self.settings.foot_ik,
+            preserve_toe_bind: false,
+        };
+        let (clip, info) = retarget(&ms, &target_sk, &opts).map_err(|e| anyhow!(e.message))?;
+        let active_bones = clip
+            .tracks
+            .values()
+            .filter(|t| t.rotation.as_ref().map(|r| !r.is_empty()).unwrap_or(false))
+            .count();
+        let det = format!(
+            "跨角色通用動作（源自 {}），有動作的骨頭 {active_bones} 根，尺寸換算 ×{:.2}",
+            src_entry.character, info.height_scale
+        );
+        let src_tag = if src_entry.source.is_empty() {
+            format!("reuse:{}", src_entry.id)
+        } else {
+            src_entry.source.clone()
+        };
+        let entry = self.add_clip_entry(
+            &clip,
+            &src_entry.name,
+            &src_tag,
+            &src_entry.kind,
+            in_place,
+            src_entry.paired_1to1,
+            det,
+            target_char_id,
+        )?;
+        self.save()?;
+        Ok(entry)
     }
 
     pub fn rename_clip(&mut self, clip_id: &str, new_name: &str) -> Result<String> {
@@ -2235,6 +2417,15 @@ impl Library {
                 )?;
             }
         }
+        write_spawn_config_ext(
+            &build_dir,
+            &mod_name,
+            &partner_specs,
+            self.settings.spawn_enabled,
+            -1,
+            self.settings.hide_host,
+            &self.live_stage_options(),
+        )?;
 
         let hashes = self.mutual_vb0_hashes_for_host(&host_id);
         // Track before deploy which mods will be disabled so caller knows
@@ -2305,13 +2496,14 @@ impl Library {
                 })
             })
             .collect();
-        write_spawn_config(
+        write_spawn_config_ext(
             &mod_dir,
             &mod_name,
             &specs,
             self.settings.spawn_enabled,
             -1,
             self.settings.hide_host,
+            &self.live_stage_options(),
         )
     }
 

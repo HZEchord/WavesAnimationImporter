@@ -39,6 +39,36 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float4 w2 = lerp(MorphWeights[f0 * 4u + 2u], MorphWeights[f1 * 4u + 2u], t);
     float4 w3 = lerp(MorphWeights[f0 * 4u + 3u], MorphWeights[f1 * 4u + 3u], t);
 
+    float expr_blend = saturate(IniParams[2].x);
+    if (expr_blend > 0.001f)
+    {
+        float esmile = saturate(IniParams[2].y);
+        float eeye   = clamp(IniParams[2].z, -1.0f, 1.0f);
+        float emouth = saturate(IniParams[2].w);
+        float ebrow  = clamp(IniParams[3].x, -1.0f, 1.0f);
+        float egaze  = clamp(IniParams[3].y, -1.0f, 1.0f);
+
+        float4 ov0 = float4(emouth * 0.80f, 0.0f, 0.0f, 0.0f);
+        float4 ov1 = float4(emouth * 0.30f, esmile, esmile, esmile * emouth * 0.50f);
+        // Preserve natural auto-blink from w2.x when |eeye| < 0.05
+        float eye_close = (abs(eeye) < 0.05f) ? w2.x : max(eeye, 0.0f);
+        float eye_smile = max(-eeye, 0.0f);
+        float4 ov2 = float4(eye_close, eye_smile, eye_smile, esmile * 0.60f);
+        float brow_sad   = max(-ebrow, 0.0f);
+        float brow_anger = max(ebrow, 0.0f);
+        float4 ov3 = float4(
+            brow_sad,
+            brow_anger,
+            clamp(w3.z + egaze, -1.0f, 1.0f),
+            clamp(w3.w + egaze, -1.0f, 1.0f)
+        );
+
+        w0 = lerp(w0, ov0, expr_blend);
+        w1 = lerp(w1, ov1, expr_blend);
+        w2 = lerp(w2, ov2, expr_blend);
+        w3 = lerp(w3, ov3, expr_blend);
+    }
+
     uint base_d = idx * 16u;
     float3 delta = float3(0.0f, 0.0f, 0.0f);
     delta += MorphDeltas[base_d +  0u].xyz * w0.x;

@@ -376,6 +376,60 @@ global $place_up = 0.0
 global $place_yaw = 0.0
 global $active_cb4_patched = 0
 global $active_cb3_patched = 0
+global $no_numpad = 0
+global $expr_preset = 0
+global $expr_blend = 0.0
+global $expr_smile = 0.0
+global $expr_eye = 0.0
+global $expr_mouth = 0.0
+global $expr_brow = 0.0
+global $expr_gaze = 0.0
+
+[KeyCycleExpression]
+Key = CTRL ALT M
+type = cycle
+$expr_preset = 0, 1, 2, 3, 4, 5
+run = CommandList_ApplyExprPreset
+
+[CommandList_ApplyExprPreset]
+if $expr_preset == 0
+    $expr_blend = 0.0
+elif $expr_preset == 1
+    $expr_blend = 0.85
+    $expr_smile = 0.75
+    $expr_eye = -0.35
+    $expr_mouth = 0.05
+    $expr_brow = 0.0
+    $expr_gaze = 0.0
+elif $expr_preset == 2
+    $expr_blend = 0.90
+    $expr_smile = 0.10
+    $expr_eye = 0.38
+    $expr_mouth = 0.18
+    $expr_brow = -0.85
+    $expr_gaze = 0.0
+elif $expr_preset == 3
+    $expr_blend = 0.90
+    $expr_smile = 0.80
+    $expr_eye = -0.75
+    $expr_mouth = 0.35
+    $expr_brow = -0.35
+    $expr_gaze = 0.0
+elif $expr_preset == 4
+    $expr_blend = 0.95
+    $expr_smile = 0.45
+    $expr_eye = 0.58
+    $expr_mouth = 0.75
+    $expr_brow = -0.90
+    $expr_gaze = 0.0
+elif $expr_preset == 5
+    $expr_blend = 0.90
+    $expr_smile = 0.0
+    $expr_eye = 0.15
+    $expr_mouth = 0.12
+    $expr_brow = 0.80
+    $expr_gaze = 0.40
+endif
 
 [KeyToggleBodyAnim_F7]
 Key = no_modifiers VK_F7
@@ -884,9 +938,13 @@ run = CommandList_RunCustomFaceMorph",
 [ResourceMorph_Main]\ntype = Buffer\nformat = DXGI_FORMAT_R32G32B32A32_FLOAT\nfilename = Buffers/Morph_Main.buf\n\n\
 [CommandList_RunCustomFaceMorph]\n\
 local $bak_mz = z\nlocal $bak_my1 = y1\nlocal $bak_mz1 = z1\nlocal $bak_mw1 = w1\n\
+local $bak_mx2 = x2\nlocal $bak_my2 = y2\nlocal $bak_mz2 = z2\nlocal $bak_mw2 = w2\n\
+local $bak_mx3 = x3\nlocal $bak_my3 = y3\n\
 z = {m_count}\n\
 y1 = $anim_base + (time - $anim_start) * $anim_fps * $anim_speed\n\
 z1 = $anim_frames\nw1 = $anim_loop\n\
+x2 = $expr_blend\ny2 = $expr_smile\nz2 = $expr_eye\nw2 = $expr_mouth\n\
+x3 = $expr_brow\ny3 = $expr_gaze\n\
 cs-u0 = ref ResourceCustomPosRW\n\
 cs-t101 = ref ResourceCustomBasePosFloat\n\
 cs-t102 = ref ResourceCustomMorphIndices\n\
@@ -895,6 +953,8 @@ cs-t104 = ref ResourceActiveMorph\n\
 run = CustomShaderFaceMorph\n\
 cs-u0 = null\ncs-t101 = null\ncs-t102 = null\ncs-t103 = null\ncs-t104 = null\n\
 z = $bak_mz\ny1 = $bak_my1\nz1 = $bak_mz1\nw1 = $bak_mw1\n\
+x2 = $bak_mx2\ny2 = $bak_my2\nz2 = $bak_mz2\nw2 = $bak_mw2\n\
+x3 = $bak_mx3\ny3 = $bak_my3\n\
 ResourceCustomPositionBuffer = copy ResourceCustomPosRW\n\n\
 [CustomShaderFaceMorph]\n\
 cs = Shaders/FaceMorphOverride.hlsl\n\
@@ -1171,6 +1231,15 @@ endif\n\n",
 Key = ALT VK_NUMPAD{slot}
 run = CommandList_Slot{slot}
 
+[KeySlot{slot}_NoNumpad]
+Key = CTRL ALT {slot}
+run = CommandList_NoNumpadSlot{slot}
+
+[CommandList_NoNumpadSlot{slot}]
+if $no_numpad == 1
+    run = CommandList_Slot{slot}
+endif
+
 ; 槽位 {slot}：{}（正在播這個槽位時再按一次 = 停止，回到遊戲原本的樣子）
 [CommandList_Slot{slot}]
 if $anim_slot == {slot} && $body_anim_enabled == 1
@@ -1196,6 +1265,15 @@ $anim_start = time
                 "[KeySlot{slot}]
 Key = ALT VK_NUMPAD{slot}
 run = CommandList_Slot{slot}
+
+[KeySlot{slot}_NoNumpad]
+Key = CTRL ALT {slot}
+run = CommandList_NoNumpadSlot{slot}
+
+[CommandList_NoNumpadSlot{slot}]
+if $no_numpad == 1
+    run = CommandList_Slot{slot}
+endif
 
 ; 槽位 {slot}：{}（主控維持遊戲原動作，僅切換生成／同框角色的動作槽位）
 [CommandList_Slot{slot}]
