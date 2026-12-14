@@ -3,6 +3,7 @@
 mod bake;
 mod bgm;
 mod deps;
+mod diag;
 mod embedded;
 mod face_morph;
 mod fbx;
@@ -1263,6 +1264,21 @@ fn cmd_library_cmd(args: &[String]) -> Result<()> {
             let in_place = json_args.get("in_place").and_then(|v| v.as_bool());
             serde_json::json!(lib.reuse_clip_for_character(&src_clip, &target_cid, in_place)?)
         }
+        "keys-status" => lib.keys_status(),
+        "import-keys" => {
+            let raw = if let Some(p) = str_arg("path") {
+                fs::read_to_string(&p).with_context(|| format!("無法讀取金鑰檔：{p}"))?
+            } else {
+                str_arg("text").context("path or text required")?
+            };
+            let dest = lib.user_keys_path();
+            deps::import_custom_wuwa_keys(&dest, &raw)?
+        }
+        "export-diag" => {
+            let p = str_arg("path").context("path required")?;
+            let saved = diag::export_diagnostic_report(&lib, &PathBuf::from(&p))?;
+            serde_json::json!({"path": saved.to_string_lossy()})
+        }
         other => bail!("unknown library-cmd op: {other}"),
     };
     println!("{}", serde_json::to_string_pretty(&res)?);
@@ -1347,19 +1363,7 @@ fn cmd_preview_json(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
-    if let Ok(exe) = std::env::current_exe() {
-        let old = exe.with_extension("exe.old");
-        if old.is_file() {
-            let _ = fs::remove_file(old);
-        }
-    }
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(first) = args.first().map(|s| s.as_str()) {
-        if first != "gui" && first != "--gui" {
-            attach_parent_console_if_cli();
-        }
-    }
+fn run_app(args: &[String]) -> Result<()> {
     match args.first().map(|s| s.as_str()) {
         None => gui::run_gui(&[]),
         Some("gui") | Some("--gui") => gui::run_gui(&args[1..]),
@@ -1384,6 +1388,34 @@ fn main() -> Result<()> {
         Some(other) => bail!(
             "unknown command '{other}'. Expected: gui | info | bake | import-motion | host-interaction | bake-stage | write-spawn-config | bc7prep-decode | pak-discover | pak-import | import-wwmi-mod | import-glb | library-cmd | preview-json | gui-smoke"
         ),
+    }
+}
+
+fn main() -> Result<()> {
+    if let Ok(exe) = std::env::current_exe() {
+        let old = exe.with_extension("exe.old");
+        if old.is_file() {
+            let _ = fs::remove_file(old);
+        }
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mode = args.first().map(|s| s.as_str()).unwrap_or("gui");
+    let is_gui = args.is_empty() || matches!(mode, "gui" | "--gui");
+    if !is_gui {
+        attach_parent_console_if_cli();
+    }
+    diag::init_startup(mode);
+    match run_app(&args) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let msg = format!("{e:#}");
+            diag::error("MAIN", &msg);
+            if is_gui {
+                diag::show_fatal_gui_error(&msg);
+                std::process::exit(1);
+            }
+            Err(e)
+        }
     }
 }
 

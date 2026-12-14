@@ -365,6 +365,28 @@ fn merge_keys_json(
     }
 }
 
+pub fn default_writable_keys_path(skeleton_dir: &Path) -> PathBuf {
+    let is_skel_dir = skeleton_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.eq_ignore_ascii_case("skeletons"))
+        .unwrap_or(false);
+    if is_skel_dir {
+        if let Some(par) = skeleton_dir.parent() {
+            let par_is_userdata = par
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("userdata"))
+                .unwrap_or(false);
+            if par_is_userdata {
+                return par.join("wuwa_keys.json");
+            }
+            return par.join("userdata").join("wuwa_keys.json");
+        }
+    }
+    skeleton_dir.join("wuwa_keys.json")
+}
+
 pub fn load_wuwa_aes_keys(
     skeleton_dir: &Path,
     extra_json: Option<&Path>,
@@ -373,19 +395,6 @@ pub fn load_wuwa_aes_keys(
     let mut dyn_keys = HashMap::new();
     if let Ok(emb) = embedded::wuwa_keys_json() {
         merge_keys_json(&emb, &mut main_key, &mut dyn_keys);
-    }
-    for src in [
-        Some(skeleton_dir.join("wuwa_keys.json")),
-        extra_json.map(|p| p.to_path_buf()),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if src.is_file() {
-            if let Ok(raw) = fs::read_to_string(&src) {
-                merge_keys_json(&raw, &mut main_key, &mut dyn_keys);
-            }
-        }
     }
     if let Ok(appdata) = std::env::var("APPDATA") {
         let fcfg = Path::new(&appdata).join("FModel").join("AppSettings.json");
@@ -428,6 +437,27 @@ pub fn load_wuwa_aes_keys(
                         }
                     }
                 }
+            }
+        }
+    }
+    let mut candidates = vec![skeleton_dir.join("wuwa_keys.json")];
+    if let Some(par) = skeleton_dir.parent() {
+        candidates.push(par.join("tools").join("wuwa_keys.json"));
+        candidates.push(par.join("userdata").join("wuwa_keys.json"));
+        candidates.push(par.join("wuwa_keys.json"));
+    }
+    if let Some(extra) = extra_json {
+        candidates.push(extra.to_path_buf());
+    }
+    let mut seen = HashSet::new();
+    for src in candidates {
+        let key = src.to_string_lossy().to_ascii_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        if src.is_file() {
+            if let Ok(raw) = fs::read_to_string(&src) {
+                merge_keys_json(&raw, &mut main_key, &mut dyn_keys);
             }
         }
     }
@@ -784,19 +814,38 @@ impl KuroPakStore {
             let target_json = self
                 .user_keys_json
                 .clone()
-                .unwrap_or_else(|| self.tools_dir.parent().unwrap_or(&self.tools_dir).join("wuwa_keys.json"));
-            if deps::refresh_wuwa_keys(&target_json).is_ok() {
-                let (mk, dk) = load_wuwa_aes_keys(&self.skeleton_dir, Some(&target_json));
-                self.main_key = mk;
-                self.dyn_keys = dk;
-                key = if guid_hex == "0".repeat(32) {
-                    (!self.main_key.is_empty()).then(|| self.main_key.clone())
-                } else {
-                    self.dyn_keys.get(&guid_hex).cloned()
-                };
+                .unwrap_or_else(|| default_writable_keys_path(&self.skeleton_dir));
+            crate::diag::info(
+                "PAK",
+                &format!(
+                    "Pak 需要未知金鑰 GUID={guid_hex}，嘗試自動同步遠端金鑰到 {}",
+                    target_json.display()
+                ),
+            );
+            match deps::refresh_wuwa_keys(&target_json) {
+                Ok(_) => {
+                    let (mk, dk) = load_wuwa_aes_keys(&self.skeleton_dir, Some(&target_json));
+                    self.main_key = mk;
+                    self.dyn_keys = dk;
+                    key = if guid_hex == "0".repeat(32) {
+                        (!self.main_key.is_empty()).then(|| self.main_key.clone())
+                    } else {
+                        self.dyn_keys.get(&guid_hex).cloned()
+                    };
+                }
+                Err(e) => {
+                    crate::diag::warn("PAK", &format!("自動同步遠端金鑰失敗：{e:#}"));
+                }
             }
         }
         if enc_index && key.is_none() {
+            crate::diag::warn(
+                "PAK",
+                &format!(
+                    "略過加密 Pak（缺少 AES 金鑰 GUID={guid_hex}）：{}",
+                    pak_path.display()
+                ),
+            );
             return Ok(());
         }
 

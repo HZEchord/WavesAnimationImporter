@@ -1,5 +1,6 @@
 use crate::bgm::{BgmController, BgmKeyEvent, BgmStatus, KeySyncPoller};
 use crate::deps;
+use crate::diag;
 use crate::embedded;
 use crate::fmodel_char::PART_KINDS;
 use crate::library::{Library, PartnerConfigEntry};
@@ -87,6 +88,7 @@ fn push_event(proxy: &EventLoopProxy<UserEvent>, val: serde_json::Value) {
 }
 
 fn push_progress(proxy: &EventLoopProxy<UserEvent>, text: &str) {
+    diag::info("PROGRESS", text);
     push_event(
         proxy,
         serde_json::json!({ "type": "progress", "text": text }),
@@ -277,10 +279,37 @@ mod win32 {
                 true,
                 "json",
             ),
+            "keys_json" => (
+                "選擇鳴潮 Pak 解密金鑰檔 (.json / .txt)",
+                &[
+                    ("金鑰檔案 (*.json;*.txt)", "*.json;*.txt"),
+                    ("JSON 檔案 (*.json)", "*.json"),
+                    ("文字檔案 (*.txt)", "*.txt"),
+                    ("所有檔案 (*.*)", "*.*"),
+                ],
+                false,
+                "",
+            ),
+            "save_diag" => (
+                "匯出 WAI 錯誤診斷報告 (.log)",
+                &[
+                    ("診斷日誌 (*.log)", "*.log"),
+                    ("文字檔案 (*.txt)", "*.txt"),
+                ],
+                true,
+                "log",
+            ),
             _ => ("選擇檔案", &[("所有檔案 (*.*)", "*.*")], false, ""),
         };
 
         let mut file_buf = vec![0u16; 4096];
+        if kind == "save_diag" {
+            let def_name: Vec<u16> = OsStr::new("WAI-Diagnostic-Report.log")
+                .encode_wide()
+                .collect();
+            let n = def_name.len().min(file_buf.len() - 1);
+            file_buf[..n].copy_from_slice(&def_name[..n]);
+        }
         let filter_w = build_filter(filters);
         let title_w = to_wide_null(title);
         let def_ext_w = if def_ext.is_empty() {
@@ -500,6 +529,8 @@ pub fn build_state_json(lib: &Library, bgm: &BgmStatus) -> serde_json::Value {
         "bgm_status": bgm,
         "wwmi_status": wwmi_status,
         "game_dir": lib.resolved_game_dir().map(|p| p.to_string_lossy().into_owned()),
+        "keys_status": lib.keys_status(),
+        "log_path": diag::log_path().to_string_lossy(),
     })
 }
 
@@ -866,7 +897,7 @@ fn handle_api(
         "setup-refresh-keys" => {
             let dest = {
                 let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
-                st.lib.app_root.join("tools").join("wuwa_keys.json")
+                st.lib.user_keys_path()
             };
             push_progress(proxy, "正在同步遠端 AES wuwa_keys.json…");
             let out = deps::refresh_wuwa_keys(&dest)?;
@@ -875,8 +906,75 @@ fn handle_api(
                 .and_then(|v| v.as_array())
                 .map(|a| a.len())
                 .unwrap_or(0);
+            let ks = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                st.lib.keys_status()
+            };
             push_progress(proxy, &format!("AES 金鑰同步完成（共 {count} 組動態金鑰）"));
-            Ok(serde_json::json!({ "dynamic_keys": count }))
+            Ok(serde_json::json!({ "dynamic_keys": count, "keys_status": ks }))
+        }
+        "import-keys" => {
+            let dest = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                st.lib.user_keys_path()
+            };
+            let raw = if let Some(p) = str_opt("path").filter(|s| !s.is_empty()) {
+                fs::read_to_string(&p).with_context(|| format!("無法讀取金鑰檔：{p}"))?
+            } else {
+                str_req("text")?
+            };
+            let res = deps::import_custom_wuwa_keys(&dest, &raw)?;
+            let ks = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                st.lib.keys_status()
+            };
+            let imported = res.get("imported_entries").and_then(|v| v.as_u64()).unwrap_or(0);
+            let dyn_cnt = res.get("dynamic_keys").and_then(|v| v.as_u64()).unwrap_or(0);
+            push_progress(
+                proxy,
+                &format!("已匯入 {imported} 筆 Pak AES 金鑰（目前共 {dyn_cnt} 組動態金鑰）"),
+            );
+            push_state(proxy);
+            Ok(serde_json::json!({
+                "imported_entries": imported,
+                "dynamic_keys": dyn_cnt,
+                "keys_status": ks,
+            }))
+        }
+        "export-diag" => {
+            let out_path = PathBuf::from(str_req("path")?);
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let saved = diag::export_diagnostic_report(&st.lib, &out_path)?;
+            push_progress(
+                proxy,
+                &format!("已匯出診斷報告（已隱去個人帳號路徑）：{}", saved.display()),
+            );
+            Ok(serde_json::json!({ "path": saved.to_string_lossy() }))
+        }
+        "open-log" => {
+            let lp = diag::log_path();
+            if lp.is_file() {
+                win32::open_target(&lp.to_string_lossy())?;
+            } else {
+                let dir = lp.parent().unwrap_or_else(|| Path::new("."));
+                win32::open_folder(dir)?;
+            }
+            Ok(serde_json::json!({ "ok": true, "path": lp.to_string_lossy() }))
+        }
+        "clear-log" => {
+            diag::clear_log()?;
+            push_progress(proxy, "已清空舊的 wai.log 診斷紀錄");
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "client-log" => {
+            let level = str_opt("level").unwrap_or_else(|| "error".to_string());
+            let msg = str_opt("message").unwrap_or_default();
+            if level.eq_ignore_ascii_case("warn") {
+                diag::warn("WEBVIEW", &msg);
+            } else {
+                diag::error("WEBVIEW", &msg);
+            }
+            Ok(serde_json::json!({ "ok": true }))
         }
         "pick-file" => {
             let kind = str_opt("kind").unwrap_or_default();
@@ -1321,7 +1419,16 @@ fn handle_protocol(
         let op = op.to_string();
         let body = request.into_body();
         std::thread::spawn(move || {
+            let t0 = std::time::Instant::now();
             let res = handle_api(&op, &body, &state, &proxy);
+            let ms = t0.elapsed().as_millis();
+            match &res {
+                Err(err) => diag::error(&format!("API/{op}"), &format!("failed ({ms} ms): {err:#}")),
+                Ok(_) if !matches!(op.as_str(), "state" | "wwmi-status" | "bgm-volume" | "client-log") => {
+                    diag::info(&format!("API/{op}"), &format!("ok ({ms} ms)"));
+                }
+                Ok(_) => {}
+            }
             respond_result(responder, res);
         });
         return;

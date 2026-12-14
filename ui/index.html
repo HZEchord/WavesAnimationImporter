@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>鳴潮動畫匯入器 1.1.0</title>
+<title>鳴潮動畫匯入器 1.1.1</title>
 <link rel="icon" type="image/png" href="/icon.png" />
 <style>
   :root {
@@ -200,7 +200,7 @@
       <img src="/icon.png" alt="WAI" style="width:40px;height:40px;border-radius:9px;flex-shrink:0" />
       <div style="min-width:0">
         <div class="brand-logo" style="font-size:24px;line-height:1">WAI</div>
-        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter &middot; v1.1.0</div>
+        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter &middot; v1.1.1</div>
       </div>
     </div>
     <button class="nav-btn active" data-tab="0">&#x1F3AD;  雙人舞台・生成角色</button>
@@ -214,6 +214,7 @@
     <button class="side-btn" id="btnSideMod">&#x1F457;  匯入外部外觀 Mod…</button>
     <button class="side-btn" id="btnSideSetup">&#x1F527;  首次設定精靈…</button>
     <button class="side-btn" id="btnCheckUpdate">&#x1F504;  檢查版本更新…</button>
+    <button class="side-btn" id="btnSideDiag">&#x1F4CB;  匯出診斷 Log…</button>
   </aside>
 
   <main id="mainArea">
@@ -480,9 +481,22 @@
           </div>
           <div class="row-wrap" style="margin-top:4px">
             <button id="btnSaveSettings" class="primary">儲存設定</button>
-            <button id="btnRefreshKeys">更新鳴潮 Pak 解密金鑰 (wuwa_keys.json)</button>
             <button id="btnSettingsCheckUpdate">&#x1F504; 檢查並自動更新…</button>
             <span class="muted">FBX 已由內建 ufbx 原生讀取（免安裝 Blender 4.2）。</span>
+          </div>
+        </div>
+        <div class="card" style="display:flex;flex-direction:column;gap:9px">
+          <div class="card-title">Pak 解密金鑰與錯誤診斷日誌 (Log)</div>
+          <div id="keysStatusInfo" class="muted">金鑰狀態載入中…</div>
+          <div class="row-wrap">
+            <button id="btnRefreshKeys">&#x1F310; 線上同步最新金鑰</button>
+            <button id="btnImportKeysFile">&#x1F4C2; 匯入金鑰檔 (.json/.txt)…</button>
+            <button id="btnPasteKeys">&#x270F; 手動貼上金鑰…</button>
+          </div>
+          <div class="row-wrap">
+            <button class="teal" id="btnExportDiag">&#x1F4CB; 匯出完整診斷報告 (.log)…</button>
+            <button id="btnOpenLog">&#x1F4C4; 開啟 wai.log</button>
+            <button id="btnClearLog">&#x1F9F9; 清空舊日誌</button>
           </div>
         </div>
       </section>
@@ -490,8 +504,12 @@
 
     <!-- Bottom Log -->
     <div class="log-box">
-      <div class="muted" style="margin-bottom:4px">
-        快捷鍵：<b>Alt+Num0</b>（或 <b>Ctrl+Alt+0</b>）懸浮面板｜<b>Ctrl+Alt+M</b> 表情預設｜<b>Ctrl+Alt+Insert</b> 隱藏主控｜<b>F10</b> 重載｜<b>Alt+Insert</b> 顯示/收起生成｜<b>Alt+←/→</b> 切換生成｜<b>Alt+小鍵盤 1–9</b>（無小鍵盤開 <b>Ctrl+Alt+1–9</b>）槽位｜<b>Alt+↑/↓</b> 變速｜<b>F7</b> 開關主控
+      <div class="row" style="margin-bottom:4px;gap:8px">
+        <div class="muted grow">
+          快捷鍵：<b>Alt+Num0</b>（或 <b>Ctrl+Alt+0</b>）懸浮面板｜<b>Ctrl+Alt+M</b> 表情預設｜<b>Ctrl+Alt+Insert</b> 隱藏主控｜<b>F10</b> 重載｜<b>Alt+Insert</b> 顯示/收起生成｜<b>Alt+←/→</b> 切換生成｜<b>Alt+小鍵盤 1–9</b>（無小鍵盤開 <b>Ctrl+Alt+1–9</b>）槽位｜<b>Alt+↑/↓</b> 變速｜<b>F7</b> 開關主控
+        </div>
+        <button id="btnOpenLogMini" style="padding:2px 8px;font-size:11.5px">開啟 Log</button>
+        <button id="btnExportDiagMini" style="padding:2px 8px;font-size:11.5px">&#x1F4CB; 匯出診斷 Log…</button>
       </div>
       <textarea id="logText" readonly>準備就緒。在「雙人舞台・生成角色」選好面前要生成的角色、動作與站位後，按「套用舞台到遊戲」即可！</textarea>
     </div>
@@ -1022,6 +1040,12 @@ function renderSettingsTab() {
   document.getElementById('setModsDir').value = s.wwmi_mods_dir || '';
   document.getElementById('setGameDir').value = s.game_dir || '';
   document.getElementById('setFmodelDir').value = s.fmodel_exports_dir || '';
+  const ks = APP.keys_status || {};
+  const ksEl = document.getElementById('keysStatusInfo');
+  if (ksEl) {
+    ksEl.textContent = `可用 AES 金鑰：${ks.has_main_key ? '有主金鑰' : '無主金鑰'} + ${ks.dynamic_keys ?? '?'} 組動態金鑰` +
+      (ks.user_keys_exists ? '（已載入 userdata/wuwa_keys.json 覆蓋）' : '（目前使用內嵌金鑰）');
+  }
 }
 
 function buildStageSavePayload() {
@@ -1391,6 +1415,34 @@ function wireMainEvents() {
   document.getElementById('btnSideSetup').onclick = openSetupWizard;
   document.getElementById('btnCheckUpdate').onclick = () => openUpdateModal(false);
   document.getElementById('btnUpdateTop').onclick = () => openUpdateModal(false);
+  const exportDiagnosticFlow = async () => {
+    try {
+      const r = await POST('pick-file', { kind: 'save_diag' });
+      if (!r || !r.path) return;
+      const out = await POST('export-diag', { path: r.path });
+      logLine('已匯出診斷報告（已自動遮罩個人帳號）：' + out.path);
+    } catch (e) { alert('匯出診斷報告失敗：' + e.message); }
+  };
+  const openPasteKeysModal = () => {
+    showModal('手動貼上《鳴潮》Pak AES 金鑰', `
+      <div class="muted">支援貼上：完整 <code>wuwa_keys.json</code>、FModel <code>AppSettings.json</code>、單行 64 碼 <code>0x...</code> 主金鑰，或 <code>32碼GUID=0x64碼金鑰</code>（可多行）。</div>
+      <textarea id="pasteKeysInput" style="width:100%;height:190px;background:#0c1118;color:#d6e3f0;border:1px solid var(--border);border-radius:6px;padding:8px;font-family:Consolas,monospace;font-size:12px" placeholder="範例：\n0xAABBCC...\n或\n00112233445566778899AABBCCDDEEFF=0x012345..."></textarea>
+    `, [
+      { label: '取消', onClick: closeModal },
+      { label: '匯入並套用', cls: 'primary', onClick: async () => {
+        const text = document.getElementById('pasteKeysInput').value;
+        try {
+          const r = await POST('import-keys', { text });
+          closeModal();
+          logLine(`已匯入 ${r.imported_entries} 筆金鑰（目前共 ${r.dynamic_keys} 組動態金鑰）`);
+          await refreshState();
+        } catch (e) { alert(e.message); }
+      }}
+    ]);
+  };
+  document.getElementById('btnSideDiag').onclick = exportDiagnosticFlow;
+  document.getElementById('btnExportDiagMini').onclick = exportDiagnosticFlow;
+  document.getElementById('btnOpenLogMini').onclick = () => POST('open-log').catch(e => alert(e.message));
   document.getElementById('chkNoNumpad').onchange = (e) => {
     POST('set-settings', { no_numpad_mode: e.target.checked })
       .then(() => {
@@ -1683,7 +1735,20 @@ function wireMainEvents() {
     logLine('設定已儲存。');
     await refreshState();
   };
-  document.getElementById('btnRefreshKeys').onclick = () => POST('setup-refresh-keys').then(() => logLine('已從遠端同步 wuwa_keys.json')).catch(e => alert(e.message));
+  document.getElementById('btnRefreshKeys').onclick = () => POST('setup-refresh-keys').then(r => { logLine(`已從遠端同步 wuwa_keys.json（共 ${r.dynamic_keys} 組動態金鑰）`); return refreshState(); }).catch(e => alert(e.message));
+  document.getElementById('btnImportKeysFile').onclick = async () => {
+    try {
+      const r = await POST('pick-file', { kind: 'keys_json' });
+      if (!r || !r.path) return;
+      const res = await POST('import-keys', { path: r.path });
+      logLine(`已匯入 ${res.imported_entries} 筆金鑰（目前共 ${res.dynamic_keys} 組動態金鑰）`);
+      await refreshState();
+    } catch (e) { alert('匯入金鑰失敗：' + e.message); }
+  };
+  document.getElementById('btnPasteKeys').onclick = openPasteKeysModal;
+  document.getElementById('btnExportDiag').onclick = exportDiagnosticFlow;
+  document.getElementById('btnOpenLog').onclick = () => POST('open-log').catch(e => alert(e.message));
+  document.getElementById('btnClearLog').onclick = () => POST('clear-log').then(() => logLine('已清空 wai.log 診斷紀錄')).catch(e => alert(e.message));
   document.getElementById('btnSettingsCheckUpdate').onclick = () => openUpdateModal(false);
 }
 
@@ -1820,6 +1885,16 @@ function wireOverlayEvents() {
     });
   };
 }
+
+// Global frontend error telemetry -> userdata/logs/wai.log
+window.addEventListener('error', (ev) => {
+  const msg = ev?.error?.stack || `${ev?.message || 'Unknown error'} @ ${ev?.filename || ''}:${ev?.lineno || 0}`;
+  fetch('/api/client-log', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ level: 'error', message: msg }) }).catch(() => {});
+});
+window.addEventListener('unhandledrejection', (ev) => {
+  const reason = ev?.reason?.stack || String(ev?.reason || 'Unhandled rejection');
+  fetch('/api/client-log', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ level: 'error', message: reason }) }).catch(() => {});
+});
 
 // Boot
 window.addEventListener('DOMContentLoaded', async () => {

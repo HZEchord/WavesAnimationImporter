@@ -1,4 +1,4 @@
-"""Standalone release verification suite for WavesAnimationImporter v1.1.0.
+"""Standalone release verification suite for WavesAnimationImporter v1.1.1.
 
 Tests ONLY the compiled single-executable binary and release package with zero
 imports from legacy Python modules.
@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RUST_EXE = ROOT / "target" / "release" / "WavesAnimationImporter.exe"
-DIST_ZIP = ROOT / "dist" / "WavesAnimationImporter-1.1.0.zip"
+DIST_ZIP = ROOT / "dist" / "WavesAnimationImporter-1.1.1.zip"
 VMD_FIXTURE = ROOT / "tests" / "data" / "synthetic.vmd"
 FBX_FIXTURE = ROOT / "tests" / "data" / "synthetic_mixamo.fbx"
 PRESET_KEYS = [
@@ -235,7 +235,7 @@ class V1ReleaseTests(unittest.TestCase):
     def test_02_info_and_gui_smoke(self) -> None:
         res_info = run_rust(["info"])
         self.assertEqual(res_info.returncode, 0, res_info.stderr)
-        self.assertIn("WavesAnimationImporter 1.1.0", res_info.stdout)
+        self.assertIn("WavesAnimationImporter 1.1.1", res_info.stdout)
         self.assertIn("UI=", res_info.stdout)
 
         res_smoke = run_rust(["gui-smoke", "--window"])
@@ -581,6 +581,68 @@ class V1ReleaseTests(unittest.TestCase):
         data = json.loads(smoke.stdout)
         self.assertTrue(data["ok"])
         self.assertGreaterEqual(data["characters"], 3)
+
+    def test_08_diagnostic_log_and_custom_aes_keys(self) -> None:
+        standalone = self.tmp / "diag_app"
+        standalone.mkdir()
+        exe_copy = standalone / "WavesAnimationImporter.exe"
+        shutil.copy2(RUST_EXE, exe_copy)
+
+        def run_standalone(args: list[str]) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [str(exe_copy), *args],
+                cwd=str(standalone),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+
+        ks0 = run_standalone(["library-cmd", "--op", "keys-status"])
+        self.assertEqual(ks0.returncode, 0, ks0.stderr)
+        base_dyn = json.loads(ks0.stdout)["dynamic_keys"]
+
+        log_file = standalone / "userdata" / "logs" / "wai.log"
+        self.assertTrue(log_file.is_file(), "userdata/logs/wai.log should be created automatically")
+        self.assertIn("WAI v1.1.1 Session", log_file.read_text(encoding="utf-8", errors="replace"))
+
+        custom_guid = "AABBCCDDEEFF00112233445566778899"
+        custom_key = "0x11223344556677889900AABBCCDDEEFF11223344556677889900AABBCCDDEEFF"
+        imp_keys = run_standalone([
+            "library-cmd",
+            "--op",
+            "import-keys",
+            "--args",
+            json.dumps({"text": f"{custom_guid}={custom_key}\n"}),
+        ])
+        self.assertEqual(imp_keys.returncode, 0, imp_keys.stderr)
+        imp_data = json.loads(imp_keys.stdout)
+        self.assertEqual(imp_data["imported_entries"], 1)
+
+        ks1 = run_standalone(["library-cmd", "--op", "keys-status"])
+        self.assertEqual(ks1.returncode, 0, ks1.stderr)
+        ks1_data = json.loads(ks1.stdout)
+        self.assertTrue(ks1_data["user_keys_exists"])
+        self.assertGreaterEqual(ks1_data["dynamic_keys"], base_dyn + 1)
+
+        diag_out = standalone / "report.log"
+        exp = run_standalone([
+            "library-cmd",
+            "--op",
+            "export-diag",
+            "--args",
+            json.dumps({"path": str(diag_out)}),
+        ])
+        self.assertEqual(exp.returncode, 0, exp.stderr)
+        self.assertTrue(diag_out.is_file())
+        rep_text = diag_out.read_text(encoding="utf-8", errors="replace")
+        self.assertIn("[1] WAI 診斷報告與系統環境摘要", rep_text)
+        self.assertIn("[2] 遊戲端 WWMI / 3DMigoto (d3dx_log.txt) 摘要", rep_text)
+        self.assertIn("[3] WAI 執行與錯誤日誌 (userdata/logs/wai.log)", rep_text)
+        user_prof = os.environ.get("USERPROFILE", "")
+        if user_prof and len(user_prof) > 4:
+            self.assertNotIn(user_prof.lower(), rep_text.lower())
 
 
 if __name__ == "__main__":

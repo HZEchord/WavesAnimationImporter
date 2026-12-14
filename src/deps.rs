@@ -684,44 +684,92 @@ pub fn ensure_oodle_dll(
     res
 }
 
-pub fn refresh_wuwa_keys(dest_json: &Path) -> Result<serde_json::Value> {
-    let raw_remote = fetch_text(WUWA_KEYS_URL)?;
-    let remote: serde_json::Value = serde_json::from_str(&raw_remote)?;
-    let merged: serde_json::Value = if dest_json.is_file() {
-        fs::read_to_string(dest_json)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| serde_json::json!({}))
+fn normalize_hex_key(raw: &str) -> Option<String> {
+    let clean = raw
+        .trim()
+        .strip_prefix("0x")
+        .or_else(|| raw.trim().strip_prefix("0X"))
+        .unwrap_or(raw.trim());
+    if clean.len() == 64 && clean.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(format!("0x{}", clean.to_ascii_uppercase()))
     } else {
-        serde_json::json!({})
-    };
+        None
+    }
+}
 
-    let main_key = remote
+fn normalize_guid(raw: &str) -> Option<String> {
+    let clean = raw.trim().replace('-', "");
+    if clean.len() == 32 && clean.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(clean.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+fn merge_key_json_value(
+    val: &serde_json::Value,
+    main_key: &mut String,
+    by_guid: &mut BTreeMap<String, String>,
+    allow_overwrite_main: bool,
+) {
+    if let Some(mk) = val
         .get("mainKey")
+        .or_else(|| val.get("MainKey"))
         .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .or_else(|| merged.get("mainKey").and_then(|v| v.as_str()))
-        .unwrap_or("");
-
-    let mut by_guid: BTreeMap<String, String> = BTreeMap::new();
-    for src in [&merged, &remote] {
-        if let Some(arr) = src.get("dynamicKeys").and_then(|v| v.as_array()) {
-            for item in arr {
-                let g = item
-                    .get("guid")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_ascii_uppercase()
-                    .replace('-', "");
-                let k = item.get("key").and_then(|v| v.as_str()).unwrap_or("");
-                if !g.is_empty() && !k.is_empty() {
-                    by_guid.insert(g, k.to_string());
-                }
+        .and_then(normalize_hex_key)
+    {
+        if allow_overwrite_main || main_key.is_empty() {
+            *main_key = mk;
+        }
+    }
+    if let Some(arr) = val
+        .get("dynamicKeys")
+        .or_else(|| val.get("DynamicKeys"))
+        .and_then(|v| v.as_array())
+    {
+        for item in arr {
+            let g = item
+                .get("guid")
+                .or_else(|| item.get("Guid"))
+                .and_then(|v| v.as_str())
+                .and_then(normalize_guid);
+            let k = item
+                .get("key")
+                .or_else(|| item.get("Key"))
+                .and_then(|v| v.as_str())
+                .and_then(normalize_hex_key);
+            if let (Some(g), Some(k)) = (g, k) {
+                by_guid.insert(g, k);
             }
         }
     }
+}
+
+fn seed_merged_keys(dest_json: &Path) -> (String, BTreeMap<String, String>) {
+    let mut main_key = String::new();
+    let mut by_guid: BTreeMap<String, String> = BTreeMap::new();
+    if let Ok(emb) = crate::embedded::wuwa_keys_json() {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&emb) {
+            merge_key_json_value(&val, &mut main_key, &mut by_guid, true);
+        }
+    }
+    if dest_json.is_file() {
+        if let Ok(raw) = fs::read_to_string(dest_json) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                merge_key_json_value(&val, &mut main_key, &mut by_guid, true);
+            }
+        }
+    }
+    (main_key, by_guid)
+}
+
+fn write_merged_keys_json(
+    dest_json: &Path,
+    main_key: &str,
+    by_guid: &BTreeMap<String, String>,
+) -> Result<serde_json::Value> {
     let dyn_list: Vec<serde_json::Value> = by_guid
-        .into_iter()
+        .iter()
         .map(|(g, k)| serde_json::json!({"guid": g, "key": k}))
         .collect();
     let out = serde_json::json!({"mainKey": main_key, "dynamicKeys": dyn_list});
@@ -730,6 +778,106 @@ pub fn refresh_wuwa_keys(dest_json: &Path) -> Result<serde_json::Value> {
     }
     fs::write(dest_json, serde_json::to_string_pretty(&out)?)?;
     Ok(out)
+}
+
+pub fn refresh_wuwa_keys(dest_json: &Path) -> Result<serde_json::Value> {
+    let raw_remote = fetch_text(WUWA_KEYS_URL)?;
+    let remote: serde_json::Value = serde_json::from_str(&raw_remote)?;
+    let (mut main_key, mut by_guid) = seed_merged_keys(dest_json);
+    merge_key_json_value(&remote, &mut main_key, &mut by_guid, true);
+    write_merged_keys_json(dest_json, &main_key, &by_guid)
+}
+
+pub fn import_custom_wuwa_keys(dest_json: &Path, raw_text: &str) -> Result<serde_json::Value> {
+    let trimmed = raw_text.trim();
+    if trimmed.is_empty() {
+        bail!("未輸入任何金鑰內容");
+    }
+    let mut parsed_main = String::new();
+    let mut parsed_dyn: BTreeMap<String, String> = BTreeMap::new();
+
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        merge_key_json_value(&val, &mut parsed_main, &mut parsed_dyn, true);
+        if let Some(per_dir) = val.get("PerDirectory").and_then(|v| v.as_object()) {
+            for entry in per_dir.values() {
+                if let Some(aes) = entry.get("AesKeys") {
+                    merge_key_json_value(aes, &mut parsed_main, &mut parsed_dyn, true);
+                }
+            }
+        }
+        if let Some(arr) = val.as_array() {
+            for item in arr {
+                let g = item
+                    .get("guid")
+                    .or_else(|| item.get("Guid"))
+                    .and_then(|v| v.as_str())
+                    .and_then(normalize_guid);
+                let k = item
+                    .get("key")
+                    .or_else(|| item.get("Key"))
+                    .and_then(|v| v.as_str())
+                    .and_then(normalize_hex_key);
+                if let (Some(g), Some(k)) = (g, k) {
+                    parsed_dyn.insert(g, k);
+                }
+            }
+        }
+        if let Some(obj) = val.as_object() {
+            for (k_str, v_val) in obj {
+                if let (Some(g), Some(k)) = (
+                    normalize_guid(k_str),
+                    v_val.as_str().and_then(normalize_hex_key),
+                ) {
+                    parsed_dyn.insert(g, k);
+                }
+            }
+        }
+    }
+
+    if parsed_main.is_empty() && parsed_dyn.is_empty() {
+        for raw_line in trimmed.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+                continue;
+            }
+            let parts: Vec<&str> = line
+                .split(|c: char| c == '=' || c == ':' || c == ',' || c.is_whitespace())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if parts.len() >= 2 {
+                if let (Some(g), Some(k)) = (normalize_guid(parts[0]), normalize_hex_key(parts[1])) {
+                    parsed_dyn.insert(g, k);
+                    continue;
+                }
+            }
+            if parts.len() == 1 {
+                if let Some(mk) = normalize_hex_key(parts[0]) {
+                    parsed_main = mk;
+                }
+            }
+        }
+    }
+
+    let imported_entries = usize::from(!parsed_main.is_empty()) + parsed_dyn.len();
+    if imported_entries == 0 {
+        bail!("未解析到有效的 256-bit AES 金鑰（支援 wuwa_keys.json、FModel AppSettings.json、64 碼 0x... 主金鑰，或 GUID=0xKEY 格式）");
+    }
+
+    let (mut main_key, mut by_guid) = seed_merged_keys(dest_json);
+    if !parsed_main.is_empty() {
+        main_key = parsed_main;
+    }
+    for (g, k) in parsed_dyn {
+        by_guid.insert(g, k);
+    }
+    write_merged_keys_json(dest_json, &main_key, &by_guid)?;
+    Ok(serde_json::json!({
+        "main_key_set": !main_key.is_empty(),
+        "dynamic_keys": by_guid.len(),
+        "imported_entries": imported_entries,
+        "path": dest_json.to_string_lossy(),
+    }))
 }
 
 pub fn free_space_mb(folder: &Path) -> f64 {
@@ -946,5 +1094,38 @@ mod tests {
         assert_eq!(info.asset_name, "WavesAnimationImporter-1.2.0.zip");
         let same = check_app_update_from_release(&mock, "1.2.0").unwrap();
         assert!(!same.has_update);
+    }
+
+    #[test]
+    fn custom_wuwa_keys_import_json_and_plain_hex() {
+        let dir = std::env::temp_dir().join(format!("wai_keys_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("wuwa_keys.json");
+
+        let guid_a = "00112233445566778899AABBCCDDEEFF";
+        let key_a = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let res1 = import_custom_wuwa_keys(&dest, &format!("{guid_a}={key_a}\n")).unwrap();
+        assert_eq!(res1["imported_entries"].as_u64().unwrap(), 1);
+        assert!(res1["dynamic_keys"].as_u64().unwrap() >= 524);
+
+        let fmodel = serde_json::json!({
+            "PerDirectory": {
+                "Wuthering": {
+                    "AesKeys": {
+                        "mainKey": "0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                        "dynamicKeys": [
+                            {"guid": "ffeeddcc-bbaa-9988-7766-554433221100", "key": key_a}
+                        ]
+                    }
+                }
+            }
+        });
+        let res2 = import_custom_wuwa_keys(&dest, &fmodel.to_string()).unwrap();
+        assert_eq!(res2["imported_entries"].as_u64().unwrap(), 2);
+        let saved = fs::read_to_string(&dest).unwrap();
+        assert!(saved.contains("FFEEDDCCBBAA99887766554433221100"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,3 +1,13 @@
+## 1.1.1（2026-12-15）
+
+- **自動錯誤診斷日誌（`userdata/logs/wai.log`）與一鍵匯出回報**（`src/diag.rs`、`src/gui.rs`、`src/main.rs`、`ui/index.html`）：
+  - 每次啟動自動記錄版本、Windows 系統版本、進度流程、API 錯誤原因鏈與 `panic` 崩潰資訊；內建 `512 KB` 檔案上限自動滾動裁切（保留最近 `256 KB`），並自動將 `%USERPROFILE%` 與 `\Users\<帳號>\` 遮罩為 `<USER>` 保護隱私。
+  - 新增左側欄與底部日誌列「匯出診斷 Log…」與「開啟 Log」按鈕，一鍵匯出整合環境設定、遊戲端 `d3dx_log.txt` 錯誤摘要與 `wai.log` 的 `.log` 診斷報告。
+- **統一 Pak 解密金鑰管理（`userdata/wuwa_keys.json`）**（`src/pak_reader.rs`、`src/deps.rs`、`src/library.rs`、`ui/index.html`）：
+  - 統一遠端自動同步、設定精靈同步與手動匯入金鑰路徑至 `userdata/wuwa_keys.json`。
+  - 設定頁新增「Pak 解密金鑰與錯誤診斷日誌」區塊，顯示目前可用金鑰數並支援「線上同步最新金鑰」、「匯入金鑰檔（`.json`／`.txt`，相容 `wuwa_keys.json` 與 FModel `AppSettings.json`）」及「手動貼上 `0x...` 主金鑰／`GUID=0xKEY`」。
+  - 遇到未知加密 Pak 時會在 `wai.log` 清楚記錄對應檔名與 32 碼 `GUID`，方便追查與補齊新版本金鑰。
+
 ## 1.1.0（2026-12-15）
 
 - **表情預設與微調工作台（GPU 即時疊加・0.01 秒免重烘）**（`mod/WuWaBodyAnim/Shaders/FaceMorphOverride.hlsl`、`src/bake.rs`、`src/group_bake.rs`、`ui/index.html`）：

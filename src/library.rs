@@ -645,6 +645,7 @@ impl Library {
         let clips_dir = data_dir.join("clips");
         fs::create_dir_all(&data_dir)?;
         fs::create_dir_all(&clips_dir)?;
+        crate::diag::set_data_dir(&data_dir);
 
         let app_skeletons = app_root.join("skeletons");
         let data_skeletons = data_dir.join("skeletons");
@@ -691,6 +692,21 @@ impl Library {
             lib.settings.character = "rover_male".to_string();
         }
         Ok(lib)
+    }
+
+    pub fn user_keys_path(&self) -> PathBuf {
+        self.data_dir.join("wuwa_keys.json")
+    }
+
+    pub fn keys_status(&self) -> serde_json::Value {
+        let uk = self.user_keys_path();
+        let (mk, dk) = crate::pak_reader::load_wuwa_aes_keys(&self.skeletons_write_dir, Some(&uk));
+        serde_json::json!({
+            "has_main_key": !mk.is_empty(),
+            "dynamic_keys": dk.len(),
+            "user_keys_exists": uk.is_file(),
+            "user_keys_path": uk.to_string_lossy(),
+        })
     }
 
     pub fn reload_characters(&mut self) {
@@ -903,11 +919,12 @@ impl Library {
             .context("找不到《鳴潮》遊戲資料夾，請先在系統設定指定遊戲位置")?;
         self.ensure_writable_skeleton_seed(None)?;
         let tools_dir = self.app_root.join("tools");
+        let user_keys = self.user_keys_path();
         let mut store = KuroPakStore::new(
             &gdir,
             &self.skeletons_write_dir,
             Some(&tools_dir),
-            None,
+            Some(&user_keys),
             true,
             ROLE_PREFIX,
             progress,
