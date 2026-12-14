@@ -4,6 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>鳴潮動畫匯入器 1.0.0</title>
+<link rel="icon" type="image/png" href="/icon.png" />
 <style>
   :root {
     --bg: #0f151d;
@@ -195,8 +196,13 @@
 <!-- ==================== MAIN LAUNCHER SHELL ==================== -->
 <div id="appShell" class="hidden">
   <aside id="sidebar">
-    <div class="brand-logo">WAI</div>
-    <div class="brand-sub">WavesAnimation<br>Importer &middot; v1.0.0</div>
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+      <img src="/icon.png" alt="WAI" style="width:40px;height:40px;border-radius:9px;flex-shrink:0" />
+      <div style="min-width:0">
+        <div class="brand-logo" style="font-size:24px;line-height:1">WAI</div>
+        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter &middot; Rust v1.0</div>
+      </div>
+    </div>
     <button class="nav-btn active" data-tab="0">&#x1F3AD;  雙人舞台・生成角色</button>
     <button class="nav-btn" data-tab="1">&#x1F4E6;  動作庫與角色模型</button>
     <button class="nav-btn" data-tab="2">&#x2699;  物理與系統設定</button>
@@ -474,7 +480,7 @@
 <!-- ==================== OVERLAY SHELL (?overlay=1) ==================== -->
 <div id="overlayCard" class="hidden">
   <div class="ov-header" id="ovDragHandle">
-    <span class="ov-title">&#x1F4CC; WAI 遊戲懸浮面板 (Alt+Num0 / Ctrl+Alt+0)</span>
+    <span class="ov-title" style="display:flex;align-items:center;gap:6px"><img src="/icon.png" alt="" style="width:16px;height:16px;border-radius:4px" /> WAI 遊戲懸浮面板 (Alt+Num0 / Ctrl+Alt+0)</span>
     <button class="ov-win-btn" id="ovOpacityBtn" title="切換半透明度">透</button>
     <button class="ov-win-btn" id="ovCollapseBtn" title="摺疊／展開">—</button>
     <button class="ov-win-btn" id="ovCloseBtn" title="隱藏面板">&#x2715;</button>

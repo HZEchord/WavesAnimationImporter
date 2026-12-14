@@ -19,13 +19,28 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowBuilderExtWindows;
-use tao::window::{WindowBuilder, WindowId};
+use tao::window::{Icon, WindowBuilder, WindowId};
 use wry::http::{header, Request, Response, StatusCode};
 use wry::{RequestAsyncResponder, WebContext, WebView, WebViewBuilder};
 
 const OVERLAY_WIDTH: f64 = 440.0;
 const OVERLAY_HEIGHT: f64 = 515.0;
 const OVERLAY_COLLAPSED_HEIGHT: f64 = 48.0;
+const APP_ICON_PNG: &[u8] = include_bytes!("../ui/icon_64.png");
+
+fn load_window_icon() -> Option<Icon> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(APP_ICON_PNG));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let buf_len = reader.output_buffer_size()?;
+    let mut raw = vec![0u8; buf_len];
+    let info = reader.next_frame(&mut raw).ok()?;
+    let bytes = &raw[..info.buffer_size()];
+    if info.color_type != png::ColorType::Rgba {
+        return None;
+    }
+    Icon::from_rgba(bytes.to_vec(), info.width, info.height).ok()
+}
 
 #[derive(Debug, Clone)]
 enum UserEvent {
@@ -1230,6 +1245,18 @@ fn handle_protocol(
         return;
     }
 
+    if path == "/icon.png" || path == "/favicon.ico" {
+        responder.respond(
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/png")
+                .header(header::CACHE_CONTROL, "public, max-age=86400")
+                .body(APP_ICON_PNG.to_vec())
+                .unwrap(),
+        );
+        return;
+    }
+
     if let Some(op) = path.strip_prefix("/api/") {
         let op = op.to_string();
         let body = request.into_body();
@@ -1265,10 +1292,12 @@ pub fn run_gui(_args: &[String]) -> Result<()> {
     fs::create_dir_all(&webview_data_dir)?;
     let mut web_ctx = WebContext::new(Some(webview_data_dir));
 
+    let win_icon = load_window_icon();
     let title = format!("鳴潮動畫匯入器 v{}", env!("CARGO_PKG_VERSION"));
     let main_win = WindowBuilder::new()
         .with_title(title)
         .with_inner_size(LogicalSize::new(1260.0, 820.0))
+        .with_window_icon(win_icon.clone())
         .build(&event_loop)
         .context("failed to create main window")?;
     let main_win_id: WindowId = main_win.id();
@@ -1280,6 +1309,7 @@ pub fn run_gui(_args: &[String]) -> Result<()> {
         .with_transparent(true)
         .with_always_on_top(true)
         .with_skip_taskbar(true)
+        .with_window_icon(win_icon)
         .with_visible(false)
         .build(&event_loop)
         .context("failed to create overlay window")?;
@@ -1400,6 +1430,7 @@ pub fn run_gui_smoke(with_window: bool) -> Result<serde_json::Value> {
         let win = WindowBuilder::new()
             .with_title("WAI Smoke")
             .with_inner_size(LogicalSize::new(320.0, 200.0))
+            .with_window_icon(load_window_icon())
             .with_visible(false)
             .build(&event_loop)?;
         let wv = WebViewBuilder::with_web_context(&mut web_ctx)

@@ -48,7 +48,7 @@ def run_rust(args: list[str], cwd: Path | None = None) -> subprocess.CompletedPr
     )
 
 
-def parse_pe_subsystem_and_imports(exe_path: Path) -> tuple[int, list[str]]:
+def parse_pe_subsystem_and_imports(exe_path: Path) -> tuple[int, list[str], list[str]]:
     raw = exe_path.read_bytes()
     if raw[:2] != b"MZ":
         raise AssertionError("Not a PE executable (missing MZ)")
@@ -66,10 +66,14 @@ def parse_pe_subsystem_and_imports(exe_path: Path) -> tuple[int, list[str]]:
 
     sec_off = opt_off + opt_size
     sections: list[tuple[int, int, int, int]] = []
+    sec_names: list[str] = []
     for i in range(num_sec):
         off = sec_off + i * 40
+        sname = raw[off : off + 8].split(b"\x00", 1)[0].decode("ascii", errors="replace")
         vsize, va, rsize, rptr = struct.unpack_from("<IIII", raw, off + 8)
         sections.append((va, max(vsize, rsize), rsize, rptr))
+        if vsize > 0 and rsize > 0:
+            sec_names.append(sname)
 
     def rva_to_off(rva: int) -> int | None:
         for va, span, _rsize, rptr in sections:
@@ -92,7 +96,7 @@ def parse_pe_subsystem_and_imports(exe_path: Path) -> tuple[int, list[str]]:
                     end = raw.index(0, name_off)
                     dlls.append(raw[name_off:end].decode("ascii", errors="replace"))
                 cur += 20
-    return subsystem, dlls
+    return subsystem, dlls, sec_names
 
 
 def write_solid_png(path: Path, width: int, height: int, rgba: tuple[int, int, int, int]) -> None:
@@ -215,8 +219,9 @@ class V1ReleaseTests(unittest.TestCase):
         size = RUST_EXE.stat().st_size
         self.assertLess(size, 5 * 1024 * 1024, f"EXE too large: {size} bytes")
 
-        subsystem, dlls = parse_pe_subsystem_and_imports(RUST_EXE)
+        subsystem, dlls, sec_names = parse_pe_subsystem_and_imports(RUST_EXE)
         self.assertEqual(subsystem, 2, f"Expected WINDOWS_GUI subsystem (2), got {subsystem}")
+        self.assertIn(".rsrc", sec_names, f"Missing embedded PE .rsrc icon section in {sec_names}")
         lowered = [d.lower() for d in dlls]
         for forbidden in ("vcruntime", "msvcp", "ucrtbase", "python", "webview2loader"):
             self.assertFalse(

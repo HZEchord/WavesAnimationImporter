@@ -2209,6 +2209,65 @@ pub fn parse_skeletal_mesh(uasset_bytes: &[u8], uexp_bytes: &[u8]) -> Result<Par
     })
 }
 
+fn try_load_mip_bytes(
+    store: &mut dyn AssetStore,
+    vfs_no_ext: &str,
+    bulk_base: usize,
+    bflags: u32,
+    off_in_file: i64,
+    elem_cnt: i64,
+    inline_bytes: &[u8],
+    progress: &dyn Fn(&str),
+) -> Option<Vec<u8>> {
+    if elem_cnt < 0 {
+        return None;
+    }
+    let need = elem_cnt as usize;
+    if (bflags & 0x0100) == 0 {
+        return (inline_bytes.len() == need).then(|| inline_bytes.to_vec());
+    }
+    let ub_off = if (bflags & 0x10000) != 0 {
+        off_in_file.max(0) as usize
+    } else {
+        (off_in_file + bulk_base as i64).max(0) as usize
+    };
+    let candidates = if (bflags & 0x8000) != 0 {
+        [format!("{vfs_no_ext}.uptnl"), format!("{vfs_no_ext}.ubulk")]
+    } else {
+        [format!("{vfs_no_ext}.ubulk"), format!("{vfs_no_ext}.uptnl")]
+    };
+    for ext_vfs in &candidates {
+        if !store.has_file(ext_vfs) {
+            continue;
+        }
+        if let Ok(bytes) = store.read_file(ext_vfs, ub_off, elem_cnt as isize, progress) {
+            if bytes.len() == need {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
+fn ordered_mip_candidates<T>(
+    mips: &[T],
+    max_size: u32,
+    min_dim: i32,
+    dims: impl Fn(&T) -> (i32, i32),
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..mips.len())
+        .filter(|&i| {
+            let (w, h) = dims(&mips[i]);
+            w >= min_dim && h >= min_dim && w.max(h) <= max_size as i32
+        })
+        .collect();
+    order.extend((0..mips.len()).rev().filter(|&i| {
+        let (w, h) = dims(&mips[i]);
+        w >= min_dim && h >= min_dim && w.max(h) > max_size as i32
+    }));
+    order
+}
+
 pub fn export_texture_to_dds(
     store: &mut dyn AssetStore,
     vfs_no_ext: &str,
@@ -2301,20 +2360,25 @@ pub fn export_texture_to_dds(
         if mips.is_empty() {
             return Ok(false);
         }
-        let chosen = mips
-            .iter()
-            .find(|m| m.sx.max(m.sy) <= max_size as i32 && m.sx >= 4 && m.sy >= 4)
-            .unwrap_or_else(|| mips.last().unwrap());
-
-        let mdata = if (chosen.bflags & 0x0100) != 0 {
-            let ubulk_vfs = format!("{vfs_no_ext}.ubulk");
-            if !store.has_file(&ubulk_vfs) {
-                return Ok(false);
+        let mut selected: Option<(&OodMip, Vec<u8>)> = None;
+        for idx in ordered_mip_candidates(&mips, max_size, 4, |m| (m.sx, m.sy)) {
+            let m = &mips[idx];
+            if let Some(data) = try_load_mip_bytes(
+                store,
+                vfs_no_ext,
+                bulk_base,
+                m.bflags,
+                m.off_in_file,
+                m.elem_cnt,
+                &m.inline_bytes,
+                progress,
+            ) {
+                selected = Some((m, data));
+                break;
             }
-            let ub_off = (chosen.off_in_file + bulk_base as i64).max(0) as usize;
-            store.read_file(&ubulk_vfs, ub_off, chosen.elem_cnt as isize, progress)?
-        } else {
-            chosen.inline_bytes.clone()
+        }
+        let Some((chosen, mdata)) = selected else {
+            return Ok(false);
         };
 
         let raw_blocks = if chosen.is_prep {
@@ -2409,19 +2473,30 @@ pub fn export_texture_to_dds(
     if in_mips.is_empty() {
         return Ok(false);
     }
-    let chosen_in = in_mips
-        .iter()
-        .find(|m| m.mx.max(m.my) <= max_size as i32)
-        .unwrap_or_else(|| in_mips.last().unwrap());
-    let mbytes = if (chosen_in.bflags & 0x0100) != 0 {
-        let ubulk_vfs = format!("{vfs_no_ext}.ubulk");
-        if !store.has_file(&ubulk_vfs) {
-            return Ok(false);
-        }
-        let ub_off = (chosen_in.off_in_file + bulk_base as i64).max(0) as usize;
-        store.read_file(&ubulk_vfs, ub_off, chosen_in.elem_cnt as isize, progress)?
+    let min_dim = if pixel_fmt.starts_with("PF_BC") || pixel_fmt.starts_with("PF_DXT") {
+        4
     } else {
-        chosen_in.mbytes.clone()
+        1
+    };
+    let mut selected_in: Option<(&InlineMip, Vec<u8>)> = None;
+    for idx in ordered_mip_candidates(&in_mips, max_size, min_dim, |m| (m.mx, m.my)) {
+        let m = &in_mips[idx];
+        if let Some(data) = try_load_mip_bytes(
+            store,
+            vfs_no_ext,
+            bulk_base,
+            m.bflags,
+            m.off_in_file,
+            m.elem_cnt,
+            &m.mbytes,
+            progress,
+        ) {
+            selected_in = Some((m, data));
+            break;
+        }
+    }
+    let Some((chosen_in, mbytes)) = selected_in else {
+        return Ok(false);
     };
 
     let (mx, my) = (chosen_in.mx as u32, chosen_in.my as u32);
@@ -3109,4 +3184,77 @@ pub fn import_character_from_store(
         ));
     }
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FakeMip {
+        sx: i32,
+        sy: i32,
+        bflags: u32,
+        off: i64,
+        len: i64,
+        inline: Vec<u8>,
+    }
+
+    fn pick_tier_mip(store: &mut dyn AssetStore, vfs_no_ext: &str, mips: &[FakeMip]) -> (i32, Vec<u8>) {
+        for idx in ordered_mip_candidates(mips, 1024, 4, |m| (m.sx, m.sy)) {
+            let m = &mips[idx];
+            if let Some(data) = try_load_mip_bytes(
+                store,
+                vfs_no_ext,
+                100,
+                m.bflags,
+                m.off,
+                m.len,
+                &m.inline,
+                &|_| {},
+            ) {
+                return (m.sx, data);
+            }
+        }
+        panic!("expected at least one available mip tier");
+    }
+
+    #[test]
+    fn texture_mip_fallback_across_three_download_tiers() {
+        let base_tmp = std::env::temp_dir().join(format!("wai_pak_tiers_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base_tmp);
+        let tex_vfs = "Client/Content/Test/T_Body_D";
+
+        let mips = vec![
+            FakeMip { sx: 2048, sy: 2048, bflags: 0x0100 | 0x8000 | 0x10000, off: 0, len: 64, inline: vec![] },
+            FakeMip { sx: 1024, sy: 1024, bflags: 0x0100 | 0x8000 | 0x10000, off: 0, len: 16, inline: vec![] },
+            FakeMip { sx: 512, sy: 512, bflags: 0x0100, off: -100, len: 12, inline: vec![] },
+            FakeMip { sx: 256, sy: 256, bflags: 0, off: 0, len: 8, inline: vec![0xEE; 8] },
+        ];
+
+        // 1. Full HD tier (.uptnl present) -> picks 1024x1024 .uptnl
+        let d1 = base_tmp.join("tier_full");
+        fs::create_dir_all(d1.join("Client/Content/Test")).unwrap();
+        fs::write(d1.join("Client/Content/Test/T_Body_D.uptnl"), vec![0xAA; 16]).unwrap();
+        fs::write(d1.join("Client/Content/Test/T_Body_D.ubulk"), vec![0xBB; 12]).unwrap();
+        let mut s1 = DirectoryAssetStore::new(&d1, "").unwrap();
+        let (sz1, b1) = pick_tier_mip(&mut s1, tex_vfs, &mips);
+        assert_eq!((sz1, b1), (1024, vec![0xAA; 16]));
+
+        // 2. Medium tier (.uptnl absent, .ubulk present) -> falls back from 1024 to 512 .ubulk
+        let d2 = base_tmp.join("tier_medium");
+        fs::create_dir_all(d2.join("Client/Content/Test")).unwrap();
+        fs::write(d2.join("Client/Content/Test/T_Body_D.ubulk"), vec![0xBB; 12]).unwrap();
+        let mut s2 = DirectoryAssetStore::new(&d2, "").unwrap();
+        let (sz2, b2) = pick_tier_mip(&mut s2, tex_vfs, &mips);
+        assert_eq!((sz2, b2), (512, vec![0xBB; 12]));
+
+        // 3. Lowest/Lite tier (neither .uptnl nor .ubulk) -> falls back to 256 inline .uexp
+        let d3 = base_tmp.join("tier_lite");
+        fs::create_dir_all(d3.join("Client/Content/Test")).unwrap();
+        let mut s3 = DirectoryAssetStore::new(&d3, "").unwrap();
+        let (sz3, b3) = pick_tier_mip(&mut s3, tex_vfs, &mips);
+        assert_eq!((sz3, b3), (256, vec![0xEE; 8]));
+
+        let _ = fs::remove_dir_all(&base_tmp);
+    }
 }
