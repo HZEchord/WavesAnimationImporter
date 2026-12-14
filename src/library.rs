@@ -2143,7 +2143,27 @@ impl Library {
             };
             let sk = self.skeleton_of(&entry.character)?;
             let parsed_clip: Clip = serde_json::from_slice(&raw_bytes)?;
-            let _ = parsed_clip.tracks.keys().all(|k| sk.index.contains_key(k));
+            // 骨架對不上的動畫（超過一半的軌道找不到對應骨頭）不匯入，避免播放錯亂。
+            let total_tracks = parsed_clip.tracks.len();
+            let matched_tracks = parsed_clip
+                .tracks
+                .keys()
+                .filter(|k| sk.index.contains_key(*k))
+                .count();
+            if total_tracks > 0 && matched_tracks * 2 < total_tracks {
+                continue;
+            }
+            // manifest 來自外部檔案：顯示用欄位一律清理，來源路徑只留檔名。
+            let mut entry = entry;
+            entry.id = cid.clone();
+            entry.name = sanitize_display_text(&entry.name, 120);
+            if entry.name.is_empty() {
+                entry.name = cid.clone();
+            }
+            entry.kind = sanitize_kind(&entry.kind);
+            entry.detail = sanitize_display_text(&entry.detail, 400);
+            entry.imported = sanitize_display_text(&entry.imported, 40);
+            entry.source = source_file_name_only(&entry.source);
             write_atomic(&self.clips_dir.join(format!("{cid}.json")), &raw_bytes)?;
             existing_clip_ids.insert(cid);
             self.index.clips.push(entry);
@@ -2159,8 +2179,13 @@ impl Library {
         .unwrap_or_default();
         let mut imported_pairs = 0usize;
         for mut pair in pairs_arr {
-            if pair.name.trim().is_empty() {
+            pair.name = sanitize_display_text(&pair.name, 120);
+            pair.saved = sanitize_display_text(&pair.saved, 40);
+            if pair.name.is_empty() {
                 continue;
+            }
+            if !pair.id.chars().all(|c| c.is_ascii_alphanumeric()) || pair.id.len() > 64 {
+                pair.id.clear();
             }
             if pair.id.is_empty() {
                 pair.id = short_id_hex(&format!("pair|{}|{}", pair.name, unique_salt_u64()));
@@ -2582,4 +2607,69 @@ pub fn measure_motion_leg_scale(
         _ => bail!("不支援的動作檔格式：{}", motion_path.display()),
     };
     leg_height_scale(&src, sk, overrides)
+}
+
+/// 清理來自外部檔案的顯示用文字：去掉控制字元與 HTML 特殊字元，並限制長度。
+pub(crate) fn sanitize_display_text(raw: &str, max_chars: usize) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '"' | '\'' | '`' | '&'))
+        .collect();
+    cleaned.trim().chars().take(max_chars).collect::<String>().trim().to_string()
+}
+
+/// 動畫種類是簡短標籤（例如 VMD、FBX、內建）：清理後最多 16 個字，空的就給預設值。
+pub(crate) fn sanitize_kind(raw: &str) -> String {
+    let cleaned = sanitize_display_text(raw, 16);
+    if cleaned.is_empty() {
+        "clip".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// 外部 manifest 的來源路徑只保留檔名，丟掉磁碟機、目錄與 UNC 主機前綴。
+pub(crate) fn source_file_name_only(raw: &str) -> String {
+    let last = raw.rsplit(['/', '\\', ':']).next().unwrap_or("");
+    let name = sanitize_display_text(last, 160);
+    if name == "." || name == ".." {
+        String::new()
+    } else {
+        name
+    }
+}
+
+#[cfg(test)]
+mod import_sanitize_tests {
+    use super::*;
+
+    #[test]
+    fn display_text_drops_markup_and_control_chars() {
+        let s = sanitize_display_text("  <img src=x onerror=\"alert(1)\">舞蹈\r\n&'`  ", 120);
+        assert_eq!(s, "img src=x onerror=alert(1)舞蹈");
+        assert_eq!(sanitize_display_text("正常名稱 Dance_01 (循環)", 120), "正常名稱 Dance_01 (循環)");
+        assert_eq!(sanitize_display_text(&"長".repeat(500), 120).chars().count(), 120);
+        assert_eq!(sanitize_display_text("\u{0}\u{7}\n", 120), "");
+    }
+
+    #[test]
+    fn kind_is_cleaned_and_capped() {
+        assert_eq!(sanitize_kind("VMD"), "VMD");
+        assert_eq!(sanitize_kind("內建"), "內建");
+        assert_eq!(sanitize_kind("<b>x</b>"), "bx/b");
+        assert_eq!(sanitize_kind(""), "clip");
+        assert_eq!(sanitize_kind("<>"), "clip");
+        assert_eq!(sanitize_kind(&"a".repeat(40)).len(), 16);
+    }
+
+    #[test]
+    fn source_keeps_only_the_file_name() {
+        assert_eq!(source_file_name_only(r"\\evil-host\share\dance.vmd"), "dance.vmd");
+        assert_eq!(source_file_name_only(r"C:\Users\someone\motions\dance.vmd"), "dance.vmd");
+        assert_eq!(source_file_name_only("/home/a/b/dance.fbx"), "dance.fbx");
+        assert_eq!(source_file_name_only("C:dance.vmd"), "dance.vmd");
+        assert_eq!(source_file_name_only("dance.vmd"), "dance.vmd");
+        assert_eq!(source_file_name_only(r"..\.."), "");
+        assert_eq!(source_file_name_only(""), "");
+    }
 }

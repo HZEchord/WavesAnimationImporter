@@ -21,7 +21,7 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowBuilderExtWindows;
 use tao::window::{Icon, WindowBuilder, WindowId};
-use wry::http::{header, Request, Response, StatusCode};
+use wry::http::{header, Method, Request, Response, StatusCode};
 use wry::{RequestAsyncResponder, WebContext, WebView, WebViewBuilder};
 
 const OVERLAY_WIDTH: f64 = 440.0;
@@ -1355,6 +1355,9 @@ fn handle_api(
         }
         "open-release-page" => {
             let url = str_opt("url").unwrap_or_else(|| deps::WAI_RELEASES_PAGE.to_string());
+            if !deps::is_release_page_url(&url) {
+                bail!("只能開啟本工具的 GitHub 發布頁，已拒絕：{url}");
+            }
             win32::open_target(&url)?;
             Ok(serde_json::json!({ "ok": true }))
         }
@@ -1416,6 +1419,13 @@ fn handle_protocol(
     }
 
     if let Some(op) = path.strip_prefix("/api/") {
+        if request.method() != Method::POST {
+            responder.respond(json_response(
+                StatusCode::METHOD_NOT_ALLOWED,
+                serde_json::json!({ "error": "API 只接受 POST" }),
+            ));
+            return;
+        }
         let op = op.to_string();
         let body = request.into_body();
         std::thread::spawn(move || {
@@ -1440,6 +1450,11 @@ fn handle_protocol(
             .body(Vec::new())
             .unwrap(),
     );
+}
+
+/// 視窗只允許停留在內嵌頁面，不得導覽到外部網站。
+fn is_internal_url(url: String) -> bool {
+    url == "http://wai.localhost" || url.starts_with("http://wai.localhost/")
 }
 
 fn eval_on_both(main_wv: &WebView, overlay_wv: &WebView, js: &str) {
@@ -1488,6 +1503,8 @@ pub fn run_gui(_args: &[String]) -> Result<()> {
         .with_asynchronous_custom_protocol("wai".into(), move |_id, req, resp| {
             handle_protocol(req, resp, Arc::clone(&s1), p1.clone());
         })
+        .with_navigation_handler(is_internal_url)
+        .with_new_window_req_handler(|_| false)
         .with_url("http://wai.localhost/index.html")
         .build(&main_win)
         .context("failed to initialize WebView2 for main window (ensure Microsoft Edge WebView2 Runtime is installed)")?;
@@ -1499,6 +1516,8 @@ pub fn run_gui(_args: &[String]) -> Result<()> {
         .with_asynchronous_custom_protocol("wai".into(), move |_id, req, resp| {
             handle_protocol(req, resp, Arc::clone(&s2), p2.clone());
         })
+        .with_navigation_handler(is_internal_url)
+        .with_new_window_req_handler(|_| false)
         .with_url("http://wai.localhost/index.html?overlay=1")
         .build(&overlay_win)
         .context("failed to initialize WebView2 for overlay window")?;

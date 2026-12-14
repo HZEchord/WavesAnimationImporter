@@ -1,3 +1,13 @@
+## 1.1.2（2026-12-15）
+
+安全性修補版，功能不變。
+
+- **修補介面注入漏洞**（`ui/index.html`）：動畫名稱、種類、匯入時間、角色名稱與代號、材質名稱、對話框標題、版本號與路徑在放進頁面前一律跳脫。先前匯入名稱含 HTML 的配對舞台 ZIP、GLB 或外觀 Mod 時，名稱會被當成網頁內容執行。
+- **「開啟發布頁」只能開本工具的 GitHub 頁面**（`src/gui.rs`、`src/deps.rs`）：`open-release-page` 先前會把介面傳來的任意字串交給 Windows 開啟，現在只接受 `https://github.com/HZEchord/WavesAnimationImporter/` 開頭的網址。
+- **配對舞台 ZIP 匯入清理**（`src/library.rs`）：動畫與配對的名稱、種類、時間欄位去掉控制字元與 HTML 特殊字元並限制長度；來源欄位只保留檔名（丟掉磁碟機、目錄與 `\\主機\共用` 前綴）；超過一半軌道對不上目標骨架的動畫不匯入。
+- **介面與原生之間的限制**（`ui/index.html`、`src/gui.rs`）：加入 Content-Security-Policy（禁止連到內嵌頁面以外的位址）、視窗不得導覽到外部網站或開新視窗、`/api/*` 只接受 POST。
+- 驗證：新增 4 個單元測試（網址限制、三個清理函式），`tests/test_v1_release.py` 新增惡意配對 ZIP 匯入案例。
+
 ## 1.1.1（2026-12-15）
 
 - **自動錯誤診斷日誌（`userdata/logs/wai.log`）與一鍵匯出回報**（`src/diag.rs`、`src/gui.rs`、`src/main.rs`、`ui/index.html`）：

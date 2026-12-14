@@ -1,4 +1,4 @@
-"""Standalone release verification suite for WavesAnimationImporter v1.1.1.
+"""Standalone release verification suite for WavesAnimationImporter v1.1.2.
 
 Tests ONLY the compiled single-executable binary and release package with zero
 imports from legacy Python modules.
@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RUST_EXE = ROOT / "target" / "release" / "WavesAnimationImporter.exe"
-DIST_ZIP = ROOT / "dist" / "WavesAnimationImporter-1.1.1.zip"
+DIST_ZIP = ROOT / "dist" / "WavesAnimationImporter-1.1.2.zip"
 VMD_FIXTURE = ROOT / "tests" / "data" / "synthetic.vmd"
 FBX_FIXTURE = ROOT / "tests" / "data" / "synthetic_mixamo.fbx"
 PRESET_KEYS = [
@@ -235,7 +235,7 @@ class V1ReleaseTests(unittest.TestCase):
     def test_02_info_and_gui_smoke(self) -> None:
         res_info = run_rust(["info"])
         self.assertEqual(res_info.returncode, 0, res_info.stderr)
-        self.assertIn("WavesAnimationImporter 1.1.1", res_info.stdout)
+        self.assertIn("WavesAnimationImporter 1.1.2", res_info.stdout)
         self.assertIn("UI=", res_info.stdout)
 
         res_smoke = run_rust(["gui-smoke", "--window"])
@@ -490,6 +490,47 @@ class V1ReleaseTests(unittest.TestCase):
         lib_cmd("delete-pair", {"pair_id": pair["id"]})
         imp = lib_cmd("import-pairs-zip", {"path": str(pzip)})
         self.assertEqual(imp["imported_pairs"], 1)
+
+        # A hostile shared pairs zip: markup in display fields and a UNC source path
+        # must be neutralised on import (v1.1.2 UI-injection fix).
+        with zipfile.ZipFile(pzip) as zsrc:
+            manifest = json.loads(zsrc.read("manifest.json"))
+            self.assertGreaterEqual(len(manifest["clips"]), 1)
+            base_clip = manifest["clips"][0]
+            base_clip_bytes = zsrc.read(f"clips/{base_clip['id']}.json")
+        evil_clip = dict(base_clip)
+        evil_clip.update({
+            "id": "evil0001",
+            "name": "<img src=x onerror=\"fetch('/api/open-release-page')\">Dance",
+            "kind": "<b>VMD</b>",
+            "imported": "<script>1</script>",
+            "source": "\\\\evil-host\\share\\dance.vmd",
+        })
+        evil_pair = dict(manifest["pairs"][0])
+        evil_pair.update({"id": "", "name": "<svg onload=alert(1)>Pair"})
+        evil_zip = self.tmp / "evil_pairs.zip"
+        with zipfile.ZipFile(evil_zip, "w", zipfile.ZIP_DEFLATED) as zdst:
+            zdst.writestr("manifest.json", json.dumps({
+                "format": manifest["format"],
+                "clips": [evil_clip],
+                "pairs": [evil_pair],
+            }, ensure_ascii=False))
+            zdst.writestr("clips/evil0001.json", base_clip_bytes)
+        evil_imp = lib_cmd("import-pairs-zip", {"path": str(evil_zip)})
+        self.assertEqual(evil_imp["imported_clips"], 1)
+        self.assertEqual(evil_imp["imported_pairs"], 1)
+        stored_text = "".join(
+            p.read_text(encoding="utf-8") for p in data_dir.glob("*.json")
+        )
+        stored_clip = next(
+            c for c in json.loads((data_dir / "library.json").read_text(encoding="utf-8"))["clips"]
+            if c["id"] == "evil0001"
+        )
+        self.assertEqual(stored_clip["source"], "dance.vmd")
+        self.assertTrue(stored_clip["name"].endswith("Dance"))
+        for needle in ("<img", "<svg", "<script", "<b>", "evil-host"):
+            self.assertNotIn(needle, stored_text, f"unsanitised {needle!r} persisted")
+
         rem = lib_cmd("remove-from-game", {"char_id": "rover_male"})
         self.assertEqual(rem["removed"], 1)
 
@@ -605,7 +646,7 @@ class V1ReleaseTests(unittest.TestCase):
 
         log_file = standalone / "userdata" / "logs" / "wai.log"
         self.assertTrue(log_file.is_file(), "userdata/logs/wai.log should be created automatically")
-        self.assertIn("WAI v1.1.1 Session", log_file.read_text(encoding="utf-8", errors="replace"))
+        self.assertIn("WAI v1.1.2 Session", log_file.read_text(encoding="utf-8", errors="replace"))
 
         custom_guid = "AABBCCDDEEFF00112233445566778899"
         custom_key = "0x11223344556677889900AABBCCDDEEFF11223344556677889900AABBCCDDEEFF"

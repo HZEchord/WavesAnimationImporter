@@ -900,6 +900,17 @@ pub fn free_space_mb(folder: &Path) -> f64 {
     }
 }
 
+/// 「開啟發布頁」只允許本工具自己的 GitHub 倉庫頁面，避免介面把任意字串交給 ShellExecute。
+pub fn is_release_page_url(url: &str) -> bool {
+    const PREFIX: &str = "https://github.com/HZEchord/WavesAnimationImporter/";
+    url.starts_with(PREFIX)
+        && url.len() <= 300
+        && url
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/:.-_~%#?=&".contains(c))
+        && !url.contains("..")
+}
+
 pub fn parse_semver(s: &str) -> (u32, u32, u32) {
     let clean = s.trim().trim_start_matches(['v', 'V']);
     let core = clean.split(['-', '+']).next().unwrap_or("");
@@ -1069,6 +1080,27 @@ pub fn apply_self_update(info: &AppUpdateInfo, progress: &dyn Fn(&str)) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_page_url_is_restricted_to_own_repo() {
+        assert!(is_release_page_url(WAI_RELEASES_PAGE));
+        assert!(is_release_page_url(
+            "https://github.com/HZEchord/WavesAnimationImporter/releases/tag/v1.2.0"
+        ));
+        for bad in [
+            "C:\\Windows\\System32\\calc.exe",
+            "calc.exe",
+            "\\\\host\\share\\x.exe",
+            "file:///C:/Windows/System32/calc.exe",
+            "https://github.com/Someone/Else/releases",
+            "https://github.com/HZEchord/WavesAnimationImporter/../../evil",
+            "https://github.com/HZEchord/WavesAnimationImporter/x y",
+            "https://github.com/HZEchord/WavesAnimationImporter/\"&calc",
+            "",
+        ] {
+            assert!(!is_release_page_url(bad), "should reject {bad:?}");
+        }
+    }
 
     #[test]
     fn semver_parsing_and_update_detection() {
