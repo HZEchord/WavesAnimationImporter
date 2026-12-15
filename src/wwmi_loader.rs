@@ -1,4 +1,5 @@
 use crate::deps::app_root_dir;
+use crate::diag;
 use anyhow::{bail, Result};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -27,57 +28,242 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn push_unique_path(roots: &mut Vec<PathBuf>, seen: &mut HashSet<String>, p: PathBuf) {
+    let key = p.to_string_lossy().to_ascii_lowercase();
+    if !key.is_empty() && seen.insert(key) {
+        roots.push(p);
+    }
+}
+
+pub fn find_launcher_exe(root: &Path) -> Option<PathBuf> {
+    let mut candidates = vec![
+        root.join("Resources").join("Bin").join("XXMI Launcher.exe"),
+        root.join("XXMI Launcher.exe"),
+        root.join("XXMI Launcher")
+            .join("Resources")
+            .join("Bin")
+            .join("XXMI Launcher.exe"),
+    ];
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        if !local.is_empty() {
+            candidates.push(
+                PathBuf::from(local)
+                    .join("Programs")
+                    .join("XXMI Launcher")
+                    .join("Resources")
+                    .join("Bin")
+                    .join("XXMI Launcher.exe"),
+            );
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn is_wwmi_dir(dir: &Path) -> bool {
+    dir.join("d3dx.ini").is_file() || (dir.join("Core").is_dir() && dir.join("Mods").is_dir())
+}
+
+/// Normalize a user-picked folder into `(xxmi_root_opt, explicit_mods_dir_opt)`.
+/// Accepts XXMI Launcher root, child folders (`Resources` / `Bin`), wrapper folders
+/// (e.g. `E:\XXMI`), standalone `WWMI` folders, or `WWMI\Mods` directly.
+pub fn normalize_xxmi_selection(picked: &Path) -> Option<(Option<PathBuf>, Option<PathBuf>)> {
+    // 1. Standard XXMI root (contains Resources\Bin\XXMI Launcher.exe)
+    if picked
+        .join("Resources")
+        .join("Bin")
+        .join("XXMI Launcher.exe")
+        .is_file()
+    {
+        let mods = if is_wwmi_dir(&picked.join("WWMI")) {
+            Some(picked.join("WWMI").join("Mods"))
+        } else {
+            picked
+                .parent()
+                .map(|p| p.join("WWMI"))
+                .filter(|w| is_wwmi_dir(w))
+                .map(|w| w.join("Mods"))
+        };
+        return Some((Some(picked.to_path_buf()), mods));
+    }
+
+    // 2. Child folder inside XXMI root (e.g. Resources or Resources\Bin)
+    let mut cur = picked.parent();
+    for _ in 0..3 {
+        if let Some(anc) = cur {
+            if anc
+                .join("Resources")
+                .join("Bin")
+                .join("XXMI Launcher.exe")
+                .is_file()
+            {
+                let mods = if is_wwmi_dir(&anc.join("WWMI")) {
+                    Some(anc.join("WWMI").join("Mods"))
+                } else {
+                    None
+                };
+                return Some((Some(anc.to_path_buf()), mods));
+            }
+            cur = anc.parent();
+        } else {
+            break;
+        }
+    }
+
+    // 2b. Flat portable folder directly containing XXMI Launcher.exe
+    if picked.join("XXMI Launcher.exe").is_file() {
+        let mods = if is_wwmi_dir(&picked.join("WWMI")) {
+            Some(picked.join("WWMI").join("Mods"))
+        } else {
+            picked
+                .parent()
+                .map(|p| p.join("WWMI"))
+                .filter(|w| is_wwmi_dir(w))
+                .map(|w| w.join("Mods"))
+        };
+        return Some((Some(picked.to_path_buf()), mods));
+    }
+
+    // 3. Parent wrapper folder (e.g. E:\XXMI containing XXMI Launcher\ or WWMI\)
+    let child_launcher = picked.join("XXMI Launcher");
+    let has_child_launcher = child_launcher
+        .join("Resources")
+        .join("Bin")
+        .join("XXMI Launcher.exe")
+        .is_file()
+        || child_launcher.join("XXMI Launcher.exe").is_file();
+    if has_child_launcher || is_wwmi_dir(&picked.join("WWMI")) {
+        let root_opt = if has_child_launcher {
+            Some(child_launcher)
+        } else {
+            None
+        };
+        let mods_opt = if is_wwmi_dir(&picked.join("WWMI")) {
+            Some(picked.join("WWMI").join("Mods"))
+        } else {
+            None
+        };
+        return Some((root_opt, mods_opt));
+    }
+
+    // 4. Direct WWMI folder (contains d3dx.ini or Core + Mods)
+    if is_wwmi_dir(picked) {
+        let root_opt = picked
+            .parent()
+            .and_then(|p| {
+                if p.join("Resources")
+                    .join("Bin")
+                    .join("XXMI Launcher.exe")
+                    .is_file()
+                {
+                    Some(p.to_path_buf())
+                } else if p
+                    .join("XXMI Launcher")
+                    .join("Resources")
+                    .join("Bin")
+                    .join("XXMI Launcher.exe")
+                    .is_file()
+                {
+                    Some(p.join("XXMI Launcher"))
+                } else {
+                    None
+                }
+            });
+        return Some((root_opt, Some(picked.join("Mods"))));
+    }
+
+    // 5. Direct WWMI\Mods folder
+    if picked
+        .parent()
+        .map(is_wwmi_dir)
+        .unwrap_or(false)
+    {
+        let wwmi = picked.parent().unwrap();
+        let root_opt = wwmi.parent().and_then(|p| {
+            if p.join("Resources")
+                .join("Bin")
+                .join("XXMI Launcher.exe")
+                .is_file()
+            {
+                Some(p.to_path_buf())
+            } else if p
+                .join("XXMI Launcher")
+                .join("Resources")
+                .join("Bin")
+                .join("XXMI Launcher.exe")
+                .is_file()
+            {
+                Some(p.join("XXMI Launcher"))
+            } else {
+                None
+            }
+        });
+        return Some((root_opt, Some(picked.to_path_buf())));
+    }
+
+    None
+}
+
 pub fn candidate_xxmi_roots(mods_dir: &str, configured_root: &str) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
+    let mut seen = HashSet::new();
+
     if !configured_root.is_empty() {
-        roots.push(PathBuf::from(configured_root));
+        push_unique_path(&mut roots, &mut seen, PathBuf::from(configured_root));
     }
     if !mods_dir.is_empty() {
         let mp = Path::new(mods_dir);
         if let Some(p2) = mp.parent().and_then(|p| p.parent()) {
-            roots.push(p2.to_path_buf());
+            push_unique_path(&mut roots, &mut seen, p2.to_path_buf());
         }
         if let Some(p1) = mp.parent() {
-            roots.push(p1.to_path_buf());
+            push_unique_path(&mut roots, &mut seen, p1.to_path_buf());
         }
     }
-    roots.push(app_root_dir().join("tools").join("XXMI-Launcher"));
+    push_unique_path(
+        &mut roots,
+        &mut seen,
+        app_root_dir().join("tools").join("XXMI-Launcher"),
+    );
     if let Ok(cwd) = std::env::current_dir() {
-        roots.push(cwd.join("tools").join("XXMI-Launcher"));
+        push_unique_path(&mut roots, &mut seen, cwd.join("tools").join("XXMI-Launcher"));
     }
-    roots.push(PathBuf::from(r"C:\XXMI Launcher"));
-    roots.push(PathBuf::from(r"D:\XXMI Launcher"));
-    roots.push(PathBuf::from(r"D:\Games\XXMI Launcher"));
     if let Ok(v) = std::env::var("APPDATA") {
         if !v.is_empty() {
-            roots.push(PathBuf::from(v).join("XXMI Launcher"));
+            push_unique_path(&mut roots, &mut seen, PathBuf::from(v).join("XXMI Launcher"));
         }
     }
     if let Ok(v) = std::env::var("LOCALAPPDATA") {
         if !v.is_empty() {
-            roots.push(PathBuf::from(v).join("XXMI Launcher"));
+            let vp = PathBuf::from(&v);
+            push_unique_path(&mut roots, &mut seen, vp.join("XXMI Launcher"));
+            push_unique_path(
+                &mut roots,
+                &mut seen,
+                vp.join("Programs").join("XXMI Launcher"),
+            );
         }
     }
 
-    let mut seen = HashSet::new();
-    let mut unique = Vec::new();
-    for r in roots {
-        let key = r.to_string_lossy().to_ascii_lowercase();
-        if seen.insert(key) {
-            unique.push(r);
+    for drive in 'C'..='Z' {
+        let root_drv = format!("{drive}:\\");
+        if Path::new(&root_drv).is_dir() {
+            let dp = PathBuf::from(&root_drv);
+            push_unique_path(&mut roots, &mut seen, dp.join("XXMI Launcher"));
+            push_unique_path(&mut roots, &mut seen, dp.join("XXMI").join("XXMI Launcher"));
+            push_unique_path(&mut roots, &mut seen, dp.join("XXMI"));
+            push_unique_path(&mut roots, &mut seen, dp.join("Games").join("XXMI Launcher"));
+            push_unique_path(&mut roots, &mut seen, dp.join("Tools").join("XXMI Launcher"));
         }
     }
-    unique
+
+    roots
 }
 
 pub fn find_xxmi_root(mods_dir: &str, configured_root: &str) -> Option<PathBuf> {
     for root in candidate_xxmi_roots(mods_dir, configured_root) {
-        if root
-            .join("Resources")
-            .join("Bin")
-            .join("XXMI Launcher.exe")
-            .is_file()
-            || root.join("WWMI").join("d3dx.ini").is_file()
+        if find_launcher_exe(&root).is_some()
+            || is_wwmi_dir(&root.join("WWMI"))
+            || root.join("d3dx.ini").is_file()
         {
             return Some(root);
         }
@@ -101,6 +287,7 @@ pub struct WwmiStatus {
     pub ready: bool,
     pub xxmi_root: String,
     pub launcher_exe: String,
+    pub wwmi_dir: String,
     pub mods_dir: String,
     pub game_folder: String,
     pub xxmi_version: String,
@@ -110,6 +297,20 @@ pub struct WwmiStatus {
     pub live_buffer_dll: bool,
     pub active_mods: Vec<String>,
     pub summary: String,
+    pub diagnostic_hint: String,
+}
+
+fn find_config_path(root: &Path) -> Option<PathBuf> {
+    let mut cands = vec![root.join("XXMI Launcher Config.json")];
+    if let Some(p) = root.parent() {
+        cands.push(p.join("XXMI Launcher Config.json"));
+    }
+    if let Ok(app) = std::env::var("APPDATA") {
+        if !app.is_empty() {
+            cands.push(PathBuf::from(app).join("XXMI Launcher").join("XXMI Launcher Config.json"));
+        }
+    }
+    cands.into_iter().find(|p| p.is_file())
 }
 
 pub fn inspect_wwmi_status(mods_dir: &str, configured_root: &str) -> WwmiStatus {
@@ -118,6 +319,7 @@ pub fn inspect_wwmi_status(mods_dir: &str, configured_root: &str) -> WwmiStatus 
             ready: false,
             xxmi_root: String::new(),
             launcher_exe: String::new(),
+            wwmi_dir: String::new(),
             mods_dir: mods_dir.to_string(),
             game_folder: String::new(),
             xxmi_version: String::new(),
@@ -127,27 +329,26 @@ pub fn inspect_wwmi_status(mods_dir: &str, configured_root: &str) -> WwmiStatus 
             live_buffer_dll: false,
             active_mods: Vec::new(),
             summary: "還沒有 XXMI Launcher。按右邊的「首次設定…」可以自動下載。".to_string(),
+            diagnostic_hint: "未能自動找到 XXMI Launcher，請按「手動選 XXMI / WWMI 資料夾…」指定位置。".to_string(),
         };
     };
 
-    let launcher_exe = root.join("Resources").join("Bin").join("XXMI Launcher.exe");
-    let wwmi_dir = root.join("WWMI");
-    let resolved_mods = if !mods_dir.is_empty() && Path::new(mods_dir).is_dir() {
-        PathBuf::from(mods_dir)
-    } else {
-        wwmi_dir.join("Mods")
-    };
-    let d3d11_dll = wwmi_dir.join("d3d11.dll");
-    let cfg_path = root.join("XXMI Launcher Config.json");
+    let launcher_exe = find_launcher_exe(&root);
+    let cfg_path_opt = find_config_path(&root);
+    let cfg_dir = cfg_path_opt
+        .as_ref()
+        .and_then(|p| p.parent())
+        .map(|p| p.to_path_buf());
 
     let mut xxmi_ver = String::new();
     let mut wwmi_ver = String::new();
     let mut game_folder = String::new();
+    let mut importer_folder = String::new();
     let mut timeout: i64 = 30;
     let mut unsafe_mode = false;
 
-    if cfg_path.is_file() {
-        if let Ok(raw) = fs::read_to_string(&cfg_path) {
+    if let Some(cfg_path) = &cfg_path_opt {
+        if let Ok(raw) = fs::read_to_string(cfg_path) {
             if let Ok(cfg) = serde_json::from_str::<serde_json::Value>(&raw) {
                 xxmi_ver = cfg
                     .pointer("/Packages/packages/XXMI/deployed_version")
@@ -164,6 +365,11 @@ pub fn inspect_wwmi_status(mods_dir: &str, configured_root: &str) -> WwmiStatus 
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                importer_folder = cfg
+                    .pointer("/Importers/WWMI/Importer/importer_folder")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 timeout = cfg
                     .pointer("/Importers/WWMI/Importer/process_timeout")
                     .and_then(|v| v.as_i64())
@@ -175,6 +381,93 @@ pub fn inspect_wwmi_status(mods_dir: &str, configured_root: &str) -> WwmiStatus 
             }
         }
     }
+
+    // Build ordered WWMI package directory candidates
+    let mut wwmi_cands: Vec<PathBuf> = Vec::new();
+    let mut wwmi_seen = HashSet::new();
+    if !mods_dir.is_empty() {
+        let mp = Path::new(mods_dir);
+        if is_wwmi_dir(mp) {
+            push_unique_path(&mut wwmi_cands, &mut wwmi_seen, mp.to_path_buf());
+        }
+        if let Some(par) = mp.parent() {
+            if is_wwmi_dir(par) || par.join("Core").is_dir() {
+                push_unique_path(&mut wwmi_cands, &mut wwmi_seen, par.to_path_buf());
+            }
+        }
+    }
+    let trimmed_imp = importer_folder.trim().trim_end_matches(['/', '\\']);
+    if !trimmed_imp.is_empty() {
+        let imp_p = Path::new(trimmed_imp);
+        if imp_p.is_absolute() {
+            push_unique_path(&mut wwmi_cands, &mut wwmi_seen, imp_p.to_path_buf());
+        } else {
+            if let Some(cd) = &cfg_dir {
+                push_unique_path(&mut wwmi_cands, &mut wwmi_seen, cd.join(imp_p));
+            }
+            push_unique_path(&mut wwmi_cands, &mut wwmi_seen, root.join(imp_p));
+        }
+    }
+    push_unique_path(&mut wwmi_cands, &mut wwmi_seen, root.join("WWMI"));
+    if root.join("d3dx.ini").is_file() {
+        push_unique_path(&mut wwmi_cands, &mut wwmi_seen, root.clone());
+    }
+    if let Some(par) = root.parent() {
+        push_unique_path(&mut wwmi_cands, &mut wwmi_seen, par.join("WWMI"));
+    }
+    if let Ok(app) = std::env::var("APPDATA") {
+        if !app.is_empty() {
+            push_unique_path(
+                &mut wwmi_cands,
+                &mut wwmi_seen,
+                PathBuf::from(app).join("XXMI Launcher").join("WWMI"),
+            );
+        }
+    }
+
+    let wwmi_dir = wwmi_cands
+        .iter()
+        .find(|d| d.join("d3dx.ini").is_file() || d.join("Core").is_dir())
+        .cloned()
+        .unwrap_or_else(|| wwmi_cands.first().cloned().unwrap_or_else(|| root.join("WWMI")));
+
+    let resolved_mods = if !mods_dir.is_empty()
+        && Path::new(mods_dir).is_dir()
+        && (wwmi_dir.join("Mods") == Path::new(mods_dir)
+            || Path::new(mods_dir)
+                .parent()
+                .map(|p| p.join("d3dx.ini").is_file())
+                .unwrap_or(false)
+            || !wwmi_dir.join("d3dx.ini").is_file())
+    {
+        PathBuf::from(mods_dir)
+    } else {
+        wwmi_dir.join("Mods")
+    };
+
+    // Locate 3DMigoto / XXMI loader DLL across WWMI dir, XXMI package dir, config dir & AppData
+    let mut dll_cands = vec![
+        wwmi_dir.join("d3d11.dll"),
+        root.join("XXMI").join("d3d11.dll"),
+        root.join("XXMI").join("3dmloader.dll"),
+    ];
+    if let Some(cd) = &cfg_dir {
+        dll_cands.push(cd.join("XXMI").join("d3d11.dll"));
+    }
+    if let Some(wp) = wwmi_dir.parent() {
+        dll_cands.push(wp.join("XXMI").join("d3d11.dll"));
+    }
+    if let Ok(app) = std::env::var("APPDATA") {
+        if !app.is_empty() {
+            dll_cands.push(
+                PathBuf::from(app)
+                    .join("XXMI Launcher")
+                    .join("XXMI")
+                    .join("d3d11.dll"),
+            );
+        }
+    }
+    let found_dll = dll_cands.into_iter().find(|p| p.is_file());
 
     let mut active_mods = Vec::new();
     if resolved_mods.is_dir() {
@@ -194,8 +487,35 @@ pub fn inspect_wwmi_status(mods_dir: &str, configured_root: &str) -> WwmiStatus 
         }
     }
 
-    let live_dll = has_live_buffer_extension(&d3d11_dll);
-    let ready = launcher_exe.is_file() && d3d11_dll.is_file() && wwmi_dir.join("d3dx.ini").is_file();
+    let live_dll = found_dll
+        .as_deref()
+        .map(has_live_buffer_extension)
+        .unwrap_or(false);
+    let has_wwmi_pkg = wwmi_dir.join("d3dx.ini").is_file()
+        || (wwmi_dir.join("Core").is_dir() && !wwmi_ver.is_empty());
+    let has_migoto = found_dll.is_some() || !xxmi_ver.is_empty() || !wwmi_ver.is_empty();
+    let ready = has_wwmi_pkg && has_migoto;
+
+    let diagnostic_hint = if ready {
+        String::new()
+    } else {
+        let checked_list = wwmi_cands
+            .iter()
+            .take(4)
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let hint = format!(
+            "已檢查 WWMI 候選路徑：{}（d3dx.ini={}，migoto_dll={}，config_wwmi='{}'）",
+            checked_list,
+            wwmi_dir.join("d3dx.ini").is_file(),
+            found_dll.is_some(),
+            wwmi_ver
+        );
+        diag::info("WWMI", &hint);
+        hint
+    };
+
     let ver_tag = format!(
         "XXMI {} / WWMI {}",
         if xxmi_ver.is_empty() { "?" } else { &xxmi_ver },
@@ -210,17 +530,17 @@ pub fn inspect_wwmi_status(mods_dir: &str, configured_root: &str) -> WwmiStatus 
     let summary = if ready {
         format!("載入器就緒（{ver_tag}{live_tag}{mod_tag}）")
     } else {
-        "已找到 XXMI Launcher，但還沒安裝 WWMI。按「首次設定…」照步驟完成。".to_string()
+        "已找到 XXMI Launcher，但尚未偵測到 WWMI（請按「首次設定…」檢查或手動選取 WWMI 資料夾）。"
+            .to_string()
     };
 
     WwmiStatus {
         ready,
         xxmi_root: root.to_string_lossy().into_owned(),
-        launcher_exe: if launcher_exe.is_file() {
-            launcher_exe.to_string_lossy().into_owned()
-        } else {
-            String::new()
-        },
+        launcher_exe: launcher_exe
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        wwmi_dir: wwmi_dir.to_string_lossy().into_owned(),
         mods_dir: resolved_mods.to_string_lossy().into_owned(),
         game_folder,
         xxmi_version: xxmi_ver,
@@ -230,6 +550,7 @@ pub fn inspect_wwmi_status(mods_dir: &str, configured_root: &str) -> WwmiStatus 
         live_buffer_dll: live_dll,
         active_mods,
         summary,
+        diagnostic_hint,
     }
 }
 
@@ -305,4 +626,106 @@ pub fn open_xxmi_gui(mods_dir: &str, configured_root: &str) -> Result<String> {
     }
     spawn_detached(Path::new(&st.launcher_exe), &[])?;
     Ok(format!("已開啟 XXMI Launcher 設定視窗（{}）。", st.launcher_exe))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wai_wwmi_test_{}_{}_{:?}",
+            tag,
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn pre_first_launch_wwmi_with_xxmi_pkg_dll_is_ready() {
+        let root = mk_temp_dir("pre_launch");
+        fs::create_dir_all(root.join("Resources").join("Bin")).unwrap();
+        fs::write(root.join("Resources").join("Bin").join("XXMI Launcher.exe"), b"MZ").unwrap();
+        fs::create_dir_all(root.join("XXMI")).unwrap();
+        fs::write(root.join("XXMI").join("d3d11.dll"), b"MZ").unwrap();
+        fs::create_dir_all(root.join("WWMI").join("Mods")).unwrap();
+        fs::write(root.join("WWMI").join("d3dx.ini"), b"[Loader]").unwrap();
+        fs::write(
+            root.join("XXMI Launcher Config.json"),
+            r#"{"Packages":{"packages":{"XXMI":{"deployed_version":"1.4.6"},"WWMI":{"deployed_version":"1.2.2"}}},"Importers":{"WWMI":{"Importer":{"importer_folder":"WWMI/","game_folder":"E:/Game"}}}}"#,
+        )
+        .unwrap();
+
+        let st = inspect_wwmi_status("", &root.to_string_lossy());
+        assert!(st.ready, "WWMI installed before first launch should be ready: {st:?}");
+        assert_eq!(st.wwmi_version, "1.2.2");
+        assert_eq!(PathBuf::from(&st.mods_dir), root.join("WWMI").join("Mods"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn custom_importer_folder_and_sibling_wwmi_are_detected() {
+        let base = mk_temp_dir("sibling");
+        let launcher_root = base.join("XXMI Launcher");
+        let custom_wwmi = base.join("CustomWWMI");
+        fs::create_dir_all(launcher_root.join("Resources").join("Bin")).unwrap();
+        fs::write(launcher_root.join("Resources").join("Bin").join("XXMI Launcher.exe"), b"MZ").unwrap();
+        fs::create_dir_all(launcher_root.join("XXMI")).unwrap();
+        fs::write(launcher_root.join("XXMI").join("3dmloader.dll"), b"MZ").unwrap();
+        fs::create_dir_all(custom_wwmi.join("Mods")).unwrap();
+        fs::write(custom_wwmi.join("d3dx.ini"), b"[Loader]").unwrap();
+        let cfg = serde_json::json!({
+            "Packages": {"packages": {"XXMI": {"deployed_version": "1.4.6"}, "WWMI": {"deployed_version": "1.2.2"}}},
+            "Importers": {"WWMI": {"Importer": {"importer_folder": custom_wwmi.to_string_lossy(), "game_folder": "E:/WuWa"}}}
+        });
+        fs::write(
+            launcher_root.join("XXMI Launcher Config.json"),
+            serde_json::to_string(&cfg).unwrap(),
+        )
+        .unwrap();
+
+        let st = inspect_wwmi_status("", &launcher_root.to_string_lossy());
+        assert!(st.ready, "Custom importer_folder should be detected: {st:?}");
+        assert_eq!(PathBuf::from(&st.wwmi_dir), custom_wwmi);
+        assert_eq!(PathBuf::from(&st.mods_dir), custom_wwmi.join("Mods"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn normalize_xxmi_selection_accepts_parent_child_and_wwmi_mods() {
+        let base = mk_temp_dir("norm");
+        let launcher_root = base.join("XXMI Launcher");
+        let bin_dir = launcher_root.join("Resources").join("Bin");
+        let wwmi = base.join("XXMI Launcher").join("WWMI");
+        let mods = wwmi.join("Mods");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::write(bin_dir.join("XXMI Launcher.exe"), b"MZ").unwrap();
+        fs::create_dir_all(&mods).unwrap();
+        fs::write(wwmi.join("d3dx.ini"), b"[Loader]").unwrap();
+
+        // Wrapper parent
+        let (r1, m1) = normalize_xxmi_selection(&base).unwrap();
+        assert_eq!(r1.as_deref(), Some(launcher_root.as_path()));
+        assert!(m1.is_none());
+
+        // Child Bin dir
+        let (r2, m2) = normalize_xxmi_selection(&bin_dir).unwrap();
+        assert_eq!(r2.as_deref(), Some(launcher_root.as_path()));
+        assert_eq!(m2.as_deref(), Some(mods.as_path()));
+
+        // Direct WWMI dir
+        let (r3, m3) = normalize_xxmi_selection(&wwmi).unwrap();
+        assert_eq!(r3.as_deref(), Some(launcher_root.as_path()));
+        assert_eq!(m3.as_deref(), Some(mods.as_path()));
+
+        // Direct WWMI\Mods dir
+        let (r4, m4) = normalize_xxmi_selection(&mods).unwrap();
+        assert_eq!(r4.as_deref(), Some(launcher_root.as_path()));
+        assert_eq!(m4.as_deref(), Some(mods.as_path()));
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

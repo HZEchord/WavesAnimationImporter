@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
-<title>鳴潮動畫匯入器 1.2.0</title>
+<title>鳴潮動畫匯入器 1.2.1</title>
 <link rel="icon" type="image/png" href="/icon.png" />
 <style>
   :root {
@@ -231,7 +231,7 @@
       <img src="/icon.png" alt="WAI" style="width:40px;height:40px;border-radius:9px;flex-shrink:0" />
       <div style="min-width:0">
         <div class="brand-logo" style="font-size:24px;line-height:1">WAI</div>
-        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter &middot; v1.2.0</div>
+        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter &middot; v1.2.1</div>
       </div>
     </div>
     <div class="row" id="langSwitch" style="gap:4px;margin-bottom:8px">
@@ -2034,19 +2034,24 @@ async function openSetupWizard() {
   const renderWiz = async () => {
     const st = await POST('wwmi-status');
     const g = await POST('find-game');
+    const wwmiMsg = st.ready
+      ? `已就緒（WWMI ${esc(st.wwmi_version || '?')}），Mods：${esc(st.mods_dir)}`
+      : `尚未偵測到 WWMI（請按「開啟 XXMI」在裡面點鳴潮圖示安裝 WWMI 後回來按「重新檢查」，或直接選擇您的 WWMI / WWMI\\Mods 資料夾）。${st.diagnostic_hint ? '<br>排查資訊：' + esc(st.diagnostic_hint) : ''}`;
     showModal('首次設定精靈 (XXMI / WWMI)', `
       <div class="card"><b>1. XXMI Launcher</b><br><span class="muted">${st.launcher_exe ? '已找到：' + esc(st.xxmi_root) : '尚未安裝，可按下方按鈕自動下載官方可攜版（約 60 MB）。'}</span></div>
-      <div class="card"><b>2. WWMI 套件</b><br><span class="muted">${st.ready ? '已就緒（WWMI ' + esc(st.wwmi_version || '?') + '），Mods：' + esc(st.mods_dir) : '尚未安裝 WWMI。請按「開啟 XXMI」，在裡面選鳴潮圖示安裝 WWMI 後回來按「重新檢查」。'}</span></div>
+      <div class="card"><b>2. WWMI 套件</b><br><span class="muted">${wwmiMsg}</span></div>
       <div class="card"><b>3. 《鳴潮》遊戲位置</b><br><span class="muted">${esc(st.game_folder || g.game_dir || '尚未自動偵測到，可在設定頁手動指定。')}</span></div>
       <div class="card"><b>4. FBX / 封包解析元件</b><br><span class="muted">\u2714 已內建原生 ufbx 解析 FBX（免安裝 Blender 4.2）與原生 BC7Prep 解碼器。</span></div>
     `, [
-      { label: '自動下載 XXMI', cls: 'teal', onClick: async () => { await POST('setup-install-xxmi'); renderWiz(); await refreshState(); } },
-      { label: '手動選 XXMI 資料夾…', onClick: async () => {
-        const d = await POST('pick-folder', { title: '選擇 XXMI Launcher 資料夾' });
-        if (d.path) { await POST('setup-pick-xxmi', { path: d.path }); renderWiz(); await refreshState(); }
+      { label: '自動下載 XXMI', cls: 'teal', onClick: async () => { try { await POST('setup-install-xxmi'); await renderWiz(); await refreshState(); } catch (e) { alert(e.message); } } },
+      { label: '手動選 XXMI / WWMI 資料夾…', onClick: async () => {
+        try {
+          const d = await POST('pick-folder', { title: '選擇 XXMI Launcher、WWMI 或 Mods 資料夾' });
+          if (d.path) { await POST('setup-pick-xxmi', { path: d.path }); await renderWiz(); await refreshState(); }
+        } catch (e) { alert(e.message); }
       }},
-      { label: '開啟 XXMI', onClick: () => POST('open-xxmi') },
-      { label: '重新檢查', onClick: () => renderWiz() },
+      { label: '開啟 XXMI', onClick: () => POST('open-xxmi').catch(e => alert(e.message)) },
+      { label: '重新檢查', onClick: () => renderWiz().catch(e => alert(e.message)) },
       { label: '關閉', cls: 'primary', onClick: closeModal }
     ]);
   };

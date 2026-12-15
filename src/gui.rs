@@ -996,20 +996,45 @@ fn handle_api(
         "setup-pick-xxmi" => {
             let path = str_req("path")?;
             let p = PathBuf::from(&path);
-            if !deps::is_xxmi_root(&p) {
-                bail!("所選資料夾內找不到 Resources\\Bin\\XXMI Launcher.exe");
-            }
+            let Some((root_opt, mods_opt)) = wwmi_loader::normalize_xxmi_selection(&p) else {
+                bail!("所選資料夾內找不到 XXMI Launcher.exe、WWMI (d3dx.ini) 或 Mods 資料夾。您也可以直接選擇「WWMI」或「WWMI\\Mods」資料夾。");
+            };
             let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
-            st.lib.settings.xxmi_root = p.to_string_lossy().into_owned();
+            if let Some(root) = root_opt {
+                st.lib.settings.xxmi_root = root.to_string_lossy().into_owned();
+            }
+            if let Some(mods) = mods_opt {
+                if !mods.exists() {
+                    let _ = fs::create_dir_all(&mods);
+                }
+                st.lib.settings.wwmi_mods_dir = mods.to_string_lossy().into_owned();
+            }
             let wwmi = wwmi_loader::inspect_wwmi_status(
                 &st.lib.settings.wwmi_mods_dir,
                 &st.lib.settings.xxmi_root,
             );
-            if st.lib.settings.wwmi_mods_dir.is_empty() && !wwmi.mods_dir.is_empty() {
-                st.lib.settings.wwmi_mods_dir = wwmi.mods_dir;
+            if !wwmi.mods_dir.is_empty() && st.lib.settings.wwmi_mods_dir.is_empty() {
+                st.lib.settings.wwmi_mods_dir = wwmi.mods_dir.clone();
             }
+            let cur_game_ok = !st.lib.settings.game_dir.is_empty()
+                && Path::new(&st.lib.settings.game_dir).is_dir();
+            if !cur_game_ok && !wwmi.game_folder.is_empty() && Path::new(&wwmi.game_folder).is_dir() {
+                st.lib.settings.game_dir = wwmi.game_folder.clone();
+            }
+            st.lib.settings.setup_done = true;
             st.lib.save()?;
-            Ok(serde_json::json!({ "ok": true }))
+            diag::info(
+                "WWMI",
+                &format!(
+                    "setup-pick-xxmi picked='{}' -> xxmi_root='{}' wwmi_dir='{}' mods_dir='{}' ready={}",
+                    p.display(),
+                    st.lib.settings.xxmi_root,
+                    wwmi.wwmi_dir,
+                    st.lib.settings.wwmi_mods_dir,
+                    wwmi.ready
+                ),
+            );
+            Ok(serde_json::json!({ "ok": true, "wwmi": wwmi }))
         }
         "setup-refresh-keys" => {
             let dest = {

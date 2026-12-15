@@ -1,3 +1,10 @@
+## 1.2.1（2026-12-15）
+
+- **修復 XXMI / WWMI 偵測誤報「尚未安裝 WWMI」問題**（`src/wwmi_loader.rs`、`src/gui.rs`、`ui/index.html`）：
+  - 修正「已透過 XXMI 安裝好 WWMI 但尚未開過一次遊戲、因此 `WWMI\d3d11.dll` 尚未複製過去，或改過 XXMI `importer_folder`（如 `E:\XXMI\XXMI Launcher` 搭配 `E:\XXMI\WWMI`）／分槽安裝」時誤判未安裝 WWMI 的問題；改為同時偵測 `importer_folder`、相鄰／`%APPDATA%\XXMI Launcher`、`XXMI\d3d11.dll` 與 `3dmloader.dll`。
+  - 擴充 `C:\` ～ `Z:\` 全磁碟自動掃描常見 XXMI 安裝路徑；「手動選 XXMI / WWMI 資料夾…」現在支援直接選取父層（如 `E:\XXMI`）、`XXMI Launcher`、子目錄（`Resources\Bin`）、獨立 `WWMI` 或 `WWMI\Mods` 並同步更新設定，且將檢測細節寫入 `wai.log`。
+- **完整打包使用說明書與 AI 輔助排錯手冊**：發布包內附詳細化 `使用說明.txt`（含 `v1.2.1` 全功能、完整快捷鍵詳表與 `wai.log` 說明）與 [AI排錯與架構指南.md](docs/AI排錯與架構指南.md)。
+
 ## 1.2.0（2026-12-15）
 
 維持零記憶體注入、純 WWMI 著色器安全架構，大幅補齊雙人互動表現、第一人稱視角、骨骼工作室、多語系與互動音效高潮系統：
