@@ -35,28 +35,22 @@ fn push_unique_path(roots: &mut Vec<PathBuf>, seen: &mut HashSet<String>, p: Pat
     }
 }
 
+/// Launcher executable that belongs to `root`. Only looks inside `root`: a fallback to
+/// some other install would make every candidate root "have" a launcher, so the first
+/// (possibly nonexistent) candidate would be reported as the XXMI root and WWMI would
+/// then be searched in the wrong place. Other install locations are covered by
+/// `candidate_xxmi_roots`.
 pub fn find_launcher_exe(root: &Path) -> Option<PathBuf> {
-    let mut candidates = vec![
+    [
         root.join("Resources").join("Bin").join("XXMI Launcher.exe"),
         root.join("XXMI Launcher.exe"),
         root.join("XXMI Launcher")
             .join("Resources")
             .join("Bin")
             .join("XXMI Launcher.exe"),
-    ];
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        if !local.is_empty() {
-            candidates.push(
-                PathBuf::from(local)
-                    .join("Programs")
-                    .join("XXMI Launcher")
-                    .join("Resources")
-                    .join("Bin")
-                    .join("XXMI Launcher.exe"),
-            );
-        }
-    }
-    candidates.into_iter().find(|p| p.is_file())
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
 }
 
 fn is_wwmi_dir(dir: &Path) -> bool {
@@ -642,6 +636,23 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn launcher_exe_is_only_found_inside_the_given_root() {
+        let base = mk_temp_dir("launcher_scope");
+        let real = base.join("XXMI Launcher");
+        let bin = real.join("Resources").join("Bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("XXMI Launcher.exe"), b"x").unwrap();
+
+        let found = find_launcher_exe(&real).expect("launcher inside root");
+        assert!(found.starts_with(&real));
+        // The wrapper folder (e.g. E:\XXMI) resolves to its child launcher.
+        assert!(find_launcher_exe(&base).unwrap().starts_with(&real));
+        // A root with no launcher must not borrow one from another install.
+        assert!(find_launcher_exe(&base.join("tools").join("XXMI-Launcher")).is_none());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

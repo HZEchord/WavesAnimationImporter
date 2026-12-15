@@ -2058,6 +2058,13 @@ async function openSetupWizard() {
   await renderWiz();
 }
 
+const SKIP_UPDATE_KEY = 'wai_skip_update_version';
+function skippedUpdateVersion() {
+  try { return localStorage.getItem(SKIP_UPDATE_KEY) || ''; } catch (e) { return ''; }
+}
+
+// silent = startup check: only prompts when a newer release exists, the user has not
+// chosen to skip that version, and no other dialog is open.
 async function openUpdateModal(silent = false) {
   try {
     const info = LATEST_UPDATE_INFO && silent ? LATEST_UPDATE_INFO : await POST('check-update');
@@ -2067,7 +2074,10 @@ async function openUpdateModal(silent = false) {
       topBtn.classList.toggle('hidden', !info.has_update);
       if (info.has_update) topBtn.textContent = `\u2B06 發現新版 v${info.latest_version}`;
     }
-    if (silent) return;
+    if (silent) {
+      const modalBusy = !document.getElementById('modalRoot').classList.contains('hidden');
+      if (!info.has_update || modalBusy || skippedUpdateVersion() === info.latest_version) return;
+    }
 
     const statusHtml = info.has_update
       ? `<div class="card"><b>發現新版本：v${esc(info.latest_version)}</b>（目前為 v${esc(info.current_version)}）<br><span class="muted">更新會完整保留 userdata/ 與 motions/ 資料並自動重啟啟動器。</span></div>`
@@ -2075,7 +2085,17 @@ async function openUpdateModal(silent = false) {
     const notesHtml = info.notes
       ? `<pre style="max-height:220px;overflow-y:auto;background:#0c1118;border:1px solid var(--border);border-radius:6px;padding:8px;white-space:pre-wrap;font-size:12px">${esc(info.notes)}</pre>`
       : '';
-    const btns = [{ label: '關閉', onClick: closeModal }];
+    const btns = [{ label: silent ? '稍後再說' : '關閉', onClick: closeModal }];
+    if (silent) {
+      btns.unshift({
+        label: '跳過此版本',
+        onClick: () => {
+          try { localStorage.setItem(SKIP_UPDATE_KEY, info.latest_version); } catch (e) {}
+          logLine(`已跳過 v${info.latest_version}，之後可按「檢查更新」手動更新。`);
+          closeModal();
+        }
+      });
+    }
     if (info.release_url) {
       btns.unshift({ label: '開啟 GitHub 發布頁', onClick: () => POST('open-release-page', { url: info.release_url }) });
     }
@@ -2095,7 +2115,7 @@ async function openUpdateModal(silent = false) {
         }
       });
     }
-    showModal('檢查軟體更新', statusHtml + notesHtml, btns);
+    showModal(silent ? '有新版本可以更新' : '檢查軟體更新', statusHtml + notesHtml, btns);
   } catch (err) {
     if (!silent) alert('檢查更新失敗：' + err.message);
   }

@@ -3,6 +3,8 @@
 - **修復 XXMI / WWMI 偵測誤報「尚未安裝 WWMI」問題**（`src/wwmi_loader.rs`、`src/gui.rs`、`ui/index.html`）：
   - 修正「已透過 XXMI 安裝好 WWMI 但尚未開過一次遊戲、因此 `WWMI\d3d11.dll` 尚未複製過去，或改過 XXMI `importer_folder`（如 `E:\XXMI\XXMI Launcher` 搭配 `E:\XXMI\WWMI`）／分槽安裝」時誤判未安裝 WWMI 的問題；改為同時偵測 `importer_folder`、相鄰／`%APPDATA%\XXMI Launcher`、`XXMI\d3d11.dll` 與 `3dmloader.dll`。
   - 擴充 `C:\` ～ `Z:\` 全磁碟自動掃描常見 XXMI 安裝路徑；「手動選 XXMI / WWMI 資料夾…」現在支援直接選取父層（如 `E:\XXMI`）、`XXMI Launcher`、子目錄（`Resources\Bin`）、獨立 `WWMI` 或 `WWMI\Mods` 並同步更新設定，且將檢測細節寫入 `wai.log`。
+  - 修正找 Launcher 時會借用 `%LOCALAPPDATA%\Programs\XXMI Launcher` 的執行檔，導致不存在的候選路徑被當成 XXMI 根目錄、WWMI 因而在錯誤位置被判定未安裝的問題；現在只在候選根目錄本身找 Launcher。
+- **啟動時發現新版會主動詢問是否更新**（`ui/index.html`）：GitHub 上有較新的發布時，啟動後跳出對話框，可選「一鍵下載並自動更新重啟」「開啟 GitHub 發布頁」「跳過此版本」或「稍後再說」。跳過的版本不再於啟動時詢問，仍可從「檢查更新」手動更新。
 - **完整打包使用說明書與 AI 輔助排錯手冊**：發布包內附詳細化 `使用說明.txt`（含 `v1.2.1` 全功能、完整快捷鍵詳表與 `wai.log` 說明）與 [AI排錯與架構指南.md](docs/AI排錯與架構指南.md)。
 
 ## 1.2.0（2026-12-15）
