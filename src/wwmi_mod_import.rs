@@ -1196,7 +1196,7 @@ fn build_vg_to_skeleton_map(
             }
         }
     } else if let Some(gdir) = game_dir.filter(|d| d.is_dir()) {
-        if let Ok(cands) = discover_pak_characters(gdir, skeleton_dir, &[], None) {
+        if let Ok(cands) = discover_pak_characters(gdir, skeleton_dir, &[], None, &|_| {}) {
             let hit = cands.into_iter().find(|c| {
                 c.char_id == base_char_id
                     || (base_char_id == "yangyang" && c.char_id == "yangyang_fmodel")

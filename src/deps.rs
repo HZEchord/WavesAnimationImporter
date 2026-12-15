@@ -497,6 +497,27 @@ pub fn steam_libraries(vdf_text: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Finds the "Wuthering Waves Game" folder from any nearby level the user may have picked:
+/// the folder itself, the launcher folder around it, or a folder inside it.
+pub fn game_root_of(picked: &Path) -> Option<PathBuf> {
+    let is_root = |p: &Path| {
+        p.join("Client").join("Content").join("Paks").is_dir() || p.join(GAME_EXE_REL).is_file()
+    };
+    if is_root(picked) {
+        return Some(picked.to_path_buf());
+    }
+    let nested = picked.join("Wuthering Waves Game");
+    if is_root(&nested) {
+        return Some(nested);
+    }
+    picked
+        .ancestors()
+        .skip(1)
+        .take(5)
+        .find(|p| is_root(p))
+        .map(Path::to_path_buf)
+}
+
 pub fn find_game(extra: &[PathBuf], xxmi_hint: Option<&Path>) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = extra.to_vec();
     if let Some(hint) = xxmi_hint {
@@ -1080,6 +1101,19 @@ pub fn apply_self_update(info: &AppUpdateInfo, progress: &dyn Fn(&str)) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_root_is_found_from_any_nearby_level() {
+        let base = std::env::temp_dir().join(format!("wai_game_root_{}", std::process::id()));
+        let game = base.join("Wuthering Waves").join("Wuthering Waves Game");
+        let paks = game.join("Client").join("Content").join("Paks");
+        fs::create_dir_all(&paks).unwrap();
+        for picked in [game.clone(), base.join("Wuthering Waves"), game.join("Client"), paks] {
+            assert_eq!(game_root_of(&picked), Some(game.clone()), "{}", picked.display());
+        }
+        assert_eq!(game_root_of(&base), None);
+        fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn release_page_url_is_restricted_to_own_repo() {

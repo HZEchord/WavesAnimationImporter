@@ -80,6 +80,8 @@ fn main() {
         ("skeletons/yangyang_bone_map.colliders.json", "yangyang_bone_map.colliders.json.gz"),
         ("skeletons/yangyang_bone_map.props.json", "yangyang_bone_map.props.json.gz"),
         ("ui/index.html", "index.html.gz"),
+        ("ui/i18n.js", "i18n.js.gz"),
+        ("ui/i18n_messages.js", "i18n_messages.js.gz"),
     ];
 
     for (src, dst) in assets {

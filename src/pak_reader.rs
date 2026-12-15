@@ -467,6 +467,42 @@ pub fn load_wuwa_aes_keys(
 // ==============================================================================
 // 2. Kuro UE 4.26 Pak v12 Reader & DirectoryAssetStore
 // ==============================================================================
+/// Takes `n` bytes at `*pos`. A damaged pak (or a wrong key) yields arbitrary offsets, and the
+/// release build aborts on panic, so index parsing must never slice unchecked.
+fn take<'a>(buf: &'a [u8], pos: &mut usize, n: usize) -> Result<&'a [u8]> {
+    let end = pos
+        .checked_add(n)
+        .filter(|&e| e <= buf.len())
+        .context("unexpected end of pak index")?;
+    let out = &buf[*pos..end];
+    *pos = end;
+    Ok(out)
+}
+
+fn take_i32(buf: &[u8], pos: &mut usize) -> Result<i32> {
+    Ok(i32::from_le_bytes(take(buf, pos, 4)?.try_into().unwrap()))
+}
+
+fn take_i64(buf: &[u8], pos: &mut usize) -> Result<i64> {
+    Ok(i64::from_le_bytes(take(buf, pos, 8)?.try_into().unwrap()))
+}
+
+fn take_len(buf: &[u8], pos: &mut usize) -> Result<usize> {
+    usize::try_from(take_i32(buf, pos)?).context("negative length in pak index")
+}
+
+/// Reads `size` bytes at `off`, refusing ranges outside the file before allocating.
+fn read_file_range(f: &mut File, fsize: u64, off: i64, size: i64) -> Result<Vec<u8>> {
+    let (o, n) = (u64::try_from(off)?, u64::try_from(size)?);
+    if o.checked_add(n).map_or(true, |end| end > fsize) {
+        bail!("pak index range is outside the file");
+    }
+    f.seek(SeekFrom::Start(o))?;
+    let mut out = vec![0u8; n as usize];
+    f.read_exact(&mut out)?;
+    Ok(out)
+}
+
 fn read_fstring_buf(buf: &[u8], mut pos: usize) -> Result<(String, usize)> {
     if pos + 4 > buf.len() {
         bail!("unexpected EOF reading FString length");
@@ -477,8 +513,7 @@ fn read_fstring_buf(buf: &[u8], mut pos: usize) -> Result<(String, usize)> {
         return Ok((String::new(), pos));
     }
     if length < 0 {
-        let n = (-length) as usize;
-        let byte_len = n * 2;
+        let byte_len = length.unsigned_abs() as usize * 2;
         if pos + byte_len > buf.len() {
             bail!("unexpected EOF reading UTF-16 FString");
         }
@@ -644,7 +679,22 @@ struct PakIndexRecord {
     eoff: usize,
 }
 
+/// What happened while opening the game's paks; explains an empty character list.
+#[derive(Debug, Clone, Default)]
+pub struct PakScan {
+    pub total: usize,
+    pub mounted: usize,
+    pub missing_key: usize,
+    pub failed: usize,
+}
+
+enum PakMount {
+    Mounted,
+    MissingKey,
+}
+
 pub struct KuroPakStore {
+    pub scan: PakScan,
     pub game_dir: PathBuf,
     pub skeleton_dir: PathBuf,
     pub tools_dir: PathBuf,
@@ -674,6 +724,7 @@ impl KuroPakStore {
             .unwrap_or_else(|| skeleton_dir.parent().unwrap_or(skeleton_dir).join("userdata").join("bin"));
         let (main_key, dyn_keys) = load_wuwa_aes_keys(skeleton_dir, user_keys_json);
         let mut store = Self {
+            scan: PakScan::default(),
             game_dir: game_dir.to_path_buf(),
             skeleton_dir: skeleton_dir.to_path_buf(),
             tools_dir: tdir,
@@ -750,21 +801,81 @@ impl KuroPakStore {
             .filter(|p| !self.mounted_paks.contains(p))
             .collect();
         if paks.is_empty() {
+            crate::diag::warn(
+                "PAK",
+                &format!("找不到任何 .pak 檔案：{}", self.game_dir.display()),
+            );
             return Ok(());
         }
-        progress(&format!("掃描鳴潮遊戲封包索引（共 {} 個 .pak）…", paks.len()));
-        for pak_path in paks {
-            let _ = self.mount_single_pak(&pak_path);
+        let total = paks.len();
+        progress(&format!("掃描鳴潮遊戲封包索引（共 {total} 個 .pak）…"));
+        self.scan.total += total;
+        let mut last_report = std::time::Instant::now();
+        for (i, pak_path) in paks.into_iter().enumerate() {
+            if last_report.elapsed().as_secs() >= 2 {
+                progress(&format!("讀取遊戲封包索引 {i}/{total}…"));
+                last_report = std::time::Instant::now();
+            }
+            match self.mount_single_pak(&pak_path, progress) {
+                Ok(PakMount::Mounted) => self.scan.mounted += 1,
+                Ok(PakMount::MissingKey) => self.scan.missing_key += 1,
+                Err(e) => {
+                    self.scan.failed += 1;
+                    if self.scan.failed <= 20 {
+                        crate::diag::warn(
+                            "PAK",
+                            &format!("讀取封包失敗：{}：{e:#}", pak_path.display()),
+                        );
+                    }
+                }
+            }
             self.mounted_paks.insert(pak_path);
+        }
+        crate::diag::info(
+            "PAK",
+            &format!(
+                "封包掃描結果：game_dir={} total={} mounted={} missing_key={} failed={} files={}",
+                self.game_dir.display(),
+                self.scan.total,
+                self.scan.mounted,
+                self.scan.missing_key,
+                self.scan.failed,
+                self.index.len()
+            ),
+        );
+        Ok(())
+    }
+
+    /// The reason why no character could be read, with the next step for the player.
+    fn nothing_found_error(&self) -> anyhow::Error {
+        if self.scan.total == 0 {
+            return anyhow!(
+                "在這個位置找不到遊戲封包（.pak）：{}\n請到「物理與系統設定」把遊戲位置指定為「Wuthering Waves Game」資料夾，並確認遊戲已下載完成。",
+                self.game_dir.display()
+            );
+        }
+        anyhow!(
+            "遊戲封包裡沒有讀到任何角色（共 {} 個 .pak：成功 {}、缺少金鑰 {}、讀取失敗 {}）。\n請先到「物理與系統設定」同步最新金鑰；仍然不行時，用遊戲啟動器修復遊戲檔案。",
+            self.scan.total,
+            self.scan.mounted,
+            self.scan.missing_key,
+            self.scan.failed
+        )
+    }
+
+    /// Fails with an explanation when none of the game's character files could be indexed.
+    pub fn require_characters(&self) -> Result<()> {
+        if self.index.is_empty() {
+            return Err(self.nothing_found_error());
         }
         Ok(())
     }
 
-    fn mount_single_pak(&mut self, pak_path: &Path) -> Result<()> {
+    fn mount_single_pak(&mut self, pak_path: &Path, progress: &dyn Fn(&str)) -> Result<PakMount> {
         let mut f = File::open(pak_path)?;
         let fsize = f.seek(SeekFrom::End(0))?;
         if fsize < 256 {
-            return Ok(());
+            bail!("file is too small to be a pak ({fsize} bytes)");
         }
         let tail_len = fsize.min(512) as usize;
         f.seek(SeekFrom::End(-(tail_len as i64)))?;
@@ -773,10 +884,10 @@ impl KuroPakStore {
 
         let magic = PAK_MAGIC.to_le_bytes();
         let Some(idx) = tail.windows(4).rposition(|w| w == magic) else {
-            return Ok(());
+            bail!("pak footer not found (incomplete or damaged file)");
         };
         if idx < 17 || idx + 24 > tail.len() {
-            return Ok(());
+            bail!("pak footer is damaged");
         }
 
         let mut guid_hex = String::with_capacity(32);
@@ -822,6 +933,7 @@ impl KuroPakStore {
                     target_json.display()
                 ),
             );
+            progress("遊戲有新的封包金鑰，正在連線同步…");
             match deps::refresh_wuwa_keys(&target_json) {
                 Ok(_) => {
                     let (mk, dk) = load_wuwa_aes_keys(&self.skeleton_dir, Some(&target_json));
@@ -846,12 +958,10 @@ impl KuroPakStore {
                     pak_path.display()
                 ),
             );
-            return Ok(());
+            return Ok(PakMount::MissingKey);
         }
 
-        f.seek(SeekFrom::Start(index_off as u64))?;
-        let mut raw_idx_disk = vec![0u8; index_size as usize];
-        f.read_exact(&mut raw_idx_disk)?;
+        let raw_idx_disk = read_file_range(&mut f, fsize, index_off, index_size)?;
         let raw_idx = if enc_index {
             self.aes.decrypt(key.as_deref().unwrap(), &raw_idx_disk)?
         } else {
@@ -859,32 +969,28 @@ impl KuroPakStore {
         };
 
         let (mount, mut p) = read_fstring_buf(&raw_idx, 0)?;
-        p += 12; // num_ent(4) + seed(8)
-        let has_ph = i32::from_le_bytes(raw_idx[p..p + 4].try_into().unwrap());
-        p += 4 + if has_ph != 0 { 36 } else { 0 };
-        let has_fd = i32::from_le_bytes(raw_idx[p..p + 4].try_into().unwrap());
-        p += 4;
-        if has_fd == 0 {
-            return Ok(());
+        take(&raw_idx, &mut p, 12)?; // num_ent(4) + seed(8)
+        if take_i32(&raw_idx, &mut p)? != 0 {
+            take(&raw_idx, &mut p, 36)?;
         }
-        let fd_off = i64::from_le_bytes(raw_idx[p..p + 8].try_into().unwrap());
-        let fd_size = i64::from_le_bytes(raw_idx[p + 8..p + 16].try_into().unwrap());
-        p += 36;
-        let enc_sz = i32::from_le_bytes(raw_idx[p..p + 4].try_into().unwrap()) as usize;
-        p += 4;
-        let encoded_entries = Arc::new(raw_idx[p..p + enc_sz].to_vec());
+        if take_i32(&raw_idx, &mut p)? == 0 {
+            return Ok(PakMount::Mounted);
+        }
+        let fd_off = take_i64(&raw_idx, &mut p)?;
+        let fd_size = take_i64(&raw_idx, &mut p)?;
+        take(&raw_idx, &mut p, 20)?; // hash
+        let enc_sz = take_len(&raw_idx, &mut p)?;
+        let encoded_entries = Arc::new(take(&raw_idx, &mut p, enc_sz)?.to_vec());
 
-        f.seek(SeekFrom::Start(fd_off as u64))?;
-        let mut fd_disk = vec![0u8; fd_size as usize];
-        f.read_exact(&mut fd_disk)?;
+        let fd_disk = read_file_range(&mut f, fsize, fd_off, fd_size)?;
         let fd_raw = if enc_index {
             self.aes.decrypt(key.as_deref().unwrap(), &fd_disk)?
         } else {
             fd_disk
         };
 
-        let dcount = i32::from_le_bytes(fd_raw[0..4].try_into().unwrap()) as usize;
-        let mut dp = 4usize;
+        let mut dp = 0usize;
+        let dcount = take_len(&fd_raw, &mut dp)?;
         let mclean = mount
             .replace('\\', "/")
             .trim_start_matches(['.', '/'])
@@ -895,8 +1001,7 @@ impl KuroPakStore {
         for _ in 0..dcount {
             let (dname, next_dp) = read_fstring_buf(&fd_raw, dp)?;
             dp = next_dp;
-            let fc = i32::from_le_bytes(fd_raw[dp..dp + 4].try_into().unwrap()) as usize;
-            dp += 4;
+            let fc = take_len(&fd_raw, &mut dp)?;
             let dclean = dname.replace('\\', "/");
             let dclean_trim = dclean.trim_start_matches('/');
             let fdir = format!("{mclean_trim}/{dclean_trim}")
@@ -904,16 +1009,18 @@ impl KuroPakStore {
                 .to_string();
             if !filter_trim.is_empty() && !fdir.to_ascii_lowercase().starts_with(filter_trim) {
                 for _ in 0..fc {
-                    let sl = i32::from_le_bytes(fd_raw[dp..dp + 4].try_into().unwrap());
-                    dp += 4 + if sl >= 0 { sl as usize } else { (-sl) as usize * 2 } + 4;
+                    let sl = take_i32(&fd_raw, &mut dp)?;
+                    let chars = sl.unsigned_abs() as usize;
+                    take(&fd_raw, &mut dp, if sl >= 0 { chars } else { chars * 2 })?;
+                    take(&fd_raw, &mut dp, 4)?;
                 }
                 continue;
             }
             for _ in 0..fc {
                 let (fn_str, next_dp2) = read_fstring_buf(&fd_raw, dp)?;
                 dp = next_dp2;
-                let eoff = i32::from_le_bytes(fd_raw[dp..dp + 4].try_into().unwrap()) as usize;
-                dp += 4;
+                // Negative for entries that are not encoded; only read when the file is opened.
+                let eoff = take_i32(&fd_raw, &mut dp)? as usize;
                 let full_vfs = if fdir.is_empty() {
                     fn_str
                 } else {
@@ -932,7 +1039,7 @@ impl KuroPakStore {
                 );
             }
         }
-        Ok(())
+        Ok(PakMount::Mounted)
     }
 
     fn ensure_oodle(&mut self, progress: &dyn Fn(&str)) -> Result<()> {
@@ -2744,7 +2851,7 @@ pub fn ensure_character_morph_buffers(
         return 0;
     };
     let total_verts = (pos_meta.len() / 12) as usize;
-    let Ok(cands) = discover_pak_characters(gdir, skeleton_dir, &[], tools_dir) else {
+    let Ok(cands) = discover_pak_characters(gdir, skeleton_dir, &[], tools_dir, &|_| {}) else {
         return 0;
     };
     let Some(hit) = cands.into_iter().find(|c| c.char_id == char_id) else {
@@ -2844,6 +2951,7 @@ pub fn discover_pak_characters(
     skeleton_dir: &Path,
     existing_custom_ids: &[String],
     tools_dir: Option<&Path>,
+    progress: &dyn Fn(&str),
 ) -> Result<Vec<PakCharacterCandidate>> {
     let store = KuroPakStore::new(
         game_dir,
@@ -2852,9 +2960,13 @@ pub fn discover_pak_characters(
         None,
         false,
         ROLE_PREFIX,
-        &|_| {},
+        progress,
     )?;
-    Ok(discover_store_characters(&store, existing_custom_ids))
+    let found = discover_store_characters(&store, existing_custom_ids);
+    if found.is_empty() {
+        return Err(store.nothing_found_error());
+    }
+    Ok(found)
 }
 
 fn resolve_store_material_textures(
@@ -3238,6 +3350,49 @@ pub fn import_character_from_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Damaged paks must be counted and reported, never crash or look like an empty game.
+    #[test]
+    fn damaged_or_missing_paks_are_explained() {
+        let base = std::env::temp_dir().join(format!("wai_bad_paks_{}", std::process::id()));
+        let paks = base.join("Client").join("Content").join("Paks");
+        fs::create_dir_all(&paks).unwrap();
+        let scan = || {
+            KuroPakStore::new(&base, &base.join("skeletons"), None, None, false, ROLE_PREFIX, &|_| {})
+                .unwrap()
+        };
+        let empty = scan();
+        assert_eq!(empty.scan.total, 0);
+        assert!(empty.require_characters().unwrap_err().to_string().contains("找不到遊戲封包"));
+
+        let write = |name: &str, body: &[u8], off: i64, size: i64| {
+            let mut b = body.to_vec();
+            b.extend([0u8; 17]); // key guid + "index is not encrypted"
+            b.extend(PAK_MAGIC.to_le_bytes());
+            b.extend(12u32.to_le_bytes());
+            b.extend(off.to_le_bytes());
+            b.extend(size.to_le_bytes());
+            b.extend([0u8; 180]);
+            fs::write(paks.join(name), b).unwrap();
+        };
+        fs::write(paks.join("a_tiny.pak"), b"x").unwrap();
+        fs::write(paks.join("b_nofooter.pak"), [7u8; 4096]).unwrap();
+        write("c_huge.pak", &[0; 4096], 0, 1_000_000_000_000_000);
+        write("d_negative.pak", &[0; 4096], -5, 16);
+        write("e_truncated.pak", &[1; 64], 0, 10);
+        // Valid start, then a file table whose length is negative.
+        let mut idx = vec![0u8; 4 + 12 + 4];
+        idx.extend(1i32.to_le_bytes());
+        idx.extend([0u8; 36]);
+        idx.extend((-1i32).to_le_bytes());
+        let len = idx.len() as i64;
+        write("f_badtable.pak", &idx, 0, len);
+
+        let bad = scan();
+        assert_eq!((bad.scan.total, bad.scan.failed, bad.scan.mounted), (6, 6, 0));
+        assert!(bad.require_characters().unwrap_err().to_string().contains("讀取失敗 6"));
+        fs::remove_dir_all(&base).unwrap();
+    }
 
     struct FakeMip {
         sx: i32,

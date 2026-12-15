@@ -16,6 +16,8 @@ const YANGYANG_MAP_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/yangyan
 const YANGYANG_COLLIDERS_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/yangyang_bone_map.colliders.json.gz"));
 const YANGYANG_PROPS_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/yangyang_bone_map.props.json.gz"));
 const UI_INDEX_HTML_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/index.html.gz"));
+const UI_I18N_JS_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n.js.gz"));
+const UI_I18N_MESSAGES_JS_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n_messages.js.gz"));
 
 pub fn decompress_utf8(gz: &[u8]) -> Result<String> {
     let mut decoder = GzDecoder::new(gz);
@@ -48,6 +50,15 @@ pub fn wuwa_keys_json() -> Result<String> {
 
 pub fn ui_index_html() -> Result<String> {
     decompress_utf8(UI_INDEX_HTML_GZ)
+}
+
+/// Scripts referenced by index.html, by request path.
+pub fn ui_script(path: &str) -> Option<Result<String>> {
+    match path {
+        "/i18n.js" => Some(decompress_utf8(UI_I18N_JS_GZ)),
+        "/i18n_messages.js" => Some(decompress_utf8(UI_I18N_MESSAGES_JS_GZ)),
+        _ => None,
+    }
 }
 
 pub fn builtin_skeleton_jsons(id: &str) -> Result<Option<(String, String, String)>> {

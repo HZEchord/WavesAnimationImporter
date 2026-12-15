@@ -865,6 +865,13 @@ pub struct BundleSummary {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Guards characters.json: importing from the game runs without holding the app state.
+static CHARACTERS_FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn lock_characters_file() -> std::sync::MutexGuard<'static, ()> {
+    CHARACTERS_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn write_character_bundle(
     char_id: &str,
     display_name: &str,
@@ -959,6 +966,7 @@ pub fn write_character_bundle(
         serde_json::to_string_pretty(&PropsFile { props: host_props })?.as_bytes(),
     )?;
 
+    let _guard = lock_characters_file();
     let chars_file = skeleton_dir.join("characters.json");
     let mut chars_data: CharactersFile = if chars_file.is_file() {
         serde_json::from_str(&fs::read_to_string(&chars_file)?)?
@@ -1010,6 +1018,7 @@ pub fn switch_character_host(
     skeleton_dir: &Path,
 ) -> Result<CharacterEntry> {
     let host = crate::bake::load_host_by_id(new_host_id, Some(skeleton_dir))?;
+    let _guard = lock_characters_file();
     let chars_file = skeleton_dir.join("characters.json");
     let mut chars_data: CharactersFile = serde_json::from_str(&fs::read_to_string(&chars_file)?)?;
     let pos = chars_data

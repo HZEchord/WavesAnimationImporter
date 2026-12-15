@@ -51,6 +51,7 @@ enum UserEvent {
     HideOverlay,
     SetOverlayCollapsed(bool),
     DragOverlay,
+    SetTitles(String, String),
     PushJs(String),
     BgmKey(BgmKeyEvent),
     ClimaxTick(ClimaxStatus),
@@ -234,7 +235,7 @@ mod win32 {
         fn GetMessageW(lp_msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
     }
 
-    fn build_filter(pairs: &[(&str, &str)]) -> Vec<u16> {
+    fn build_filter(pairs: &[(String, &str)]) -> Vec<u16> {
         let mut w = Vec::new();
         for (label, spec) in pairs {
             w.extend(OsStr::new(label).encode_wide());
@@ -246,7 +247,10 @@ mod win32 {
         w
     }
 
-    pub fn pick_file(kind: &str) -> Option<String> {
+    /// `labels` maps the Chinese dialog strings below to the UI language (see
+    /// `DIALOG_STRINGS` in ui/i18n.js); missing entries stay Chinese.
+    pub fn pick_file(kind: &str, labels: &serde_json::Value) -> Option<String> {
+        let loc = |zh: &str| labels.get(zh).and_then(|v| v.as_str()).unwrap_or(zh).to_string();
         let (title, filters, save, def_ext): (&str, &[(&str, &str)], bool, &str) = match kind {
             "motion" => (
                 "選擇動作檔案 (VMD / FBX / GLB / GLTF)",
@@ -339,8 +343,9 @@ mod win32 {
             let n = def_name.len().min(file_buf.len() - 1);
             file_buf[..n].copy_from_slice(&def_name[..n]);
         }
-        let filter_w = build_filter(filters);
-        let title_w = to_wide_null(title);
+        let filters: Vec<(String, &str)> = filters.iter().map(|(l, spec)| (loc(l), *spec)).collect();
+        let filter_w = build_filter(&filters);
+        let title_w = to_wide_null(&loc(title));
         let def_ext_w = if def_ext.is_empty() {
             Vec::new()
         } else {
@@ -407,7 +412,7 @@ mod win32 {
         let mut display = vec![0u16; 260];
         let mut out_buf = vec![0u16; 4096];
         let title_w = to_wide_null(if title.is_empty() {
-            "選擇資料夾"
+            "WAI"
         } else {
             title
         });
@@ -637,6 +642,18 @@ fn resolve_motion_token_to_clip(
     Ok(None)
 }
 
+/// One entry of `pak-import`: the candidate object exactly as `pak-discover` returned it.
+fn pak_import_target(item: &serde_json::Value) -> Result<(String, String, String)> {
+    let field = |k: &str| {
+        item.get(k)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .with_context(|| format!("pak-import target is missing '{k}'"))
+    };
+    Ok((field("vfs_path")?, field("char_id")?, field("name")?))
+}
+
 fn apply_stage_draft(
     lib: &mut Library,
     body: &serde_json::Value,
@@ -669,7 +686,7 @@ fn apply_stage_draft(
         lib.settings.no_numpad_mode = v;
     }
     if let Some(v) = body.get("language").and_then(|v| v.as_str()) {
-        if matches!(v, "zh-TW" | "en" | "ja") {
+        if matches!(v, "zh-TW" | "zh-CN" | "en" | "ja") {
             lib.settings.language = v.to_string();
         }
     }
@@ -879,12 +896,10 @@ fn handle_api(
         }
         "open-mods" => {
             let mods_dir = {
-                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                st.lib.ensure_mods_dir()?;
                 st.lib.settings.wwmi_mods_dir.clone()
             };
-            if mods_dir.is_empty() {
-                bail!("尚未設定 WWMI\\Mods 資料夾。");
-            }
             win32::open_folder(Path::new(&mods_dir))?;
             Ok(serde_json::json!({ "ok": true }))
         }
@@ -936,6 +951,10 @@ fn handle_api(
         }
         "window-drag" => {
             let _ = proxy.send_event(UserEvent::DragOverlay);
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "window-titles" => {
+            let _ = proxy.send_event(UserEvent::SetTitles(str_req("main")?, str_req("overlay")?));
             Ok(serde_json::json!({ "ok": true }))
         }
         "wwmi-status" => {
@@ -1111,7 +1130,9 @@ fn handle_api(
         "client-log" => {
             let level = str_opt("level").unwrap_or_else(|| "error".to_string());
             let msg = str_opt("message").unwrap_or_default();
-            if level.eq_ignore_ascii_case("warn") {
+            if level.eq_ignore_ascii_case("info") {
+                diag::info("WEBVIEW", &msg);
+            } else if level.eq_ignore_ascii_case("warn") {
                 diag::warn("WEBVIEW", &msg);
             } else {
                 diag::error("WEBVIEW", &msg);
@@ -1120,7 +1141,7 @@ fn handle_api(
         }
         "pick-file" => {
             let kind = str_opt("kind").unwrap_or_default();
-            Ok(serde_json::json!({ "path": win32::pick_file(&kind) }))
+            Ok(serde_json::json!({ "path": win32::pick_file(&kind, body.get("labels").unwrap_or(&serde_json::Value::Null)) }))
         }
         "pick-folder" => {
             let title = str_opt("title").unwrap_or_default();
@@ -1307,8 +1328,12 @@ fn handle_api(
             Ok(serde_json::json!(added))
         }
         "pak-discover" => {
-            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
-            let cands = st.lib.discover_pak_characters()?;
+            let job = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                st.lib.pak_job()?
+            };
+            let p_clone = proxy.clone();
+            let cands = job.discover(&move |m| push_progress(&p_clone, m))?;
             push_progress(
                 proxy,
                 &format!("掃描完成，找到 {} 位遊戲 Pak 角色", cands.len()),
@@ -1316,7 +1341,6 @@ fn handle_api(
             Ok(serde_json::json!(cands))
         }
         "pak-import" => {
-            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
             let targets = body
                 .get("targets")
                 .and_then(|v| v.as_array())
@@ -1324,14 +1348,21 @@ fn handle_api(
                 .clone();
             let host_id = str_opt("host_id").unwrap_or_else(|| "yangyang".to_string());
             let mut items = Vec::new();
-            for item in targets {
-                items.push(serde_json::from_value(item)?);
+            for item in &targets {
+                items.push(pak_import_target(item)?);
             }
             push_progress(proxy, &format!("正在從遊戲 Pak 萃取 {} 位角色…", items.len()));
             let p_clone = proxy.clone();
-            let imported = st
-                .lib
-                .import_pak_characters(&items, &host_id, &move |m| push_progress(&p_clone, m))?;
+            let job = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                st.lib.pak_job()?
+            };
+            let res = job.import(&items, &host_id, &move |m| push_progress(&p_clone, m));
+            {
+                let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                st.lib.reload_characters();
+            }
+            let imported = res?;
             push_progress(proxy, &format!("Pak 角色匯入完成：共 {} 位", imported.len()));
             push_state(proxy);
             Ok(serde_json::json!(imported))
@@ -1493,6 +1524,20 @@ fn handle_api(
                 }
             }
             st.lib.settings = serde_json::from_value(cur)?;
+            if body.get("game_dir").is_some() && !st.lib.settings.game_dir.is_empty() {
+                let picked = PathBuf::from(&st.lib.settings.game_dir);
+                match crate::deps::game_root_of(&picked) {
+                    Some(root) if root != picked => {
+                        st.lib.settings.game_dir = root.to_string_lossy().into_owned();
+                        push_progress(proxy, &format!("遊戲位置已自動修正為：{}", root.display()));
+                    }
+                    Some(_) => {}
+                    None => push_progress(
+                        proxy,
+                        &format!("注意：這個位置沒有《鳴潮》的遊戲檔案：{}", picked.display()),
+                    ),
+                }
+            }
             if st.lib.settings.host_vis_mode == 3 {
                 st.lib.settings.hide_host = true;
             }
@@ -1500,6 +1545,10 @@ fn handle_api(
             st.key_sync.set_no_numpad(st.lib.settings.no_numpad_mode);
             st.lib.save()?;
             st.sync_sfx();
+            if let Some(lang) = body.get("language") {
+                // Keeps the overlay window in the same language as the main window.
+                push_event(proxy, serde_json::json!({ "type": "language", "language": lang }));
+            }
             Ok(serde_json::json!({ "ok": true }))
         }
         "set-bone-offset" => {
@@ -1604,6 +1653,24 @@ fn handle_protocol(
         return;
     }
 
+    if let Some(script) = embedded::ui_script(&path) {
+        match script {
+            Ok(js) => responder.respond(
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "text/javascript; charset=utf-8")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .body(js.into_bytes())
+                    .unwrap(),
+            ),
+            Err(e) => responder.respond(json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({ "error": format!("{e:#}") }),
+            )),
+        }
+        return;
+    }
+
     if path == "/icon.png" || path == "/favicon.ico" {
         responder.respond(
             Response::builder()
@@ -1628,6 +1695,10 @@ fn handle_protocol(
         let body = request.into_body();
         std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
+            // Logged up front too, so a run that hangs or is closed half-way still shows up.
+            if ["pak-", "import-", "apply", "setup-"].iter().any(|p| op.starts_with(p)) {
+                diag::info(&format!("API/{op}"), "start");
+            }
             let res = handle_api(&op, &body, &state, &proxy);
             let ms = t0.elapsed().as_millis();
             match &res {
@@ -1765,6 +1836,10 @@ pub fn run_gui(_args: &[String]) -> Result<()> {
                 UserEvent::DragOverlay => {
                     let _ = overlay_win.drag_window();
                 }
+                UserEvent::SetTitles(main_title, overlay_title) => {
+                    main_win.set_title(&main_title);
+                    overlay_win.set_title(&overlay_title);
+                }
                 UserEvent::PushJs(js) => {
                     eval_on_both(&main_wv, &overlay_wv, &js);
                 }
@@ -1864,4 +1939,24 @@ pub fn run_gui_smoke(with_window: bool) -> Result<serde_json::Value> {
         "state_keys": state_json.as_object().map(|o| o.len()).unwrap_or(0),
         "window_smoke": with_window,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The page sends back what `pak-discover` gave it, so both must agree on the shape.
+    #[test]
+    fn pak_import_accepts_discovered_candidates() {
+        let cand = crate::pak_reader::PakCharacterCandidate {
+            char_id: "chun".into(),
+            name: "椿".into(),
+            vfs_path: "Client/Chun".into(),
+            model_stem: "R2T1ChunMd10011".into(),
+            imported: false,
+        };
+        let target = pak_import_target(&serde_json::to_value(&cand).unwrap()).unwrap();
+        assert_eq!(target, ("Client/Chun".into(), "chun".into(), "椿".into()));
+        assert!(pak_import_target(&serde_json::json!({ "char_id": "chun" })).is_err());
+    }
 }

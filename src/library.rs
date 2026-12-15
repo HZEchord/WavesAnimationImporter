@@ -1,7 +1,7 @@
 use crate::bake::{
     bake_slots_to_mod_ext, load_host_by_id, write_atomic, HostProfile, MAX_SLOTS, MOD_NAME,
 };
-use crate::deps::{app_root_dir, find_game};
+use crate::deps::{app_root_dir, find_game, game_root_of};
 use crate::face_morph::{inspect_character_active_morphs, shared_emotion_presets};
 use crate::fbx::{load_fbx_motion, load_fbx_motions};
 use crate::fmodel_char::{
@@ -211,8 +211,9 @@ fn default_bgm_vol() -> i32 {
 fn default_character() -> String {
     "rover_male".to_string()
 }
+/// "auto": the UI follows the system language until the user picks one.
 fn default_language() -> String {
-    "zh-TW".to_string()
+    "auto".to_string()
 }
 fn default_attach_mode() -> String {
     "auto".to_string()
@@ -273,7 +274,7 @@ impl Default for Settings {
             expr_mouth: 0.0,
             expr_brow: 0.0,
             expr_gaze: 0.0,
-            language: "zh-TW".to_string(),
+            language: default_language(),
             attach_mode: "auto".to_string(),
             attach_offset: [0.0, 0.0, 0.0],
             pair_calibrations: BTreeMap::new(),
@@ -437,6 +438,7 @@ pub fn load_characters(
             dirs.push(d.to_path_buf());
         }
     }
+    let _guard = crate::fmodel_char::lock_characters_file();
     for sdir in dirs {
         let cf = sdir.join("characters.json");
         if !cf.is_file() {
@@ -733,6 +735,62 @@ pub struct Library {
     pub index: LibraryIndex,
     pub pairs: PairsFile,
     pub characters: Vec<CharacterEntry>,
+}
+
+pub struct PakJob {
+    game_dir: PathBuf,
+    skeletons_dir: PathBuf,
+    tools_dir: PathBuf,
+    user_keys: PathBuf,
+    custom_ids: Vec<String>,
+}
+
+impl PakJob {
+    pub fn discover(&self, progress: &dyn Fn(&str)) -> Result<Vec<PakCharacterCandidate>> {
+        discover_pak_characters(
+            &self.game_dir,
+            &self.skeletons_dir,
+            &self.custom_ids,
+            Some(&self.tools_dir),
+            progress,
+        )
+    }
+
+    /// Reload the library's characters afterwards, also when this fails part-way.
+    pub fn import(
+        &self,
+        targets: &[(String, String, String)],
+        host_id: &str,
+        progress: &dyn Fn(&str),
+    ) -> Result<Vec<BundleSummary>> {
+        static RUNNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let Ok(_running) = RUNNING.try_lock() else {
+            bail!("上一次的角色匯入還在進行，請等它完成後再試。");
+        };
+        let mut store = KuroPakStore::new(
+            &self.game_dir,
+            &self.skeletons_dir,
+            Some(&self.tools_dir),
+            Some(&self.user_keys),
+            true,
+            ROLE_PREFIX,
+            progress,
+        )?;
+        store.require_characters()?;
+        let mut out = Vec::new();
+        for (vfs_path, cid, dname) in targets {
+            out.push(import_character_from_store(
+                &mut store,
+                vfs_path,
+                cid,
+                dname,
+                &self.skeletons_dir,
+                host_id,
+                progress,
+            )?);
+        }
+        Ok(out)
+    }
 }
 
 impl Library {
@@ -1034,9 +1092,8 @@ impl Library {
 
     pub fn resolved_game_dir(&self) -> Option<PathBuf> {
         if !self.settings.game_dir.is_empty() {
-            let p = PathBuf::from(&self.settings.game_dir);
-            if p.is_dir() {
-                return Some(p);
+            if let Some(root) = game_root_of(Path::new(&self.settings.game_dir)) {
+                return Some(root);
             }
         }
         let hint = if self.settings.xxmi_root.is_empty() {
@@ -1044,7 +1101,11 @@ impl Library {
         } else {
             Some(Path::new(self.settings.xxmi_root.as_str()))
         };
-        find_game(&[], hint)
+        // Keep a folder without game files as the last resort, so the error can name it.
+        find_game(&[], hint).or_else(|| {
+            Some(PathBuf::from(&self.settings.game_dir))
+                .filter(|p| !self.settings.game_dir.is_empty() && p.is_dir())
+        })
     }
 
     fn ensure_writable_skeleton_seed(&self, base_char_id: Option<&str>) -> Result<()> {
@@ -1125,60 +1186,33 @@ impl Library {
         Ok(())
     }
 
-    pub fn discover_pak_characters(&self) -> Result<Vec<PakCharacterCandidate>> {
-        let gdir = self
+    /// Everything needed to read characters from the game, detached from the library so the
+    /// scan does not block the rest of the app.
+    pub fn pak_job(&self) -> Result<PakJob> {
+        let game_dir = self
             .resolved_game_dir()
             .context("找不到《鳴潮》遊戲資料夾，請先在系統設定指定遊戲位置")?;
-        let custom_ids: Vec<String> = self
-            .characters
-            .iter()
-            .filter(|c| c.custom_mesh)
-            .map(|c| c.id.clone())
-            .collect();
-        discover_pak_characters(
-            &gdir,
-            &self.skeletons_write_dir,
-            &custom_ids,
-            Some(&self.app_root.join("tools")),
-        )
-    }
-
-    pub fn import_pak_characters(
-        &mut self,
-        targets: &[(String, String, String)],
-        host_id: &str,
-        progress: &dyn Fn(&str),
-    ) -> Result<Vec<BundleSummary>> {
-        let gdir = self
-            .resolved_game_dir()
-            .context("找不到《鳴潮》遊戲資料夾，請先在系統設定指定遊戲位置")?;
+        crate::diag::info(
+            "PAK",
+            &format!(
+                "game_dir setting='{}' resolved='{}'",
+                self.settings.game_dir,
+                game_dir.display()
+            ),
+        );
         self.ensure_writable_skeleton_seed(None)?;
-        let tools_dir = self.app_root.join("tools");
-        let user_keys = self.user_keys_path();
-        let mut store = KuroPakStore::new(
-            &gdir,
-            &self.skeletons_write_dir,
-            Some(&tools_dir),
-            Some(&user_keys),
-            true,
-            ROLE_PREFIX,
-            progress,
-        )?;
-        let mut out = Vec::new();
-        for (vfs_path, cid, dname) in targets {
-            let s = import_character_from_store(
-                &mut store,
-                vfs_path,
-                cid,
-                dname,
-                &self.skeletons_write_dir,
-                host_id,
-                progress,
-            )?;
-            out.push(s);
-        }
-        self.reload_characters();
-        Ok(out)
+        Ok(PakJob {
+            game_dir,
+            skeletons_dir: self.skeletons_write_dir.clone(),
+            tools_dir: self.app_root.join("tools"),
+            user_keys: self.user_keys_path(),
+            custom_ids: self
+                .characters
+                .iter()
+                .filter(|c| c.custom_mesh)
+                .map(|c| c.id.clone())
+                .collect(),
+        })
     }
 
     pub fn import_wwmi_mod_character(
@@ -1208,8 +1242,6 @@ impl Library {
             progress,
         )?;
         self.reload_characters();
-        self.settings.character = s.character.id.clone();
-        self.save()?;
         Ok(s)
     }
 
@@ -1231,8 +1263,6 @@ impl Library {
             progress,
         )?;
         self.reload_characters();
-        self.settings.character = char_id.to_string();
-        self.save()?;
         Ok(s)
     }
 
@@ -2467,12 +2497,28 @@ impl Library {
         hashes
     }
 
-    pub fn apply(&mut self, clip_id: &str) -> Result<(ApplySummary, PathBuf)> {
-        if self.settings.wwmi_mods_dir.is_empty()
-            || !Path::new(&self.settings.wwmi_mods_dir).is_dir()
-        {
-            bail!("還沒指定有效的水鳴／WWMI Mods 資料夾");
+    /// Makes sure there is a usable Mods folder. The status bar shows the detected one, so
+    /// when nothing is configured that same folder is adopted here; and WWMI creates `Mods`
+    /// late, so it is created when only the folder itself is missing. A configured folder
+    /// that points somewhere else is never replaced.
+    pub fn ensure_mods_dir(&mut self) -> Result<()> {
+        let cur = self.settings.wwmi_mods_dir.clone();
+        if !cur.is_empty() && Path::new(&cur).is_dir() {
+            return Ok(());
         }
+        let st = crate::wwmi_loader::inspect_wwmi_status(&cur, &self.settings.xxmi_root);
+        let same = Path::new(&st.mods_dir) == Path::new(&cur);
+        if st.ready && !st.mods_dir.is_empty() && (cur.is_empty() || same) {
+            fs::create_dir_all(&st.mods_dir)
+                .with_context(|| format!("failed to create {}", st.mods_dir))?;
+            self.settings.wwmi_mods_dir = st.mods_dir;
+            return self.save();
+        }
+        bail!("還沒指定有效的 WWMI Mods 資料夾");
+    }
+
+    pub fn apply(&mut self, clip_id: &str) -> Result<(ApplySummary, PathBuf)> {
+        self.ensure_mods_dir()?;
         let char_id = self.get_entry(clip_id)?.character.clone();
         if self.slot_of(clip_id) == 0 {
             self.set_slot(&char_id, 1, Some(clip_id))?;
@@ -2485,11 +2531,7 @@ impl Library {
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.settings.character)
             .to_string();
-        if self.settings.wwmi_mods_dir.is_empty()
-            || !Path::new(&self.settings.wwmi_mods_dir).is_dir()
-        {
-            bail!("還沒指定有效的 WWMI Mods 資料夾");
-        }
+        self.ensure_mods_dir()?;
         let mods_dir = PathBuf::from(&self.settings.wwmi_mods_dir);
         let char_entry = self
             .character_by_id(&cid)
@@ -2855,11 +2897,7 @@ impl Library {
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.settings.character)
             .to_string();
-        if self.settings.wwmi_mods_dir.is_empty()
-            || !Path::new(&self.settings.wwmi_mods_dir).is_dir()
-        {
-            bail!("還沒指定有效的 WWMI Mods 資料夾");
-        }
+        self.ensure_mods_dir()?;
         let mods_dir = PathBuf::from(&self.settings.wwmi_mods_dir);
         let mod_name = self
             .character_by_id(&cid)

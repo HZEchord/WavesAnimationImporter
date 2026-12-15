@@ -322,7 +322,7 @@ pub fn inspect_wwmi_status(mods_dir: &str, configured_root: &str) -> WwmiStatus 
             unsafe_mode: false,
             live_buffer_dll: false,
             active_mods: Vec::new(),
-            summary: "還沒有 XXMI Launcher。按右邊的「首次設定…」可以自動下載。".to_string(),
+            summary: "還沒有 XXMI Launcher。按左邊的「首次設定精靈…」可以自動下載。".to_string(),
             diagnostic_hint: "未能自動找到 XXMI Launcher，請按「手動選 XXMI / WWMI 資料夾…」指定位置。".to_string(),
         };
     };
@@ -524,7 +524,7 @@ pub fn inspect_wwmi_status(mods_dir: &str, configured_root: &str) -> WwmiStatus 
     let summary = if ready {
         format!("載入器就緒（{ver_tag}{live_tag}{mod_tag}）")
     } else {
-        "已找到 XXMI Launcher，但尚未偵測到 WWMI（請按「首次設定…」檢查或手動選取 WWMI 資料夾）。"
+        "已找到 XXMI Launcher，但尚未偵測到 WWMI（請按「首次設定精靈…」檢查或手動選取 WWMI 資料夾）。"
             .to_string()
     };
 
@@ -603,8 +603,12 @@ pub fn spawn_detached(exe: &Path, args: &[&str]) -> Result<()> {
 
 pub fn launch_game_with_wwmi(mods_dir: &str, configured_root: &str) -> Result<String> {
     let st = inspect_wwmi_status(mods_dir, configured_root);
-    if !st.ready || st.launcher_exe.is_empty() {
+    if !st.ready {
         bail!("{}", st.summary);
+    }
+    if st.launcher_exe.is_empty() {
+        // WWMI alone (e.g. only the WWMI folder was picked) is "ready" but cannot launch.
+        bail!("未能自動找到 XXMI Launcher，請按「手動選 XXMI / WWMI 資料夾…」指定位置。");
     }
     spawn_detached(Path::new(&st.launcher_exe), &["--nogui", "--xxmi", "WWMI"])?;
     Ok(format!(

@@ -805,7 +805,7 @@ fn cmd_pak_discover(args: &[String]) -> Result<()> {
     let app_root = library::resolve_default_app_root();
     let sdir = skel_dir.unwrap_or_else(|| app_root.join("skeletons"));
     let tdir = tools_dir.or_else(|| Some(app_root.join("tools")));
-    let list = pak_reader::discover_pak_characters(&gdir, &sdir, &[], tdir.as_deref())?;
+    let list = pak_reader::discover_pak_characters(&gdir, &sdir, &[], tdir.as_deref(), &|_| {})?;
     println!("{}", serde_json::to_string_pretty(&list)?);
     Ok(())
 }
@@ -1119,7 +1119,7 @@ fn cmd_library_cmd(args: &[String]) -> Result<()> {
                 eprintln!("{m}")
             })?)
         }
-        "pak-discover" => serde_json::json!(lib.discover_pak_characters()?),
+        "pak-discover" => serde_json::json!(lib.pak_job()?.discover(&|_| {})?),
         "rename-clip" => {
             let new_name = lib.rename_clip(
                 &str_arg("clip_id").context("clip_id required")?,
