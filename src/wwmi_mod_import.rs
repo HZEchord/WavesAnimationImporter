@@ -1950,3 +1950,136 @@ pub fn import_wwmi_mod(
         copied_dds.len(),
     )
 }
+
+pub fn import_host_from_wwmi_mod(
+    mod_source: &Path,
+    host_id_in: Option<&str>,
+    display_name_in: Option<&str>,
+    skeletons_write_dir: &Path,
+) -> Result<serde_json::Value> {
+    let mut _tmp_guard = TempDirGuard(None);
+    let is_zip = mod_source.is_file()
+        && mod_source
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|e| e.eq_ignore_ascii_case("zip"))
+            .unwrap_or(false);
+    let mod_root = if is_zip {
+        let tmp = std::env::temp_dir().join(format!(
+            "wwai_host_mod_{}_{}",
+            std::process::id(),
+            slugify(
+                mod_source
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("host")
+            )
+        ));
+        if tmp.exists() {
+            let _ = fs::remove_dir_all(&tmp);
+        }
+        fs::create_dir_all(&tmp)?;
+        safe_extract(mod_source, &tmp)?;
+        _tmp_guard = TempDirGuard(Some(tmp.clone()));
+        tmp
+    } else if mod_source.is_dir() {
+        mod_source.to_path_buf()
+    } else {
+        bail!("找不到 WWMI 外觀資料夾或壓縮包：{}", mod_source.display());
+    };
+
+    let parsed = parse_wwmi_mod_folder(&mod_root, None)?;
+    if parsed.draws.is_empty() {
+        bail!("該 WWMI Mod 找不到繪製區段（TextureOverrideComponent / drawindexed）");
+    }
+
+    let mod_label = mod_source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("custom_host");
+    let host_id = host_id_in
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(slugify)
+        .unwrap_or_else(|| format!("host_{}", slugify(mod_label)));
+    let display_name = display_name_in
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("{mod_label}（自訂場上宿主）"));
+
+    let mut vb0_hash = String::new();
+    let mut cb_hash = "f02baf77".to_string();
+    let re_comp_sec = Regex::new(r"(?i)^\[TextureOverride(?:Component\d+|ShapeKey.*)\]").unwrap();
+    for ini_p in find_mod_ini_files(&mod_root) {
+        let txt = String::from_utf8_lossy(&fs::read(&ini_p)?).into_owned();
+        let mut cur_sec = String::new();
+        for line in txt.lines() {
+            let t = line.trim();
+            if t.starts_with('[') && t.ends_with(']') {
+                cur_sec = t.to_string();
+            } else if let Some((k, v)) = t.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("hash") {
+                    let hv = v.trim().to_string();
+                    if cur_sec.to_ascii_lowercase().contains("component") && vb0_hash.is_empty() {
+                        vb0_hash = hv;
+                    } else if re_comp_sec.is_match(&cur_sec) && cur_sec.to_ascii_lowercase().contains("shapekey") {
+                        cb_hash = hv;
+                    }
+                }
+            }
+        }
+    }
+    if vb0_hash.is_empty() {
+        bail!("WWMI Mod 的 mod.ini 內找不到角色網格雜湊（[TextureOverrideComponent*] hash = ...）");
+    }
+
+    let blend_stride = parsed
+        .buffers
+        .get("blend")
+        .map(|b| if b.stride >= 16 { 16 } else { 8 })
+        .unwrap_or(8);
+
+    let mut sections_json = Vec::new();
+    for (idx, d) in parsed.draws.iter().enumerate() {
+        let kind = classify_primitive(&d.mesh_label, 0);
+        let fi = if d.match_first_index >= 0 {
+            d.match_first_index as usize
+        } else {
+            d.first_index
+        };
+        sections_json.push(serde_json::json!({
+            "section": idx,
+            "kind": kind,
+            "material": if d.mesh_label.is_empty() { format!("Component{idx}") } else { d.mesh_label.clone() },
+            "first_index": fi,
+            "index_count": d.index_count,
+            "textures": []
+        }));
+    }
+
+    fs::create_dir_all(skeletons_write_dir)?;
+    let hosts_path = skeletons_write_dir.join("hosts.json");
+    let mut hosts_doc: serde_json::Value = if hosts_path.is_file() {
+        serde_json::from_str(&fs::read_to_string(&hosts_path)?)?
+    } else {
+        serde_json::from_str(&crate::embedded::hosts_json()?)?
+    };
+    if hosts_doc.get("hosts").and_then(|v| v.as_object()).is_none() {
+        hosts_doc = serde_json::json!({ "default_host": "yangyang", "hosts": {} });
+    }
+    let entry = serde_json::json!({
+        "id": host_id,
+        "name": display_name,
+        "vb0_hash": vb0_hash,
+        "cb_hash": cb_hash,
+        "blend_stride": blend_stride,
+        "skip_vb0_hashes": [],
+        "props": [],
+        "shared_textures": {},
+        "sections": sections_json,
+    });
+    hosts_doc["hosts"][&host_id] = entry.clone();
+    crate::bake::write_atomic(&hosts_path, serde_json::to_string_pretty(&hosts_doc)?.as_bytes())?;
+    Ok(entry)
+}

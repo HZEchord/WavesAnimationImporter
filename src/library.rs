@@ -1,14 +1,21 @@
 use crate::bake::{
-    bake_slots_to_mod, load_host_by_id, write_atomic, HostProfile, MAX_SLOTS, MOD_NAME,
+    bake_slots_to_mod_ext, load_host_by_id, write_atomic, HostProfile, MAX_SLOTS, MOD_NAME,
 };
 use crate::deps::{app_root_dir, find_game};
+use crate::face_morph::{inspect_character_active_morphs, shared_emotion_presets};
 use crate::fbx::{load_fbx_motion, load_fbx_motions};
 use crate::fmodel_char::{
     discover_fmodel_exports, import_fmodel_glb, switch_character_host, BundleSummary,
     CharacterEntry, CharactersFile, PART_KINDS,
 };
+use crate::gltf_anim::load_gltf_motions;
 use crate::group_bake::{
-    add_partners, write_spawn_config_ext, LiveStageOptions, PartnerMode, PartnerSpec, MAX_PARTNERS,
+    add_partners_ext, write_spawn_config_ext, LiveStageOptions, PartnerMode, PartnerSpec,
+    MAX_PARTNERS,
+};
+use crate::interaction::{
+    analyze_pair_contact_and_apply_mouth, ensure_sounds_folders, ContactAnalysis,
+    InteractionAudioConfig,
 };
 use crate::live_bridge::clean_live_buffers;
 use crate::paired::{
@@ -22,7 +29,7 @@ use crate::pak_reader::{
 use crate::retarget::{leg_height_scale, retarget, MotionSource, RetargetOptions};
 use crate::skeleton::{Clip, SectionDef, Skeleton, FORMAT_NAME};
 use crate::vmd::VmdMotion;
-use crate::wwmi_mod_import::{guess_base_character, import_wwmi_mod};
+use crate::wwmi_mod_import::{guess_base_character, import_host_from_wwmi_mod, import_wwmi_mod};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -71,6 +78,22 @@ fn default_mode() -> String {
     "spawn".to_string()
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct PairCalibration {
+    #[serde(default)]
+    pub right: f64,
+    #[serde(default = "default_forward")]
+    pub forward: f64,
+    #[serde(default)]
+    pub up: f64,
+    #[serde(default = "default_yaw")]
+    pub yaw: f64,
+    #[serde(default)]
+    pub contact_offset: [f64; 3],
+    #[serde(default)]
+    pub attach_offset: [f64; 3],
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Settings {
     #[serde(default)]
@@ -99,6 +122,8 @@ pub struct Settings {
     pub spawn_enabled: bool,
     #[serde(default)]
     pub hide_host: bool,
+    #[serde(default)]
+    pub host_vis_mode: u8,
     #[serde(default)]
     pub paired_1to1: bool,
     #[serde(default)]
@@ -139,6 +164,40 @@ pub struct Settings {
     pub expr_brow: f64,
     #[serde(default)]
     pub expr_gaze: f64,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default = "default_attach_mode")]
+    pub attach_mode: String,
+    #[serde(default)]
+    pub attach_offset: [f64; 3],
+    #[serde(default)]
+    pub pair_calibrations: BTreeMap<String, PairCalibration>,
+    #[serde(default)]
+    pub bone_rot_offsets: BTreeMap<String, BTreeMap<String, [f64; 3]>>,
+    #[serde(default)]
+    pub climax_auto_link: bool,
+    #[serde(default)]
+    pub climax_without_contact: bool,
+    #[serde(default = "default_climax_set")]
+    pub climax_expr_set: usize,
+    #[serde(default = "default_climax_thresh")]
+    pub climax_threshold: f64,
+    #[serde(default = "default_true")]
+    pub show_climax_bar: bool,
+    #[serde(default)]
+    pub liquid_enabled: bool,
+    #[serde(default)]
+    pub audio_link_enabled: bool,
+    #[serde(default = "default_sfx_vol")]
+    pub sfx_impact_vol: i32,
+    #[serde(default = "default_sfx_vol")]
+    pub sfx_oral_vol: i32,
+    #[serde(default = "default_climax_vol")]
+    pub sfx_climax_vol: i32,
+    #[serde(default = "default_voice_mode")]
+    pub voice_mode: String,
+    #[serde(default = "default_voice_vol")]
+    pub voice_vol: i32,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -151,6 +210,30 @@ fn default_bgm_vol() -> i32 {
 }
 fn default_character() -> String {
     "rover_male".to_string()
+}
+fn default_language() -> String {
+    "zh-TW".to_string()
+}
+fn default_attach_mode() -> String {
+    "auto".to_string()
+}
+fn default_climax_set() -> usize {
+    1
+}
+fn default_climax_thresh() -> f64 {
+    1.0
+}
+fn default_sfx_vol() -> i32 {
+    70
+}
+fn default_climax_vol() -> i32 {
+    80
+}
+fn default_voice_mode() -> String {
+    "off".to_string()
+}
+fn default_voice_vol() -> i32 {
+    75
 }
 
 impl Default for Settings {
@@ -169,6 +252,7 @@ impl Default for Settings {
             compact_buffers: true,
             spawn_enabled: true,
             hide_host: false,
+            host_vis_mode: 0,
             paired_1to1: false,
             contact_offset: [0.0, 0.0, 0.0],
             bgm_map: BTreeMap::new(),
@@ -189,6 +273,23 @@ impl Default for Settings {
             expr_mouth: 0.0,
             expr_brow: 0.0,
             expr_gaze: 0.0,
+            language: "zh-TW".to_string(),
+            attach_mode: "auto".to_string(),
+            attach_offset: [0.0, 0.0, 0.0],
+            pair_calibrations: BTreeMap::new(),
+            bone_rot_offsets: BTreeMap::new(),
+            climax_auto_link: false,
+            climax_without_contact: false,
+            climax_expr_set: 1,
+            climax_threshold: 1.0,
+            show_climax_bar: true,
+            liquid_enabled: false,
+            audio_link_enabled: false,
+            sfx_impact_vol: 70,
+            sfx_oral_vol: 70,
+            sfx_climax_vol: 80,
+            voice_mode: "off".to_string(),
+            voice_vol: 75,
             extra: BTreeMap::new(),
         }
     }
@@ -656,11 +757,16 @@ impl Library {
         };
 
         let settings_path = data_dir.join("settings.json");
-        let settings: Settings = if settings_path.is_file() {
+        let mut settings: Settings = if settings_path.is_file() {
             serde_json::from_str(&fs::read_to_string(&settings_path)?)?
         } else {
             Settings::default()
         };
+        if settings.host_vis_mode == 0 && settings.hide_host {
+            settings.host_vis_mode = 3;
+        } else {
+            settings.hide_host = settings.host_vis_mode == 3;
+        }
 
         let lib_path = data_dir.join("library.json");
         let index: LibraryIndex = if lib_path.is_file() {
@@ -751,6 +857,34 @@ impl Library {
     }
 
     pub fn live_stage_options(&self) -> LiveStageOptions {
+        self.live_stage_options_with_contact(&self.settings.character, None)
+    }
+
+    pub fn live_stage_options_with_contact(
+        &self,
+        char_id: &str,
+        contact: Option<ContactAnalysis>,
+    ) -> LiveStageOptions {
+        let is_male = char_id.starts_with("rover_male");
+        let host_vis = if self.settings.hide_host {
+            3
+        } else {
+            self.settings.host_vis_mode.min(3)
+        };
+        let liquid_mode = contact.map(|c| c.liquid_mode).unwrap_or_else(|| {
+            match self.settings.attach_mode.as_str() {
+                "mouth" => 2,
+                "pelvis" => 1,
+                _ => 0,
+            }
+        });
+        let liquid_anchor = contact.map(|c| c.liquid_anchor).unwrap_or([0.0, 0.0, 0.0]);
+        let avg_rate = contact.map(|c| c.avg_contact_rate).unwrap_or(0.5);
+        let rate = if self.settings.climax_without_contact {
+            0.08
+        } else {
+            0.08 * (0.35 + avg_rate * 0.9).clamp(0.25, 1.25)
+        };
         LiveStageOptions {
             no_numpad: self.settings.no_numpad_mode,
             expr_preset: self.settings.expr_preset,
@@ -760,7 +894,108 @@ impl Library {
             expr_mouth: self.settings.expr_mouth,
             expr_brow: self.settings.expr_brow,
             expr_gaze: self.settings.expr_gaze,
+            host_vis,
+            climax_auto_link: self.settings.climax_auto_link,
+            climax_expr_set: self.settings.climax_expr_set.clamp(1, 3),
+            climax_rate: rate,
+            climax_threshold: self.settings.climax_threshold.clamp(0.5, 2.0),
+            liquid_enabled: self.settings.liquid_enabled && is_male,
+            liquid_mode,
+            liquid_anchor,
+            enable_liquid_mesh: is_male,
         }
+    }
+
+    pub fn interaction_audio_config(&self, mouth_active: bool, has_contact: bool) -> InteractionAudioConfig {
+        let sounds_dir = ensure_sounds_folders(&self.data_dir)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        InteractionAudioConfig {
+            climax_auto_link: self.settings.climax_auto_link,
+            climax_without_contact: self.settings.climax_without_contact,
+            climax_expr_set: self.settings.climax_expr_set.clamp(1, 3),
+            climax_threshold: self.settings.climax_threshold.clamp(0.5, 2.0),
+            liquid_enabled: self.settings.liquid_enabled && self.settings.character.starts_with("rover_male"),
+            audio_link_enabled: self.settings.audio_link_enabled,
+            sfx_impact_vol: self.settings.sfx_impact_vol.clamp(0, 100),
+            sfx_oral_vol: self.settings.sfx_oral_vol.clamp(0, 100),
+            sfx_climax_vol: self.settings.sfx_climax_vol.clamp(0, 100),
+            voice_mode: self.settings.voice_mode.clone(),
+            voice_vol: self.settings.voice_vol.clamp(0, 100),
+            mouth_active,
+            has_contact,
+            sounds_dir,
+        }
+    }
+
+    pub fn set_bone_rot_offset(
+        &mut self,
+        char_id: &str,
+        bone: &str,
+        euler_deg: [f64; 3],
+    ) -> Result<()> {
+        let mag = euler_deg[0].abs() + euler_deg[1].abs() + euler_deg[2].abs();
+        if mag < 1e-4 {
+            if let Some(m) = self.settings.bone_rot_offsets.get_mut(char_id) {
+                m.remove(bone);
+                if m.is_empty() {
+                    self.settings.bone_rot_offsets.remove(char_id);
+                }
+            }
+        } else {
+            let clamped = [
+                euler_deg[0].clamp(-90.0, 90.0),
+                euler_deg[1].clamp(-90.0, 90.0),
+                euler_deg[2].clamp(-90.0, 90.0),
+            ];
+            self.settings
+                .bone_rot_offsets
+                .entry(char_id.to_string())
+                .or_default()
+                .insert(bone.to_string(), clamped);
+        }
+        self.save()
+    }
+
+    pub fn reset_bone_rot_offsets(&mut self, char_id: &str) -> Result<()> {
+        if char_id.is_empty() {
+            self.settings.bone_rot_offsets.clear();
+        } else {
+            self.settings.bone_rot_offsets.remove(char_id);
+        }
+        self.save()
+    }
+
+    pub fn scan_character_expressions(&mut self, char_id: &str) -> Result<serde_json::Value> {
+        let sk = self.skeleton_of(char_id)?;
+        let gdir = self.resolved_game_dir();
+        if sk.custom_mesh {
+            ensure_character_morph_buffers(
+                char_id,
+                sk.mesh_dir.as_deref(),
+                &self.skeletons_write_dir,
+                gdir.as_deref(),
+                Some(&self.app_root.join("tools")),
+            );
+        }
+        let native_channels = inspect_character_active_morphs(sk.mesh_dir.as_deref());
+        Ok(serde_json::json!({
+            "char_id": char_id,
+            "shared_emotions": shared_emotion_presets(),
+            "native_channels": native_channels,
+        }))
+    }
+
+    pub fn import_wwmi_host(
+        &mut self,
+        source: &Path,
+        host_id: Option<&str>,
+        name: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        self.ensure_writable_skeleton_seed(None)?;
+        let res = import_host_from_wwmi_mod(source, host_id, name, &self.skeletons_write_dir)?;
+        self.reload_characters();
+        Ok(res)
     }
 
     pub fn skeleton_of(&self, char_id: &str) -> Result<Skeleton> {
@@ -1234,7 +1469,10 @@ impl Library {
                         if p.is_dir() {
                             stack.push(p);
                         } else if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
-                            if matches!(ext.to_ascii_lowercase().as_str(), "vmd" | "fbx" | "json") {
+                            if matches!(
+                                ext.to_ascii_lowercase().as_str(),
+                                "vmd" | "fbx" | "glb" | "gltf" | "json"
+                            ) {
                                 if seen.insert(p.clone()) {
                                     out.push(p);
                                 }
@@ -1393,9 +1631,14 @@ impl Library {
             let takes: Vec<(Option<String>, MotionSource)> = match ext.as_str() {
                 "vmd" => vec![(None, VmdMotion::load(source_path)?.sample()?)],
                 "fbx" => load_fbx_motions(source_path)?,
+                "glb" | "gltf" => load_gltf_motions(source_path)?,
                 _ => bail!("不支援的動作檔格式：{}", source_path.display()),
             };
-            let kind_str = if ext == "fbx" { "FBX" } else { "VMD" };
+            let kind_str = match ext.as_str() {
+                "fbx" => "FBX",
+                "glb" | "gltf" => "GLTF",
+                _ => "VMD",
+            };
             let preserve_toe_bind = ext == "vmd";
             let eff_scale = if fixed_scale.is_some() {
                 fixed_scale
@@ -2271,14 +2514,13 @@ impl Library {
             }
         }
 
-        let pose_action = if !char_entry.custom_mesh && !partners_cfg.is_empty() {
+        let pose_action = if !partners_cfg.is_empty() {
             self.host_pose_action_of(&cid)
         } else {
             String::new()
         };
         let keep_native = pose_action.is_empty()
             && self.host_keeps_native_pose(&cid)
-            && !char_entry.custom_mesh
             && !partners_cfg.is_empty();
         let saved_slots = self.slots_of(&cid);
         if saved_slots.is_empty() && !keep_native && pose_action.is_empty() {
@@ -2421,11 +2663,50 @@ impl Library {
                 up: pcfg.up,
                 yaw: pcfg.yaw,
                 mode,
+                bone_offsets: self.settings.bone_rot_offsets.get(&pcfg.character).cloned(),
             });
         }
 
+        let contact_res = if let Some(p0) = partner_specs.first_mut() {
+            let first_hclip = primary_slots.values().next().cloned().unwrap_or(Clip {
+                format: FORMAT_NAME.to_string(),
+                version: 1,
+                name: "host".to_string(),
+                fps: 30.0,
+                loop_anim: true,
+                frame_count: 1,
+                tracks: HashMap::new(),
+                morphs: HashMap::new(),
+                gaze_yaw: None,
+                gentle_smile: 0.0,
+            });
+            let mut first_res = None;
+            let h_off = self.settings.bone_rot_offsets.get(&cid);
+            let p_off = p0.bone_offsets.as_ref();
+            for pclip in p0.clips.values_mut() {
+                let c = analyze_pair_contact_and_apply_mouth(
+                    &sk,
+                    &first_hclip,
+                    h_off,
+                    &p0.skeleton,
+                    pclip,
+                    p_off,
+                    [p0.right, p0.forward, p0.up, p0.yaw],
+                    &self.settings.attach_mode,
+                    self.settings.attach_offset,
+                );
+                if first_res.is_none() {
+                    first_res = Some(c);
+                }
+            }
+            first_res
+        } else {
+            None
+        };
+        let live_opts = self.live_stage_options_with_contact(&cid, contact_res);
+
         let primary_keys: Vec<usize> = primary_slots.keys().copied().collect();
-        let _baked_meta = bake_slots_to_mod(
+        let _baked_meta = bake_slots_to_mod_ext(
             &sk,
             &primary_slots,
             &build_dir,
@@ -2434,10 +2715,11 @@ impl Library {
             &mod_name,
             self.settings.compact_buffers,
             !keep_native,
+            self.settings.bone_rot_offsets.get(&cid),
         )?;
 
         if !partner_specs.is_empty() {
-            add_partners(
+            add_partners_ext(
                 &build_dir,
                 &host,
                 &primary_keys,
@@ -2447,8 +2729,9 @@ impl Library {
                 &mod_name,
                 self.settings.spawn_enabled,
                 self.settings.hide_host,
+                Some(&live_opts),
             )?;
-        } else if self.settings.hide_host {
+        } else if live_opts.host_vis == 3 {
             let ini_path = build_dir.join("mod.ini");
             if ini_path.is_file() {
                 let ini = fs::read_to_string(&ini_path)?;
@@ -2466,7 +2749,7 @@ impl Library {
             self.settings.spawn_enabled,
             -1,
             self.settings.hide_host,
-            &self.live_stage_options(),
+            &live_opts,
         )?;
 
         let hashes = self.mutual_vb0_hashes_for_host(&host_id);
@@ -2535,9 +2818,27 @@ impl Library {
                     up: p.up,
                     yaw: p.yaw,
                     mode: PartnerMode::from_opts(Some(p.mode.as_str()), p.alternate),
+                    bone_offsets: None,
                 })
             })
             .collect();
+        let contact_hint = if !self.settings.attach_mode.eq_ignore_ascii_case("off") {
+            let lm = match self.settings.attach_mode.as_str() {
+                "mouth" => 2,
+                "pelvis" => 1,
+                _ => 0,
+            };
+            Some(ContactAnalysis {
+                avg_contact_rate: 0.65,
+                mouth_active: lm == 2,
+                liquid_mode: lm,
+                liquid_anchor: [0.0, 0.0, 0.0],
+                marker_world: [0.0, 0.0, 0.0],
+            })
+        } else {
+            None
+        };
+        let live = self.live_stage_options_with_contact(cid, contact_hint);
         write_spawn_config_ext(
             &mod_dir,
             &mod_name,
@@ -2545,7 +2846,7 @@ impl Library {
             self.settings.spawn_enabled,
             -1,
             self.settings.hide_host,
-            &self.live_stage_options(),
+            &live,
         )
     }
 

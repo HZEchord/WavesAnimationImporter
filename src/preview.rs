@@ -1,4 +1,5 @@
 use crate::group_bake::{placement_matrix, PartnerMode};
+use crate::interaction::attachment_marker_for_preview;
 use crate::library::{Library, PartnerConfigEntry};
 use crate::math::{mat4_trans, Mat4};
 use crate::paired::{find_preset, generate_host_interaction_clip, Placement};
@@ -6,6 +7,7 @@ use crate::physics::{self, spring_kind};
 use crate::skeleton::{Clip, Skeleton, DRIVEN_PREFIX};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -183,14 +185,24 @@ pub struct PreviewRequest {
     pub hide_host: bool,
     #[serde(default)]
     pub partners: Vec<DraftPartnerReq>,
+    #[serde(default)]
+    pub attach_mode: String,
+    #[serde(default)]
+    pub attach_offset: [f64; 3],
+    #[serde(default)]
+    pub bone_offsets: BTreeMap<String, BTreeMap<String, [f64; 3]>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PreviewActorPayload {
+    pub char_id: String,
+    pub is_partner: bool,
     pub name: String,
     pub palette_index: usize,
     pub ghost: bool,
     pub bone_count: usize,
+    pub bone_names: Vec<String>,
+    pub adjustable_bones: Vec<usize>,
     pub frames: usize,
     pub orig_frames: usize,
     pub fps: f64,
@@ -210,6 +222,7 @@ pub struct PreviewActorPayload {
 pub struct PreviewPayload {
     pub title: String,
     pub actors: Vec<PreviewActorPayload>,
+    pub attach_markers: Vec<[f32; 3]>,
 }
 
 fn downsample_step(frame_count: usize) -> usize {
@@ -268,9 +281,12 @@ fn resolve_token_to_clip(
 }
 
 fn build_actor(
+    char_id: &str,
+    is_partner: bool,
     name: &str,
     sk: &Skeleton,
     clip: &Clip,
+    bone_offsets: Option<&BTreeMap<String, [f64; 3]>>,
     spring: bool,
     place: [f64; 4],
     palette_index: usize,
@@ -278,7 +294,7 @@ fn build_actor(
 ) -> PreviewActorPayload {
     let orig_frames = clip.frame_count.max(1);
     let step = downsample_step(orig_frames);
-    let local = sk.locals_from_clip(clip);
+    let local = sk.locals_from_clip_with_offsets(clip, bone_offsets);
     let mut world_frames = sk.fk(&local);
     if spring {
         physics::simulate_springs(sk, &mut world_frames, clip.fps, clip.loop_anim, true);
@@ -338,11 +354,28 @@ fn build_actor(
     .filter_map(|n| sk.index.get(*n).copied())
     .collect();
 
+    let adjustable_bones: Vec<usize> = sk
+        .names
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| {
+            (n.starts_with(DRIVEN_PREFIX)
+                && !n.contains("Twist")
+                && !n.contains("Footsteps")
+                && !n.contains("Prop"))
+            .then_some(i)
+        })
+        .collect();
+
     PreviewActorPayload {
+        char_id: char_id.to_string(),
+        is_partner,
         name: name.to_string(),
         palette_index,
         ghost,
         bone_count,
+        bone_names: sk.names.clone(),
+        adjustable_bones,
         frames: p_frames,
         orig_frames,
         fps: clip.fps / (step as f64),
@@ -357,6 +390,23 @@ fn build_actor(
         silhouette_b64,
         placement: place,
     }
+}
+
+fn resolved_offsets_for(
+    lib: &Library,
+    req: &PreviewRequest,
+    cid: &str,
+) -> Option<BTreeMap<String, [f64; 3]>> {
+    if let Some(m) = req.bone_offsets.get(cid) {
+        if !m.is_empty() {
+            return Some(m.clone());
+        }
+    }
+    lib.settings
+        .bone_rot_offsets
+        .get(cid)
+        .filter(|m| !m.is_empty())
+        .cloned()
 }
 
 pub fn build_preview_payload(lib: &mut Library, req: &PreviewRequest) -> Result<PreviewPayload> {
@@ -380,10 +430,23 @@ pub fn build_preview_payload(lib: &mut Library, req: &PreviewRequest) -> Result<
             .map(|c| c.name.as_str())
             .unwrap_or(&cid);
         let title = format!("動作預覽 — {cname}：{}", clip.name);
-        let actor = build_actor(cname, &sk, &clip, spring, [0.0, 0.0, 0.0, 0.0], 0, false);
+        let offs = resolved_offsets_for(lib, req, &cid);
+        let actor = build_actor(
+            &cid,
+            false,
+            cname,
+            &sk,
+            &clip,
+            offs.as_ref(),
+            spring,
+            [0.0, 0.0, 0.0, 0.0],
+            0,
+            false,
+        );
         return Ok(PreviewPayload {
             title,
             actors: vec![actor],
+            attach_markers: Vec::new(),
         });
     }
 
@@ -427,7 +490,7 @@ pub fn build_preview_payload(lib: &mut Library, req: &PreviewRequest) -> Result<
     };
 
     let paired_1to1 = lib.settings.paired_1to1;
-    let mut actors_data: Vec<(String, Skeleton, Clip, [f64; 4], usize, bool)> = Vec::new();
+    let mut actors_data: Vec<(String, bool, String, Skeleton, Clip, [f64; 4], usize, bool)> = Vec::new();
     let mut partner_clips: Vec<(Skeleton, Clip, Placement, String, PartnerConfigEntry)> = Vec::new();
 
     for (idx, p) in partners_src.iter().enumerate() {
@@ -530,7 +593,31 @@ pub fn build_preview_payload(lib: &mut Library, req: &PreviewRequest) -> Result<
         )?
     };
 
+    let mut attach_markers = Vec::new();
+    let amode = if req.attach_mode.is_empty() {
+        lib.settings.attach_mode.as_str()
+    } else {
+        req.attach_mode.as_str()
+    };
+    if !amode.eq_ignore_ascii_case("off") && !partner_clips.is_empty() {
+        let h_offs = resolved_offsets_for(lib, req, &host_id);
+        let all_m = attachment_marker_for_preview(
+            &host_sk,
+            &host_clip,
+            h_offs.as_ref(),
+            if req.attach_offset != [0.0, 0.0, 0.0] {
+                req.attach_offset
+            } else {
+                lib.settings.attach_offset
+            },
+        );
+        let step = downsample_step(host_clip.frame_count.max(1));
+        attach_markers = all_m.into_iter().step_by(step).collect();
+    }
+
     actors_data.push((
+        host_id.clone(),
+        false,
         format!("主控：{host_name}"),
         host_sk,
         host_clip,
@@ -539,8 +626,10 @@ pub fn build_preview_payload(lib: &mut Library, req: &PreviewRequest) -> Result<
         req.hide_host,
     ));
 
-    for (idx, (psk, pclip, place, pname, _)) in partner_clips.into_iter().enumerate() {
+    for (idx, (psk, pclip, place, pname, pcfg)) in partner_clips.into_iter().enumerate() {
         actors_data.push((
+            pcfg.character,
+            true,
             format!("#{} {pname}", idx + 1),
             psk,
             pclip,
@@ -553,13 +642,15 @@ pub fn build_preview_payload(lib: &mut Library, req: &PreviewRequest) -> Result<
     let spring = lib.springs_enabled();
     let actors: Vec<PreviewActorPayload> = actors_data
         .into_iter()
-        .map(|(aname, ask, aclip, aplace, apal, aghost)| {
-            build_actor(&aname, &ask, &aclip, spring, aplace, apal, aghost)
+        .map(|(cid, is_p, aname, ask, aclip, aplace, apal, aghost)| {
+            let offs = resolved_offsets_for(lib, req, &cid);
+            build_actor(&cid, is_p, &aname, &ask, &aclip, offs.as_ref(), spring, aplace, apal, aghost)
         })
         .collect();
 
     Ok(PreviewPayload {
         title: format!("3D 雙人／多人舞台預覽 — {host_name}"),
         actors,
+        attach_markers,
     })
 }

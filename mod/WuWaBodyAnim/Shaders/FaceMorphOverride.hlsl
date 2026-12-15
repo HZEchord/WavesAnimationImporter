@@ -5,6 +5,8 @@
 //   t103 = MorphDeltas (Buffer<float4>, M * 16 筆位移差 [dx, dy, dz, 0])
 //   t104 = MorphWeights (Buffer<float4>, 每幀 4 個 float4 = 16 個表情通道權重)
 //   u0   = OutPositions (RWBuffer<float>, 覆寫後的 Position 工作緩衝區)
+//   IniParams[2]: x=expr_blend, y=expr_smile, z=expr_eye, w=expr_mouth
+//   IniParams[3]: x=expr_brow,  y=expr_gaze,  z=climax_set (0=off,1..3), w=climax_raw
 // =============================================================================
 
 Texture1D<float4> IniParams : register(t120);
@@ -39,15 +41,57 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float4 w2 = lerp(MorphWeights[f0 * 4u + 2u], MorphWeights[f1 * 4u + 2u], t);
     float4 w3 = lerp(MorphWeights[f0 * 4u + 3u], MorphWeights[f1 * 4u + 3u], t);
 
+    // Priority: Mouth Attachment (w0.x='A', w1.x='O') > Climax/Preset > Game/Base
+    float orig_a = w0.x;
+    float orig_o = w1.x;
+
     float expr_blend = saturate(IniParams[2].x);
+    float esmile = saturate(IniParams[2].y);
+    float eeye   = clamp(IniParams[2].z, -1.0f, 1.0f);
+    float emouth = saturate(IniParams[2].w);
+    float ebrow  = clamp(IniParams[3].x, -1.0f, 1.0f);
+    float egaze  = clamp(IniParams[3].y, -1.0f, 1.0f);
+
+    float cset = IniParams[3].z;
+    if (cset >= 0.5f && expr_blend < 0.05f)
+    {
+        float craw = max(IniParams[3].w, 0.0f);
+        float p = saturate(fmod(craw, 1.18f));
+        float3 s1a, s2a, s3a;
+        float2 s1b, s2b, s3b;
+        if (cset < 1.5f)
+        {
+            // Set 1: Reluctant Endurance (羞憤忍耐)
+            s1a = float3(0.05f,  0.20f, 0.12f); s1b = float2(-0.55f, 0.25f);
+            s2a = float3(0.12f,  0.42f, 0.28f); s2b = float2(-0.85f, 0.15f);
+            s3a = float3(0.30f,  0.72f, 0.68f); s3b = float2(-0.95f, 0.00f);
+        }
+        else if (cset < 2.5f)
+        {
+            // Set 2: Playful Bliss (嬌羞愉悅)
+            s1a = float3(0.45f, -0.25f, 0.15f); s1b = float2(-0.20f, 0.10f);
+            s2a = float3(0.75f, -0.65f, 0.38f); s2b = float2(-0.40f, 0.00f);
+            s3a = float3(0.88f, -0.88f, 0.72f); s3b = float2(-0.55f, 0.00f);
+        }
+        else
+        {
+            // Set 3: Dazed Ecstasy (迷離沉淪)
+            s1a = float3(0.25f,  0.28f, 0.22f); s1b = float2(-0.45f, 0.00f);
+            s2a = float3(0.42f,  0.52f, 0.48f); s2b = float2(-0.75f, 0.00f);
+            s3a = float3(0.55f,  0.68f, 0.85f); s3b = float2(-0.95f, 0.00f);
+        }
+        float3 va = (p < 0.5f) ? lerp(s1a, s2a, p * 2.0f) : lerp(s2a, s3a, (p - 0.5f) * 2.0f);
+        float2 vb = (p < 0.5f) ? lerp(s1b, s2b, p * 2.0f) : lerp(s2b, s3b, (p - 0.5f) * 2.0f);
+        expr_blend = lerp(0.75f, 0.96f, p);
+        esmile = va.x;
+        eeye   = va.y;
+        emouth = va.z;
+        ebrow  = vb.x;
+        egaze  = vb.y;
+    }
+
     if (expr_blend > 0.001f)
     {
-        float esmile = saturate(IniParams[2].y);
-        float eeye   = clamp(IniParams[2].z, -1.0f, 1.0f);
-        float emouth = saturate(IniParams[2].w);
-        float ebrow  = clamp(IniParams[3].x, -1.0f, 1.0f);
-        float egaze  = clamp(IniParams[3].y, -1.0f, 1.0f);
-
         float4 ov0 = float4(emouth * 0.80f, 0.0f, 0.0f, 0.0f);
         float4 ov1 = float4(emouth * 0.30f, esmile, esmile, esmile * emouth * 0.50f);
         // Preserve natural auto-blink from w2.x when |eeye| < 0.05
@@ -67,6 +111,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
         w1 = lerp(w1, ov1, expr_blend);
         w2 = lerp(w2, ov2, expr_blend);
         w3 = lerp(w3, ov3, expr_blend);
+
+        if (orig_a > 0.12f || orig_o > 0.12f)
+        {
+            w0.x = max(w0.x, orig_a);
+            w1.x = max(w1.x, orig_o);
+        }
     }
 
     uint base_d = idx * 16u;

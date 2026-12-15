@@ -1,9 +1,10 @@
 use crate::bake::{
     compact_skin_and_clip, fmt_fps, morph_weights_bytes, pack_section, route_primitives_to_host,
-    section_layout, write_atomic, HostProfile, LayoutEntry, MOD_NAME,
+    section_layout, write_atomic, HostProfile, LayoutEntry, PoseEntry, MOD_NAME,
 };
 use crate::embedded;
 use crate::face_morph;
+use crate::interaction::{build_liquid_buffers, write_liquid_gloss_dds};
 use crate::math::{Mat4, MAT4_IDENTITY};
 use crate::skeleton::{Clip, Skeleton};
 use anyhow::{bail, Context, Result};
@@ -178,6 +179,7 @@ pub struct PartnerSpec {
     pub up: f64,
     pub yaw: f64,
     pub mode: PartnerMode,
+    pub bone_offsets: Option<BTreeMap<String, [f64; 3]>>,
 }
 
 pub fn placement_matrix(right_cm: f64, forward_cm: f64, up_cm: f64, yaw_deg: f64) -> Mat4 {
@@ -212,6 +214,15 @@ pub struct LiveStageOptions {
     pub expr_mouth: f64,
     pub expr_brow: f64,
     pub expr_gaze: f64,
+    pub host_vis: u8,
+    pub climax_auto_link: bool,
+    pub climax_expr_set: usize,
+    pub climax_rate: f64,
+    pub climax_threshold: f64,
+    pub liquid_enabled: bool,
+    pub liquid_mode: u8,
+    pub liquid_anchor: [f32; 3],
+    pub enable_liquid_mesh: bool,
 }
 
 pub fn build_spawn_config_ini(
@@ -256,14 +267,19 @@ pub fn build_spawn_config_ini_ext(
         default_spawn_sel
     };
 
+    let eff_host_vis = if hide_host { 3 } else { live.host_vis.min(3) };
+    let eff_climax_set = live.climax_expr_set.clamp(1, 3);
+    let eff_rate = if live.climax_rate > 0.001 { live.climax_rate } else { 0.08 };
+    let eff_thresh = live.climax_threshold.clamp(0.5, 2.0);
     let mut lines = vec![
         SPAWN_CONFIG_MARKER.to_string(),
-        "; 由 WuWaAnimationImporter 自動產生：修改站位／預設生成／表情／無小鍵盤免重烘緩衝區".to_string(),
+        "; 由 WuWaAnimationImporter 自動產生：修改站位／預設生成／表情／無小鍵盤／高潮連動免重烘緩衝區".to_string(),
         format!("namespace = {mod_name}"),
         String::new(),
         "[Constants]".to_string(),
         format!("post $spawn_enabled = {}", u8::from(spawn_enabled)),
-        format!("post $hide_host = {}", u8::from(hide_host)),
+        format!("post $hide_host = {}", u8::from(eff_host_vis == 3)),
+        format!("post $host_vis = {eff_host_vis}"),
         format!("post $spawn_sel = {sel}"),
         format!("post $no_numpad = {}", u8::from(live.no_numpad)),
         format!("post $expr_preset = {}", live.expr_preset.min(5)),
@@ -273,6 +289,12 @@ pub fn build_spawn_config_ini_ext(
         format!("post $expr_mouth = {}", fmt_fps(live.expr_mouth)),
         format!("post $expr_brow = {}", fmt_fps(live.expr_brow)),
         format!("post $expr_gaze = {}", fmt_fps(live.expr_gaze)),
+        format!("post $climax_auto_link = {}", u8::from(live.climax_auto_link)),
+        format!("post $climax_set = {eff_climax_set}"),
+        format!("post $climax_rate = {}", fmt_fps(eff_rate)),
+        format!("post $climax_thresh = {}", fmt_fps(eff_thresh)),
+        format!("post $liquid_enabled = {}", u8::from(live.liquid_enabled)),
+        format!("post $liquid_mode = {}", live.liquid_mode.min(2)),
         "post $spawn_nudge_right = 0.0".to_string(),
         "post $spawn_nudge_forward = 0.0".to_string(),
         "post $spawn_nudge_up = 0.0".to_string(),
@@ -359,6 +381,33 @@ pub(crate) fn add_partners(
     spawn_enabled: bool,
     hide_host: bool,
 ) -> Result<GroupBakeSummary> {
+    add_partners_ext(
+        mod_dir,
+        host,
+        primary_slots,
+        partners,
+        spring,
+        compact,
+        mod_name,
+        spawn_enabled,
+        hide_host,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add_partners_ext(
+    mod_dir: &Path,
+    host: &HostProfile,
+    primary_slots: &[usize],
+    partners: &[PartnerSpec],
+    spring: bool,
+    compact: bool,
+    mod_name: &str,
+    spawn_enabled: bool,
+    hide_host: bool,
+    live: Option<&LiveStageOptions>,
+) -> Result<GroupBakeSummary> {
     if partners.len() > MAX_PARTNERS {
         bail!("同框／生成角色最多 {MAX_PARTNERS} 位");
     }
@@ -417,7 +466,9 @@ pub(crate) fn add_partners(
         .map(|(p_idx, source)| {
             let p = &partners[p_idx];
             let clip = &p.clips[&source];
-            let skin = p.skeleton.skin_matrices(clip, spring);
+            let skin = p
+                .skeleton
+                .skin_matrices_with_offsets(clip, spring, p.bone_offsets.as_ref());
             let (skin_c, clip_c) = compact_skin_and_clip(skin, clip, compact);
             (p_idx, source, skin_c, clip_c)
         })
@@ -461,6 +512,9 @@ pub(crate) fn add_partners(
         "global $spawn_nudge_up = 0.0".to_string(),
         "global $spawn_nudge_yaw = 0.0".to_string(),
     ];
+    let live_opts = live.copied().unwrap_or_default();
+    let mut liquid_drawn = false;
+    let mut liquid_decl = String::new();
     let mut shared_tex_pool: HashMap<(String, u64), String> = HashMap::new();
     let mut max_partner_morph_verts = 0usize;
     let mut total_bytes = 0usize;
@@ -559,10 +613,10 @@ pub(crate) fn add_partners(
         let unique_sources: BTreeSet<usize> = plan.values().copied().collect();
         let mut baked_meta: HashMap<usize, Clip> = HashMap::new();
         for source in unique_sources {
-            let (skin, bake_clip) = baked_map.remove(&(idx, source)).unwrap();
+            let (skin, bake_clip) = &baked_map[&(idx, source)];
             for &p in &prims {
                 let pid = p.section;
-                let payload = pack_section(&skin, &layouts[&pid]);
+                let payload = pack_section(skin, &layouts[&pid]);
                 total_bytes += payload.len();
                 write_atomic(
                     &mod_dir
@@ -575,7 +629,7 @@ pub(crate) fn add_partners(
                 ));
             }
             if p_morph_verts > 0 {
-                let m_payload = morph_weights_bytes(&bake_clip);
+                let m_payload = morph_weights_bytes(bake_clip);
                 total_bytes += m_payload.len();
                 write_atomic(
                     &mod_dir
@@ -587,7 +641,7 @@ pub(crate) fn add_partners(
                     "[ResourceMorph_P{n}_C{source}]\ntype = Buffer\nformat = DXGI_FORMAT_R32G32B32A32_FLOAT\nfilename = Buffers/Morph_P{n}_C{source}.buf\n\n"
                 ));
             }
-            baked_meta.insert(source, bake_clip);
+            baked_meta.insert(source, bake_clip.clone());
         }
 
         let default_clip = &baked_meta[&plan[&first_slot]];
@@ -615,6 +669,8 @@ pub(crate) fn add_partners(
                 "local $bak_mw2 = w2".to_string(),
                 "local $bak_mx3 = x3".to_string(),
                 "local $bak_my3 = y3".to_string(),
+                "local $bak_mz3 = z3".to_string(),
+                "local $bak_mw3 = w3".to_string(),
                 format!("z = {p_morph_verts}"),
                 format!("ResourceActiveMorph = ref ResourceMorph_P{n}_C{}", plan[&first_slot]),
                 format!(
@@ -629,6 +685,8 @@ pub(crate) fn add_partners(
                 "w2 = $expr_mouth".to_string(),
                 "x3 = $expr_brow".to_string(),
                 "y3 = $expr_gaze".to_string(),
+                "z3 = $climax_set * $climax_auto_link".to_string(),
+                "w3 = ((time - $anim_start) * $anim_speed * $climax_rate) / $climax_thresh".to_string(),
             ];
             for &slot in &sorted_primary[1..] {
                 let mc = &baked_meta[&plan[&slot]];
@@ -664,6 +722,8 @@ pub(crate) fn add_partners(
                 "w2 = $bak_mw2".to_string(),
                 "x3 = $bak_mx3".to_string(),
                 "y3 = $bak_my3".to_string(),
+                "z3 = $bak_mz3".to_string(),
+                "w3 = $bak_mw3".to_string(),
                 format!("ResourceP{n}Position = copy ResourceP{n}PosRW"),
             ]);
             morph_cmd = format!("{}\n", m_lines.join("\n"));
@@ -818,6 +878,143 @@ vb6 = null
                 block.push("    $pose_actor = 0".to_string());
             }
 
+            if n == 1 && live_opts.enable_liquid_mesh && !liquid_drawn && matches!(hsec.kind.as_str(), "up" | "body" | "cloth" | "down") {
+                liquid_drawn = true;
+                write_atomic(
+                    &mod_dir.join("Shaders").join("LiquidOverride.hlsl"),
+                    embedded::liquid_hlsl()?.as_bytes(),
+                )?;
+                let lbuf = build_liquid_buffers(0, blend_stride);
+                write_atomic(&mod_dir.join("Meshes").join("Liquid_Index.buf"), &lbuf.index_buf)?;
+                write_atomic(&mod_dir.join("Meshes").join("Liquid_Position.buf"), &lbuf.pos_buf)?;
+                write_atomic(&mod_dir.join("Meshes").join("Liquid_Vector.buf"), &lbuf.vec_buf)?;
+                write_atomic(&mod_dir.join("Meshes").join("Liquid_Texcoord.buf"), &lbuf.uv_buf)?;
+                write_atomic(&mod_dir.join("Meshes").join("Liquid_Color.buf"), &lbuf.col_buf)?;
+                write_atomic(&mod_dir.join("Meshes").join("Liquid_Blend.buf"), &lbuf.blend_buf)?;
+                write_liquid_gloss_dds(&mod_dir.join("Textures").join("_liquid_gloss.dds"))?;
+
+                let anchor_name = if live_opts.liquid_mode == 2 {
+                    "Bip001Head"
+                } else {
+                    "Bip001Pelvis"
+                };
+                let anchor_bi = sk
+                    .index
+                    .get(anchor_name)
+                    .copied()
+                    .or_else(|| sk.index.get("Bip001Pelvis").copied())
+                    .unwrap_or(0);
+                let ab = &sk.bind[anchor_bi];
+                let piv = [ab[0][3] as f32, ab[1][3] as f32, ab[2][3] as f32, 0.0];
+                let ax = ab[0][3] as f32;
+                let ay = (ab[1][3] as f32) - if live_opts.liquid_mode == 2 { 8.0 } else { 5.0 };
+                let az = (ab[2][3] as f32) - if live_opts.liquid_mode == 2 { 3.5 } else { 2.0 };
+                let unique_liq: BTreeSet<usize> = plan.values().copied().collect();
+                for src_slot in &unique_liq {
+                    let (skin, _) = &baked_map[&(idx, *src_slot)];
+                    let mut entries = Vec::with_capacity(skin.len());
+                    for fm in skin {
+                        let m = &fm[anchor_bi];
+                        entries.push(PoseEntry {
+                            m: [
+                                m[0][0] as f32, m[0][1] as f32, m[0][2] as f32, m[0][3] as f32,
+                                m[1][0] as f32, m[1][1] as f32, m[1][2] as f32, m[1][3] as f32,
+                                m[2][0] as f32, m[2][1] as f32, m[2][2] as f32, m[2][3] as f32,
+                            ],
+                            bone: 0,
+                            weight: 1.0,
+                            mode: 1,
+                            anchor: u32::MAX,
+                            pivot: piv,
+                        });
+                    }
+                    let bytes = PoseEntry::as_bytes(&entries);
+                    write_atomic(
+                        &mod_dir.join("Buffers").join(format!("Pose_P1_Liquid_C{src_slot}.buf")),
+                        bytes,
+                    )?;
+                    liquid_decl.push_str(&format!(
+                        "[ResourcePose_P1_Liquid_C{src_slot}]\ntype = StructuredBuffer\nstride = 80\nfilename = Buffers/Pose_P1_Liquid_C{src_slot}.buf\n\n"
+                    ));
+                }
+
+                let pos_floats = lbuf.vertex_count * 3;
+                liquid_decl.push_str(&format!(
+                    "[ResourceLiquidIndex]\ntype = Buffer\nformat = DXGI_FORMAT_R32_UINT\nstride = 12\nfilename = Meshes/Liquid_Index.buf\n\n\
+[ResourceLiquidPosition]\ntype = Buffer\nformat = DXGI_FORMAT_R32G32B32_FLOAT\nstride = 12\nfilename = Meshes/Liquid_Position.buf\n\n\
+[ResourceLiquidPosRW]\ntype = RWBuffer\nformat = R32_FLOAT\narray = {pos_floats}\n\n\
+[ResourceLiquidVector]\ntype = Buffer\nformat = DXGI_FORMAT_R8G8B8A8_SNORM\nstride = 8\nfilename = Meshes/Liquid_Vector.buf\n\n\
+[ResourceLiquidTexcoord]\ntype = Buffer\nformat = DXGI_FORMAT_R16G16_FLOAT\nstride = 4\nfilename = Meshes/Liquid_Texcoord.buf\n\n\
+[ResourceLiquidColor]\ntype = Buffer\nformat = DXGI_FORMAT_R8G8B8A8_UNORM\nstride = 4\nfilename = Meshes/Liquid_Color.buf\n\n\
+[ResourceLiquidBlend]\ntype = Buffer\nformat = DXGI_FORMAT_R8G8B8A8_UINT\nstride = {blend_stride}\nfilename = Meshes/Liquid_Blend.buf\n\n\
+[ResourceLiquidTex]\nfilename = Textures/_liquid_gloss.dds\n\n\
+[CustomShaderLiquid]\ncs = Shaders/LiquidOverride.hlsl\nvs = null\nps = null\nhs = null\nds = null\ngs = null\ndispatch = 2, 1, 1\n\n"
+                ));
+
+                let mut lcmd = String::from(
+                    "[CommandList_DrawP1Liquid]\n\
+local $bak_lz = z\nlocal $bak_lw = w\n\
+local $bak_lx1 = x1\nlocal $bak_ly1 = y1\nlocal $bak_lz1 = z1\nlocal $bak_lw1 = w1\n\
+local $bak_lx2 = x2\nlocal $bak_ly2 = y2\nlocal $bak_lz2 = z2\n\
+if $liquid_test_time >= 0 && (time - $liquid_test_time) < 7.5\n\
+    z = time - $liquid_test_time\n\
+else\n\
+    z = -1.0\n\
+endif\n\
+w = $liquid_enabled\n\
+x1 = $liquid_mode\n",
+                );
+                lcmd.push_str(&format!(
+                    "y1 = {}\nz1 = {}\nw1 = {}\n",
+                    fmt_fps(ax as f64),
+                    fmt_fps(ay as f64),
+                    fmt_fps(az as f64)
+                ));
+                lcmd.push_str(
+                    "x2 = $climax_auto_link\n\
+y2 = ((time - $anim_start) * $anim_speed * $climax_rate) / $climax_thresh\n\
+z2 = $climax_thresh / ($anim_speed * $climax_rate)\n\
+cs-u0 = ref ResourceLiquidPosRW\n\
+run = CustomShaderLiquid\n\
+cs-u0 = null\n\
+z = $bak_lz\nw = $bak_lw\n\
+x1 = $bak_lx1\ny1 = $bak_ly1\nz1 = $bak_lz1\nw1 = $bak_lw1\n\
+x2 = $bak_lx2\ny2 = $bak_ly2\nz2 = $bak_lz2\n\
+ResourceLiquidPosition = copy ResourceLiquidPosRW\n\
+ib = ResourceLiquidIndex\n\
+vb0 = ResourceLiquidPosition\n\
+vb1 = ResourceLiquidVector\n\
+vb2 = ResourceLiquidTexcoord\n\
+vb3 = ResourceLiquidColor\n\
+vb4 = ResourceLiquidBlend\n\
+vb6 = null\n",
+                );
+                for (ti, ht) in hsec.textures.iter().enumerate() {
+                    if ht.role == "diffuse" || ht.role == "outline_diffuse" {
+                        lcmd.push_str(&format!("ps-t[FilterG_H{hs}_T{ti}] = ref ResourceLiquidTex\n"));
+                    }
+                }
+                lcmd.push_str(&format!(
+                    "$override_count = 1\nResourceActivePose = ref ResourcePose_P1_Liquid_C{}\n",
+                    plan[&first_slot]
+                ));
+                for &slot in &sorted_primary[1..] {
+                    lcmd.push_str(&format!(
+                        "if $anim_slot == {slot}\n    ResourceActivePose = ref ResourcePose_P1_Liquid_C{}\nendif\n",
+                        plan[&slot]
+                    ));
+                }
+                lcmd.push_str(&format!(
+                    "$pose_actor = 1\nrun = CommandList_ApplyBodyPose\ndrawindexed = {}, 0, 0\nrun = CommandList_RestoreBodyCBs\n$pose_actor = 0\n\n",
+                    lbuf.index_count
+                ));
+                liquid_decl.push_str(&lcmd);
+
+                block.push("    if $liquid_enabled == 1".to_string());
+                block.push("        run = CommandList_DrawP1Liquid".to_string());
+                block.push("    endif".to_string());
+            }
+
             let wrapped = if alternate {
                 let mut w = vec![format!("    if $char_sel == {n}")];
                 w.extend(block);
@@ -907,7 +1104,7 @@ $spawn_sel = {choices}\n\n"
     if !ini.contains("; @PRIMARY_BEGIN") {
         for (hi, shash) in host.skip_vb0_hashes.iter().enumerate() {
             decl.push(format!(
-                "[TextureOverride_HideHostExtra{hi}]\nhash = {shash}\nif $hide_host == 1\n    handling = skip\nendif\n\n"
+                "[TextureOverride_HideHostExtra{hi}]\nhash = {shash}\nif $hide_host == 1 || $host_vis >= 2\n    handling = skip\nendif\n\n"
             ));
         }
     }
@@ -943,6 +1140,10 @@ $spawn_sel = {choices}\n\n"
         ));
     }
 
+    if !liquid_decl.is_empty() {
+        decl.push(liquid_decl);
+    }
+
     if max_partner_morph_verts > 0 {
         write_atomic(
             &mod_dir.join("Shaders").join("FaceMorphOverride.hlsl"),
@@ -975,19 +1176,20 @@ dispatch = {req_groups}, 1, 1\n\n"
         "global $pose_actor = 0",
         &format!("global $pose_actor = 0\n{}", extra_globals.join("\n")),
     );
-    if hide_host {
+    if hide_host || live_opts.host_vis == 3 {
         ini = ini.replace("global $hide_host = 0", "global $hide_host = 1");
     }
 
     let full_ini = format!("{ini}\n{}", decl.concat());
     write_atomic(&ini_path, full_ini.as_bytes())?;
-    write_spawn_config(
+    write_spawn_config_ext(
         mod_dir,
         &eff_mod_name,
         partners,
         spawn_enabled,
         default_spawn_sel,
         hide_host,
+        &live_opts,
     )?;
 
     Ok(GroupBakeSummary {

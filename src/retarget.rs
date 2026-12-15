@@ -375,7 +375,7 @@ fn mat3_from_cols(c0: Vec3, c1: Vec3, c2: Vec3) -> Mat3 {
 }
 
 #[inline]
-fn mat3_col(m: &Mat3, c: usize) -> Vec3 {
+pub fn mat3_col(m: &Mat3, c: usize) -> Vec3 {
     [m[0][c], m[1][c], m[2][c]]
 }
 

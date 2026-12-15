@@ -197,3 +197,86 @@ pub fn build_morph_weights(
 
     weights
 }
+
+pub fn shared_emotion_presets() -> Vec<serde_json::Value> {
+    serde_json::json!([
+        { "id": "smile", "zh": "微笑", "en": "Smile", "ja": "笑顔", "blend": 0.85, "smile": 0.75, "eye": -0.35, "mouth": 0.05, "brow": 0.0, "gaze": 0.0 },
+        { "id": "shy", "zh": "害羞", "en": "Shy", "ja": "照れ", "blend": 0.85, "smile": 0.45, "eye": 0.25, "mouth": 0.12, "brow": -0.55, "gaze": 0.35 },
+        { "id": "angry", "zh": "生氣", "en": "Angry", "ja": "怒り", "blend": 0.90, "smile": 0.0, "eye": 0.05, "mouth": 0.15, "brow": 0.90, "gaze": 0.0 },
+        { "id": "tsundere", "zh": "傲嬌", "en": "Tsundere", "ja": "ツンデレ", "blend": 0.90, "smile": 0.0, "eye": 0.15, "mouth": 0.12, "brow": 0.80, "gaze": 0.45 },
+        { "id": "surprised", "zh": "驚訝", "en": "Surprised", "ja": "驚き", "blend": 0.88, "smile": 0.0, "eye": -0.05, "mouth": 0.70, "brow": -0.25, "gaze": 0.0 },
+        { "id": "reluctant", "zh": "羞憤忍耐", "en": "Reluctant", "ja": "恥じらい我慢", "blend": 0.90, "smile": 0.10, "eye": 0.38, "mouth": 0.18, "brow": -0.85, "gaze": 0.0 },
+        { "id": "bliss", "zh": "嬌羞愉悅", "en": "Bliss", "ja": "嬌羞・歓喜", "blend": 0.90, "smile": 0.80, "eye": -0.75, "mouth": 0.35, "brow": -0.35, "gaze": 0.0 },
+        { "id": "dazed", "zh": "迷離沉淪", "en": "Dazed", "ja": "恍惚・没入", "blend": 0.95, "smile": 0.45, "eye": 0.58, "mouth": 0.75, "brow": -0.90, "gaze": 0.0 }
+    ])
+    .as_array()
+    .cloned()
+    .unwrap_or_default()
+}
+
+pub fn inspect_character_active_morphs(mesh_dir: Option<&Path>) -> Vec<serde_json::Value> {
+    let m_cnt = morph_vertex_count(mesh_dir);
+    if m_cnt == 0 {
+        return Vec::new();
+    }
+    let deltas_path = mesh_dir.unwrap().join("MorphDeltas.buf");
+    let Ok(raw) = std::fs::read(&deltas_path) else {
+        return Vec::new();
+    };
+    let expected = m_cnt * NUM_CHANNELS * 16;
+    if raw.len() < expected {
+        return Vec::new();
+    }
+    let mut active_verts = [0usize; NUM_CHANNELS];
+    let mut max_delta = [0.0_f32; NUM_CHANNELS];
+    for v in 0..m_cnt {
+        for ch in 0..NUM_CHANNELS {
+            let off = (v * NUM_CHANNELS + ch) * 16;
+            let dx = f32::from_le_bytes(raw[off..off + 4].try_into().unwrap());
+            let dy = f32::from_le_bytes(raw[off + 4..off + 8].try_into().unwrap());
+            let dz = f32::from_le_bytes(raw[off + 8..off + 12].try_into().unwrap());
+            let norm = (dx * dx + dy * dy + dz * dz).sqrt();
+            if norm >= 0.01 {
+                active_verts[ch] += 1;
+                if norm > max_delta[ch] {
+                    max_delta[ch] = norm;
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for (ci, &cname) in MORPH_CHANNELS.iter().enumerate() {
+        if active_verts[ci] == 0 {
+            continue;
+        }
+        let (label, smile, eye, mouth, brow, gaze) = match cname {
+            "A" | "I" | "U" | "E" | "O" => (format!("口型 {cname}"), 0.05, 0.0, 0.85, 0.0, 0.0),
+            "M_Smile_L" | "M_Smile_R" => ("嘴角微笑".to_string(), 0.85, 0.0, 0.05, 0.0, 0.0),
+            "M_Laugh" => ("開朗大笑".to_string(), 0.85, -0.5, 0.65, 0.0, 0.0),
+            "E_Close" => ("閉眼 / 待機眨眼".to_string(), 0.0, 0.90, 0.0, 0.0, 0.0),
+            "E_Smile_L" | "E_Smile_R" => ("眯眼笑眼".to_string(), 0.65, -0.90, 0.10, 0.0, 0.0),
+            "B_Happy" => ("溫和喜悅眉".to_string(), 0.50, -0.20, 0.05, 0.0, 0.0),
+            "B_Sad" => ("柔弱哀怨眉".to_string(), 0.0, 0.20, 0.10, -0.90, 0.0),
+            "B_Anger" => ("慍怒傲嬌眉".to_string(), 0.0, 0.05, 0.05, 0.90, 0.0),
+            "Pupil_L" => ("眼神向左凝視".to_string(), 0.0, 0.0, 0.0, 0.0, 0.85),
+            "Pupil_R" => ("眼神向右凝視".to_string(), 0.0, 0.0, 0.0, 0.0, -0.85),
+            _ => (cname.to_string(), 0.0, 0.0, 0.0, 0.0, 0.0),
+        };
+        out.push(serde_json::json!({
+            "channel": cname,
+            "label": label,
+            "active_verts": active_verts[ci],
+            "max_delta_cm": (max_delta[ci] * 100.0).round() / 100.0,
+            "studio": {
+                "blend": 0.90,
+                "smile": smile,
+                "eye": eye,
+                "mouth": mouth,
+                "brow": brow,
+                "gaze": gaze
+            }
+        }));
+    }
+    out
+}

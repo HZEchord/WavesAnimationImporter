@@ -1,10 +1,10 @@
 # WavesAnimationImporter 使用手冊
 
-把 FBX、VMD 動作套到《鳴潮》的角色上，只在自己的畫面看得到。靈感來自 [EndfieldAnimationImporter](https://github.com/kevindaze/EndfieldAnimationImporter)。
+把 FBX、VMD、GLB／glTF 動作套到《鳴潮》的角色上，只在自己的畫面看得到。靈感來自 [EndfieldAnimationImporter](https://github.com/kevindaze/EndfieldAnimationImporter)。
 
-本工具只產生 [WWMI](https://github.com/SpectrumQT/WWMI) 模組檔案並複製到 `Mods` 資料夾，由顯示卡在繪圖時改寫骨骼。它不讀寫遊戲行程、不修改遊戲檔案、不送按鍵。
+本工具只產生 [WWMI](https://github.com/SpectrumQT/WWMI) 模組檔案並複製到 `Mods` 資料夾，由顯示卡在繪圖時改寫骨骼與變形頂點。它不讀寫遊戲行程、不修改遊戲檔案、不送按鍵。
 
-目前版本：1.1.2（原生 Rust + WebView2 單一執行檔架構）。更新紀錄見 [docs/updateInfo.md](docs/updateInfo.md)。
+目前版本：1.2.0（原生 Rust + WebView2 單一執行檔架構，支援繁中／English／日本語三語切換）。更新紀錄見 [docs/updateInfo.md](docs/updateInfo.md)。
 
 ## 需要準備
 
@@ -50,15 +50,16 @@
 | Ctrl+Alt+主鍵盤 1 ～ 9 | **無小鍵盤模式**切換槽位（無右側數字鍵盤時於介面勾選開啟） |
 | Alt+PgDn / Alt+PgUp | 下一個 / 上一個槽位 |
 | Alt+↑ / Alt+↓ | 加速 / 減速，每次 `0.1`，範圍 `0.5` 到 `2` 倍 |
-| Ctrl+Alt+M | 循環切換 **6 組 GPU 即時表情預設** |
+| Ctrl+Alt+M | 循環切換 **6 組 GPU 即時表情預設**（並支援高潮三段表情自動推進） |
+| Ctrl+Alt+L | 手動測試 **DX11 3D 高潮液體效果**（男主主控適用） |
 | Alt+→ / Alt+← | 輪流顯示替換角色或生成角色 |
 
 有設定「生成」或「同框」角色時另外有這些按鍵：
 
 | 按鍵 | 作用 |
 |---|---|
-| Alt+數字鍵盤 0（或 Ctrl+Alt+0） | 呼出／收起無邊框置頂半透明控制面板（支援即時切換角色、表情預設、動作與站位） |
-| Ctrl+Alt+Insert | 第一人稱零遮擋開關（隱藏場上主控本體與武器，面前生成的角色照常顯示） |
+| Alt+數字鍵盤 0（或 Ctrl+Alt+0） | 呼出／收起無邊框置頂半透明控制面板（支援即時切換角色、主控 4 段顯示、高潮條、表情與站位） |
+| Ctrl+Alt+Insert | 主控 **4 段顯示切換**：全部顯示 → 僅隱藏頭部（第一人稱）→ 僅下半身 → 全部隱藏 |
 | Alt+Insert | 顯示／隱藏生成角色 |
 | Alt+Home / Alt+End | 切換生成角色；輪到最後一項是全部同時出現 |
 | Ctrl+Alt+↑ / ↓ | 往前／往後 10 公分 |

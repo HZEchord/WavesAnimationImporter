@@ -297,6 +297,14 @@ pub(crate) fn load_host_profile(skeleton: &Skeleton) -> Result<HostProfile> {
     load_host_by_id(&skeleton.host_id, skel_dir)
 }
 
+pub(crate) fn host_vis_limit_for_kind(kind: &str) -> u8 {
+    match kind {
+        "hair" | "bangs" | "face" | "eye" | "star" => 1,
+        "up" => 2,
+        _ => 3,
+    }
+}
+
 pub(crate) fn route_primitives_to_host<'a>(
     primitives: &'a [SectionDef],
     host: &HostProfile,
@@ -360,6 +368,7 @@ namespace = {mod_name}
 [Constants]
 global $body_anim_enabled = 1
 global $hide_host = 0
+global $host_vis = 0
 global $blend_weight = 1.0
 global $override_count = 0
 global $anim_frames = {frames}
@@ -384,12 +393,27 @@ global $expr_eye = 0.0
 global $expr_mouth = 0.0
 global $expr_brow = 0.0
 global $expr_gaze = 0.0
+global $climax_auto_link = 0
+global $climax_set = 1
+global $climax_rate = 0.08
+global $climax_thresh = 1.0
+global $liquid_enabled = 0
+global $liquid_mode = 0
+global $liquid_test_time = -999.0
 
 [KeyCycleExpression]
 Key = CTRL ALT M
 type = cycle
 $expr_preset = 0, 1, 2, 3, 4, 5
 run = CommandList_ApplyExprPreset
+
+[KeyTestLiquid]
+Key = CTRL ALT L
+run = CommandList_TestLiquid
+
+[CommandList_TestLiquid]
+$liquid_enabled = 1
+$liquid_test_time = time
 
 [CommandList_ApplyExprPreset]
 if $expr_preset == 0
@@ -436,11 +460,19 @@ Key = no_modifiers VK_F7
 type = cycle
 $body_anim_enabled = 0, 1
 
-; Ctrl+Alt+Insert = 第一人稱零遮擋（隱藏主控網格與武器掛件，生成的角色仍照常顯示）
+; Ctrl+Alt+Insert = 主控 4 段顯示切換（0=全部顯示 / 1=僅隱藏頭部 / 2=僅下半身 / 3=全部隱藏）
 [KeyToggleHideHost]
 Key = CTRL ALT VK_INSERT
 type = cycle
-$hide_host = 0, 1
+$host_vis = 0, 1, 2, 3
+run = CommandList_SyncHideHost
+
+[CommandList_SyncHideHost]
+if $host_vis == 3
+    $hide_host = 1
+else
+    $hide_host = 0
+endif
 
 [KeyRestartBodyAnim_F5]
 Key = no_modifiers VK_F5
@@ -729,6 +761,31 @@ pub fn bake_slots_to_mod(
     compact: bool,
     host_anim_enabled: bool,
 ) -> Result<BTreeMap<usize, BakedSlotMeta>> {
+    bake_slots_to_mod_ext(
+        skeleton,
+        clips,
+        mod_dir,
+        cb_hash,
+        spring,
+        mod_name,
+        compact,
+        host_anim_enabled,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn bake_slots_to_mod_ext(
+    skeleton: &Skeleton,
+    clips: &BTreeMap<usize, Clip>,
+    mod_dir: &Path,
+    cb_hash: &str,
+    spring: bool,
+    mod_name: &str,
+    compact: bool,
+    host_anim_enabled: bool,
+    bone_offsets: Option<&BTreeMap<String, [f64; 3]>>,
+) -> Result<BTreeMap<usize, BakedSlotMeta>> {
     if clips.is_empty() || clips.keys().any(|&k| !(1..=MAX_SLOTS).contains(&k)) {
         bail!("槽位必須是 1–{MAX_SLOTS}，且至少要有一個");
     }
@@ -737,7 +794,7 @@ pub fn bake_slots_to_mod(
     let computed: Vec<(usize, Vec<Vec<Mat4>>, Clip)> = slot_list
         .par_iter()
         .map(|&(slot, clip)| {
-            let skin = skeleton.skin_matrices(clip, spring);
+            let skin = skeleton.skin_matrices_with_offsets(clip, spring, bone_offsets);
             let (skin_c, clip_c) = compact_skin_and_clip(skin, clip, compact);
             (slot, skin_c, clip_c)
         })
@@ -786,6 +843,7 @@ pub fn bake_slots_to_mod(
             )?;
             let rname = format!("Section{sid}");
             resource_names.push(rname);
+            let vis_lim = host_vis_limit_for_kind(&sec.kind);
             s.push_str(&format!(
                 "[ResourcePose_Section{sid}]
 type = StructuredBuffer
@@ -798,7 +856,7 @@ hash = {vb0}
 match_first_index = {fi}
 match_index_count = {ic}
 ; @PARTNERS_FULL {sid}
-if $hide_host == 1
+if $host_vis >= {vis_lim} || $hide_host == 1
     handling = skip
 else
     if $body_anim_enabled == 1
@@ -834,7 +892,7 @@ filename = Buffers/Pose_Prop{pid}.buf
 ; 掛件：{pname}（掛點 {socket}）
 [TextureOverride_Body_Prop{pid}]
 hash = {vb0}
-if $hide_host == 1
+if $host_vis >= 2 || $hide_host == 1
     handling = skip
 else
     if $body_anim_enabled == 1
@@ -939,12 +997,14 @@ run = CommandList_RunCustomFaceMorph",
 [CommandList_RunCustomFaceMorph]\n\
 local $bak_mz = z\nlocal $bak_my1 = y1\nlocal $bak_mz1 = z1\nlocal $bak_mw1 = w1\n\
 local $bak_mx2 = x2\nlocal $bak_my2 = y2\nlocal $bak_mz2 = z2\nlocal $bak_mw2 = w2\n\
-local $bak_mx3 = x3\nlocal $bak_my3 = y3\n\
+local $bak_mx3 = x3\nlocal $bak_my3 = y3\nlocal $bak_mz3 = z3\nlocal $bak_mw3 = w3\n\
 z = {m_count}\n\
 y1 = $anim_base + (time - $anim_start) * $anim_fps * $anim_speed\n\
 z1 = $anim_frames\nw1 = $anim_loop\n\
 x2 = $expr_blend\ny2 = $expr_smile\nz2 = $expr_eye\nw2 = $expr_mouth\n\
 x3 = $expr_brow\ny3 = $expr_gaze\n\
+z3 = $climax_set * $climax_auto_link\n\
+w3 = ((time - $anim_start) * $anim_speed * $climax_rate) / $climax_thresh\n\
 cs-u0 = ref ResourceCustomPosRW\n\
 cs-t101 = ref ResourceCustomBasePosFloat\n\
 cs-t102 = ref ResourceCustomMorphIndices\n\
@@ -954,7 +1014,7 @@ run = CustomShaderFaceMorph\n\
 cs-u0 = null\ncs-t101 = null\ncs-t102 = null\ncs-t103 = null\ncs-t104 = null\n\
 z = $bak_mz\ny1 = $bak_my1\nz1 = $bak_mz1\nw1 = $bak_mw1\n\
 x2 = $bak_mx2\ny2 = $bak_my2\nz2 = $bak_mz2\nw2 = $bak_mw2\n\
-x3 = $bak_mx3\ny3 = $bak_my3\n\
+x3 = $bak_mx3\ny3 = $bak_my3\nz3 = $bak_mz3\nw3 = $bak_mw3\n\
 ResourceCustomPositionBuffer = copy ResourceCustomPosRW\n\n\
 [CustomShaderFaceMorph]\n\
 cs = Shaders/FaceMorphOverride.hlsl\n\
@@ -1080,7 +1140,9 @@ endif\n\n",
             lines.push("; @PRIMARY_BEGIN".to_string());
             for &prim in prims {
                 let pid = prim.section;
-                lines.push(format!("    ; Draw {}", prim.material));
+                let vis_lim = host_vis_limit_for_kind(&prim.kind);
+                lines.push(format!("    ; Draw {} ({})", prim.material, prim.kind));
+                lines.push(format!("    if $host_vis < {vis_lim}"));
                 for (ti, ht) in hsec.textures.iter().enumerate() {
                     let role = &ht.role;
                     let mut dds_name = prim
@@ -1092,16 +1154,17 @@ endif\n\n",
                         dds_name = format!("_fallback_{role}.dds");
                     }
                     let res_name = ensure_tex_resource(&dds_name, &mut ini_parts)?;
-                    lines.push(format!("    ps-t[Filter_H{hs}_T{ti}_{role}] = ref {res_name}"));
+                    lines.push(format!("        ps-t[Filter_H{hs}_T{ti}_{role}] = ref {res_name}"));
                 }
-                lines.push(format!("    $override_count = {}", prim_counts[&pid]));
-                lines.push(format!("    ResourceActivePose = ref ResourcePose_Section{pid}"));
-                lines.push("    run = CommandList_ApplyBodyPose".to_string());
+                lines.push(format!("        $override_count = {}", prim_counts[&pid]));
+                lines.push(format!("        ResourceActivePose = ref ResourcePose_Section{pid}"));
+                lines.push("        run = CommandList_ApplyBodyPose".to_string());
                 lines.push(format!(
-                    "    drawindexed = {}, {}, 0",
+                    "        drawindexed = {}, {}, 0",
                     prim.index_count, prim.first_index
                 ));
-                lines.push("    run = CommandList_RestoreBodyCBs".to_string());
+                lines.push("        run = CommandList_RestoreBodyCBs".to_string());
+                lines.push("    endif".to_string());
             }
             lines.push("; @PRIMARY_END".to_string());
             lines.push(format!("; @PARTNERS_INNER {hs}"));

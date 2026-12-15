@@ -1,4 +1,4 @@
-"""Standalone release verification suite for WavesAnimationImporter v1.1.2.
+"""Standalone release verification suite for WavesAnimationImporter v1.2.0.
 
 Tests ONLY the compiled single-executable binary and release package with zero
 imports from legacy Python modules.
@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RUST_EXE = ROOT / "target" / "release" / "WavesAnimationImporter.exe"
-DIST_ZIP = ROOT / "dist" / "WavesAnimationImporter-1.1.2.zip"
+DIST_ZIP = ROOT / "dist" / "WavesAnimationImporter-1.2.0.zip"
 VMD_FIXTURE = ROOT / "tests" / "data" / "synthetic.vmd"
 FBX_FIXTURE = ROOT / "tests" / "data" / "synthetic_mixamo.fbx"
 PRESET_KEYS = [
@@ -235,7 +235,7 @@ class V1ReleaseTests(unittest.TestCase):
     def test_02_info_and_gui_smoke(self) -> None:
         res_info = run_rust(["info"])
         self.assertEqual(res_info.returncode, 0, res_info.stderr)
-        self.assertIn("WavesAnimationImporter 1.1.2", res_info.stdout)
+        self.assertIn("WavesAnimationImporter 1.2.0", res_info.stdout)
         self.assertIn("UI=", res_info.stdout)
 
         res_smoke = run_rust(["gui-smoke", "--window"])
@@ -646,7 +646,7 @@ class V1ReleaseTests(unittest.TestCase):
 
         log_file = standalone / "userdata" / "logs" / "wai.log"
         self.assertTrue(log_file.is_file(), "userdata/logs/wai.log should be created automatically")
-        self.assertIn("WAI v1.1.2 Session", log_file.read_text(encoding="utf-8", errors="replace"))
+        self.assertIn("WAI v1.2.0 Session", log_file.read_text(encoding="utf-8", errors="replace"))
 
         custom_guid = "AABBCCDDEEFF00112233445566778899"
         custom_key = "0x11223344556677889900AABBCCDDEEFF11223344556677889900AABBCCDDEEFF"
@@ -684,6 +684,190 @@ class V1ReleaseTests(unittest.TestCase):
         user_prof = os.environ.get("USERPROFILE", "")
         if user_prof and len(user_prof) > 4:
             self.assertNotIn(user_prof.lower(), rep_text.lower())
+
+    def test_09_v12_features_end_to_end(self) -> None:
+        mods_dir = self.tmp / "mods_v12"
+        data_dir = self.tmp / "data_v12"
+        mods_dir.mkdir()
+        data_dir.mkdir()
+
+        def lib_cmd(op: str, args_obj: dict | None = None) -> dict:
+            cmd = [
+                "library-cmd",
+                "--data-dir",
+                str(data_dir),
+                "--op",
+                op,
+                "--args",
+                json.dumps(args_obj or {}),
+            ]
+            proc = run_rust(cmd)
+            self.assertEqual(proc.returncode, 0, f"{op} failed: {proc.stderr}\n{proc.stdout}")
+            return json.loads(proc.stdout)
+
+        # 1. Create custom partner character (full 177-bone yangyang rig) and import multi-clip GLB motion
+        v12_wmod = self.tmp / "V12PartnerMod"
+        (v12_wmod / "Meshes").mkdir(parents=True)
+        (v12_wmod / "Textures").mkdir()
+        nv = 12
+        (v12_wmod / "Meshes" / "Position.buf").write_bytes(struct.pack("<3f", 0.0, 0.0, 1.0) * nv)
+        (v12_wmod / "Meshes" / "Vector.buf").write_bytes(bytes([127, 0, 0, 127, 0, 0, 127, 127]) * nv)
+        (v12_wmod / "Meshes" / "Texcoord.buf").write_bytes(b"\x00" * (8 * nv))
+        (v12_wmod / "Meshes" / "Color.buf").write_bytes(b"\xff\xff\xff\xff" * nv)
+        (v12_wmod / "Meshes" / "Blend.buf").write_bytes(bytes([0, 1, 0, 0, 200, 55, 0, 0]) * nv)
+        (v12_wmod / "Meshes" / "Index.buf").write_bytes(struct.pack("<12I", *range(nv)))
+        (v12_wmod / "mod.ini").write_text(
+            "; v1.2 synthetic WWMI partner mod\n"
+            "[ResourcePos]\nfilename = Meshes/Position.buf\n"
+            "[ResourceVec]\nfilename = Meshes/Vector.buf\n"
+            "[ResourceUV]\nstride = 8\nfilename = Meshes/Texcoord.buf\n"
+            "[ResourceCol]\nfilename = Meshes/Color.buf\n"
+            "[ResourceBlend]\nstride = 8\nfilename = Meshes/Blend.buf\n"
+            "[ResourceIB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = Meshes/Index.buf\n"
+            "[TextureOverrideComponent0]\nhash = deadbeef\n"
+            "; [mesh:Component 0 Body]\ndrawindexed = 12, 0, 0\n",
+            encoding="utf-8",
+        )
+        lib_cmd("import-wwmi-mod", {
+            "source": str(v12_wmod),
+            "base": "yangyang",
+            "char_id": "v12_partner",
+            "name": "v12夥伴",
+            "host": "yangyang",
+        })
+
+        glb_path = self.tmp / "dual_dance.glb"
+        times = struct.pack("<2f", 0.0, 0.5)
+        rot_frames = struct.pack("<4f", 0.0, 0.0, 0.0, 1.0) + struct.pack("<4f", 0.0, 0.2588, 0.0, 0.9659)
+        pos_frames = struct.pack("<3f", 0.0, 0.90, 0.0) * 2
+        bin_blob = times + rot_frames + pos_frames
+        while len(bin_blob) % 4 != 0:
+            bin_blob += b"\x00"
+        gltf_json = json.dumps({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [
+                {"name": "Bip001Pelvis", "children": [1, 9, 12], "translation": [0.0, 0.90, 0.0]},
+                {"name": "Bip001Spine", "children": [2, 3, 6], "translation": [0.0, 0.25, 0.0]},
+                {"name": "Bip001Head", "translation": [0.0, 0.35, 0.0]},
+                {"name": "Bip001LUpperArm", "children": [4], "translation": [0.18, 0.20, 0.0]},
+                {"name": "Bip001LForearm", "children": [5], "translation": [0.25, 0.0, 0.0]},
+                {"name": "Bip001LHand", "translation": [0.24, 0.0, 0.0]},
+                {"name": "Bip001RUpperArm", "children": [7], "translation": [-0.18, 0.20, 0.0]},
+                {"name": "Bip001RForearm", "children": [8], "translation": [-0.25, 0.0, 0.0]},
+                {"name": "Bip001RHand", "translation": [-0.24, 0.0, 0.0]},
+                {"name": "Bip001LThigh", "children": [10], "translation": [0.10, -0.05, 0.0]},
+                {"name": "Bip001LCalf", "children": [11], "translation": [0.0, -0.40, 0.0]},
+                {"name": "Bip001LFoot", "translation": [0.0, -0.40, 0.0]},
+                {"name": "Bip001RThigh", "children": [13], "translation": [-0.10, -0.05, 0.0]},
+                {"name": "Bip001RCalf", "children": [14], "translation": [0.0, -0.40, 0.0]},
+                {"name": "Bip001RFoot", "translation": [0.0, -0.40, 0.0]},
+            ],
+            "buffers": [{"byteLength": len(bin_blob)}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 8},
+                {"buffer": 0, "byteOffset": 8, "byteLength": 32},
+                {"buffer": 0, "byteOffset": 40, "byteLength": 24},
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0.0], "max": [0.5]},
+                {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC4"},
+                {"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC3"},
+            ],
+            "animations": [
+                {
+                    "name": "ClipOne",
+                    "samplers": [
+                        {"input": 0, "interpolation": "LINEAR", "output": 1},
+                        {"input": 0, "interpolation": "LINEAR", "output": 2},
+                    ],
+                    "channels": [
+                        {"sampler": 0, "target": {"node": 1, "path": "rotation"}},
+                        {"sampler": 1, "target": {"node": 0, "path": "translation"}},
+                    ],
+                },
+                {
+                    "name": "ClipTwo",
+                    "samplers": [{"input": 0, "interpolation": "LINEAR", "output": 1}],
+                    "channels": [{"sampler": 0, "target": {"node": 0, "path": "rotation"}}],
+                },
+            ],
+        }).encode("utf-8")
+        while len(gltf_json) % 4 != 0:
+            gltf_json += b" "
+        total_len = 12 + 8 + len(gltf_json) + 8 + len(bin_blob)
+        glb_bytes = (
+            struct.pack("<III", 0x46546C67, 2, total_len)
+            + struct.pack("<II", len(gltf_json), 0x4E4F534A)
+            + gltf_json
+            + struct.pack("<II", len(bin_blob), 0x004E4942)
+            + bin_blob
+        )
+        glb_path.write_bytes(glb_bytes)
+
+        imp_glb = lib_cmd("import-motion", {
+            "source": str(glb_path),
+            "targets": ["rover_male", "v12_partner"],
+            "in_place": True,
+            "loop": True,
+        })
+        self.assertEqual(len(imp_glb), 4)
+        lib_after = json.loads((data_dir / "library.json").read_text(encoding="utf-8"))
+        glb_clips = [c for c in lib_after["clips"] if c.get("kind") == "GLTF" and c.get("character") == "rover_male"]
+        p_clips = [c for c in lib_after["clips"] if c.get("kind") == "GLTF" and c.get("character") == "v12_partner"]
+        self.assertEqual(len(glb_clips), 2)
+        self.assertEqual(len(p_clips), 2)
+
+        # 2. Set bone rotation offset, assign slots, configure v1.2 stage (host_vis=1, climax, liquid), bake and inspect outputs
+        lib_cmd("set-slot", {"char_id": "rover_male", "slot": 1, "clip_id": glb_clips[0]["id"]})
+        lib_cmd("set-slot", {"char_id": "v12_partner", "slot": 1, "clip_id": p_clips[0]["id"]})
+        lib_cmd("set-bone-rot-offset", {"char_id": "rover_male", "bone": "Bip001Head", "rx": 12.5, "ry": -5.0, "rz": 0.0})
+        lib_cmd("set-settings", {
+            "wwmi_mods_dir": str(mods_dir),
+            "character": "rover_male",
+            "host_vis_mode": 1,
+            "climax_auto_link": True,
+            "liquid_enabled": True,
+            "attach_mode": "auto",
+            "partners": {
+                "rover_male": [{
+                    "character": "v12_partner",
+                    "right": 0.0,
+                    "forward": 48.0,
+                    "up": 0.0,
+                    "yaw": 180.0,
+                    "mode": "spawn",
+                    "alternate": False,
+                }]
+            },
+        })
+        baked = lib_cmd("apply", {"char_id": "rover_male"})
+        deploy_dir = Path(baked["deployed"])
+        mod_ini = (deploy_dir / "mod.ini").read_text(encoding="utf-8")
+        spawn_cfg = (deploy_dir / "SpawnConfig.ini").read_text(encoding="utf-8")
+        self.assertIn("$host_vis = 1", spawn_cfg)
+        self.assertIn("$climax_auto_link = 1", spawn_cfg)
+        self.assertIn("[CustomShaderLiquid]", mod_ini)
+        self.assertTrue((deploy_dir / "Textures" / "_liquid_gloss.dds").is_file())
+
+        # 3. Scan expressions + Register host from synthetic WWMI mod folder
+        expr_scan = lib_cmd("scan-expressions", {"char_id": "yangyang"})
+        self.assertEqual(len(expr_scan.get("shared_emotions", [])), 8)
+
+        host_mod = self.tmp / "HostCustomMod"
+        shutil.copytree(v12_wmod, host_mod)
+        host_ini = (host_mod / "mod.ini").read_text(encoding="utf-8").replace("deadbeef", "deadcafe")
+        (host_mod / "mod.ini").write_text(host_ini + "\n[TextureOverrideShapeKey]\nhash = cafe1234\n", encoding="utf-8")
+        host_reg = lib_cmd("import-host-mod", {
+            "source": str(host_mod),
+            "host_id": "custom_host_test",
+            "name": "測試自訂宿主",
+        })
+        self.assertEqual(host_reg["id"], "custom_host_test")
+        hosts_file = data_dir / "skeletons" / "hosts.json"
+        self.assertTrue(hosts_file.is_file())
+        self.assertIn("custom_host_test", hosts_file.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

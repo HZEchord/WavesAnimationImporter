@@ -417,6 +417,45 @@ impl Skeleton {
     }
 
     pub fn locals_from_clip(&self, clip: &Clip) -> Vec<Vec<Mat4>> {
+        self.locals_from_clip_with_offsets(clip, None)
+    }
+
+    pub fn apply_bone_rot_offsets(
+        &self,
+        local: &mut [Vec<Mat4>],
+        offsets: &BTreeMap<String, [f64; 3]>,
+    ) {
+        if offsets.is_empty() || local.is_empty() {
+            return;
+        }
+        for (bname, &[rx_d, ry_d, rz_d]) in offsets {
+            if rx_d.abs() + ry_d.abs() + rz_d.abs() < 1e-4 {
+                continue;
+            }
+            let Some(&bi) = self.index.get(bname) else {
+                continue;
+            };
+            let (sx, cx) = rx_d.to_radians().sin_cos();
+            let (sy, cy) = ry_d.to_radians().sin_cos();
+            let (sz, cz) = rz_d.to_radians().sin_cos();
+            let rx = [[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]];
+            let ry = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
+            let rz = [[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]];
+            let r_off = mat3_mul(&rz, &mat3_mul(&ry, &rx));
+            for frame in local.iter_mut() {
+                let cur_r = mat4_rot(&frame[bi]);
+                let new_r = mat3_mul(&cur_r, &r_off);
+                let tr = mat4_trans(&frame[bi]);
+                frame[bi] = mat4_from_rt(&new_r, tr);
+            }
+        }
+    }
+
+    pub fn locals_from_clip_with_offsets(
+        &self,
+        clip: &Clip,
+        offsets: Option<&BTreeMap<String, [f64; 3]>>,
+    ) -> Vec<Vec<Mat4>> {
         let frames = clip.frame_count;
         let mut local = vec![self.local_bind.clone(); frames];
         let mut keyed = HashSet::new();
@@ -445,12 +484,24 @@ impl Skeleton {
             }
         }
 
+        if let Some(off) = offsets {
+            self.apply_bone_rot_offsets(&mut local, off);
+        }
         apply_twist_bones(self, &mut local, &keyed);
         local
     }
 
     pub fn skin_matrices(&self, clip: &Clip, spring: bool) -> Vec<Vec<Mat4>> {
-        let local = self.locals_from_clip(clip);
+        self.skin_matrices_with_offsets(clip, spring, None)
+    }
+
+    pub fn skin_matrices_with_offsets(
+        &self,
+        clip: &Clip,
+        spring: bool,
+        offsets: Option<&BTreeMap<String, [f64; 3]>>,
+    ) -> Vec<Vec<Mat4>> {
+        let local = self.locals_from_clip_with_offsets(clip, offsets);
         let mut world = self.fk(&local);
         if spring && clip.frame_count > 1 {
             physics::simulate_springs(self, &mut world, clip.fps, clip.loop_anim, true);
@@ -598,5 +649,35 @@ fn apply_twist_bones(skeleton: &Skeleton, local: &mut [Vec<Mat4>], keyed: &HashS
                 applied.insert(j, want);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bone_rot_offset_rotates_target_bone() {
+        let sk = Skeleton::load_builtin("rover_male").unwrap();
+        let clip = Clip {
+            format: FORMAT_NAME.to_string(),
+            version: 1,
+            name: "test".to_string(),
+            fps: 30.0,
+            loop_anim: false,
+            frame_count: 1,
+            tracks: HashMap::new(),
+            morphs: HashMap::new(),
+            gaze_yaw: None,
+            gentle_smile: 0.0,
+        };
+        let mut offsets = BTreeMap::new();
+        offsets.insert("Bip001Head".to_string(), [0.0, 0.0, 30.0]);
+        let local_base = sk.locals_from_clip_with_offsets(&clip, None);
+        let local_rot = sk.locals_from_clip_with_offsets(&clip, Some(&offsets));
+        let hi = sk.index["Bip001Head"];
+        let diff = (local_base[0][hi][0][0] - local_rot[0][hi][0][0]).abs()
+            + (local_base[0][hi][0][1] - local_rot[0][hi][0][1]).abs();
+        assert!(diff > 0.1, "expected 30 deg rotation on Bip001Head");
     }
 }

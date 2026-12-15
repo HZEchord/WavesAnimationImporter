@@ -1,3 +1,21 @@
+## 1.2.0（2026-12-15）
+
+維持零記憶體注入、純 WWMI 著色器安全架構，大幅補齊雙人互動表現、第一人稱視角、骨骼工作室、多語系與互動音效高潮系統：
+
+- **場上主控 4 段顯示切換（`Ctrl+Alt+Insert` + `$host_vis` 0～3）**（`src/bake.rs`、`src/group_bake.rs`、`ui/index.html`）：
+  - 支援「全部顯示 / 僅隱藏頭部（第一人稱保留軀幹與雙手）/ 僅下半身 / 全部隱藏」4 段切換，主視窗與 `Alt+Num0` 懸浮面板 0.01 秒免重烘切換。
+- **任意角色皆可擔任場上主控 ＋ `(主控 → 互動角色)` 專屬校正記憶 ＋ WWMI Mod 新增宿主**（`src/library.rs`、`src/wwmi_mod_import.rs`、`ui/index.html`）：
+  - 開放全部已註冊／匯入角色作為場上主控，並依 `host->partner` 鍵值獨立記憶站位、接觸與吸附偏移。
+  - 新增「從 WWMI Mod 新增場上宿主…」流程，從社群下載的 WWMI 角色外觀自動寫入 `userdata/skeletons/hosts.json`。
+- **3D 幾何吸附分析 ＋ 正面進入口部自動張嘴 ＋ 三段高潮表情狀態機與底端高潮進度條**（`src/interaction.rs`、`mod/WuWaBodyAnim/Shaders/FaceMorphOverride.hlsl`、`ui/index.html`）：
+  - 支援 `關閉 / 自動判定 / 口部接觸 / 骨盆接觸` 模式與 X/Y/Z 0.1 cm 吸附偏移微調；3D 預覽同步顯示綠色吸附目標點；僅正面進入才平滑張開 `"A"` / `"O"` 嘴型（著色器優先級：`嘴部吸附 > 高潮/預設 > 原動畫表情`）。
+  - 新增三組三階段高潮表情（羞憤忍耐、嬌羞愉悅、迷離沉淪）、高潮門檻滑桿（`0.5×–2.0×`）、免插入自動累積開關與 8 組通用情緒／原生 `MorphDeltas.buf` 表情通道掃描。
+- **DX11 GPU 計算液體效果（`LiquidOverride.hlsl`）與多軌互動音效引擎**（`mod/WuWaBodyAnim/Shaders/LiquidOverride.hlsl`、`src/interaction.rs`）：
+  - 男性漂泊者主控時可開啟 DX11 Compute Shader 驅動之 3D 半透明光澤液體效果（高潮射出／骨盆溢出／嘴角滴落，`Ctrl+Alt+L` 與面板按鈕可手動測試）。
+  - 內建 `winmm.dll` 多軌音效引擎（撞擊聲、口部水聲、高潮音效、少女／御姐聲線，優先讀取 `userdata/sounds/` 自訂 `.wav/.mp3`，未放入時以輕量合成 PCM 播放）。
+- **啟動器 3D 單根骨架微調工作室 ＋ 原生 `.glb`/`.gltf` 多段動作匯入 ＋ 繁中／EN／日本語三語系**（`src/skeleton.rs`、`src/preview.rs`、`src/gltf_anim.rs`、`ui/index.html`）：
+  - 3D 預覽內建關節懸停名稱提示、左鍵點擊跳轉選骨、互動角色骨骼優先排序、X/Y/Z ±0.1° 微調滑桿與三軸 RGB Gizmo；並原生支援多段 `.glb`/`.gltf` 骨骼動畫匯入與左上角一鍵三語切換。
+
 ## 1.1.2（2026-12-15）
 
 安全性修補版，功能不變。

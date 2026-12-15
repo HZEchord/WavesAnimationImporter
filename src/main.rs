@@ -8,8 +8,10 @@ mod embedded;
 mod face_morph;
 mod fbx;
 mod fmodel_char;
+mod gltf_anim;
 mod group_bake;
 mod gui;
+mod interaction;
 mod library;
 mod live_bridge;
 mod math;
@@ -49,6 +51,7 @@ fn cmd_info() -> Result<()> {
     let yy = skeleton::Skeleton::load_builtin("yangyang")?;
     let bp = embedded::body_pose_hlsl()?;
     let fm = embedded::face_morph_hlsl()?;
+    let lq = embedded::liquid_hlsl()?;
     let ui = embedded::ui_index_html()?;
     let hosts: HostsPreview = serde_json::from_str(&embedded::hosts_json()?)?;
     let keys: WuwaKeysPreview = serde_json::from_str(&embedded::wuwa_keys_json()?)?;
@@ -68,9 +71,10 @@ fn cmd_info() -> Result<()> {
     println!("embedded hosts:      {}", hosts.hosts.len());
     println!("embedded wuwa_keys:  {} dynamic keys", keys.dynamic_keys.len());
     println!(
-        "embedded shaders:    BodyPoseOverride={} B, FaceMorphOverride={} B, UI={} B",
+        "embedded shaders:    BodyPoseOverride={} B, FaceMorphOverride={} B, LiquidOverride={} B, UI={} B",
         bp.len(),
         fm.len(),
+        lq.len(),
         ui.len()
     );
     Ok(())
@@ -272,6 +276,11 @@ fn cmd_import_motion(args: &[String]) -> Result<()> {
     let src = match ext.as_str() {
         "vmd" => vmd::VmdMotion::load(&in_path)?.sample()?,
         "fbx" => fbx::load_fbx_motion(&in_path)?,
+        "glb" | "gltf" => gltf_anim::load_gltf_motions(&in_path)?
+            .into_iter()
+            .next()
+            .context("glTF / GLB 內沒有可用動畫")?
+            .1,
         _ => bail!("不支援的動作檔格式：{input}"),
     };
 
@@ -530,6 +539,7 @@ fn build_partner_specs(
             up: job.up.unwrap_or(0.0),
             yaw: job.yaw.unwrap_or(default_y),
             mode,
+            bone_offsets: None,
         });
     }
     Ok(specs)
@@ -1279,6 +1289,36 @@ fn cmd_library_cmd(args: &[String]) -> Result<()> {
             let saved = diag::export_diagnostic_report(&lib, &PathBuf::from(&p))?;
             serde_json::json!({"path": saved.to_string_lossy()})
         }
+        "set-bone-rot-offset" => {
+            let cid = str_arg("char_id").unwrap_or_else(|| lib.settings.character.clone());
+            let bone = str_arg("bone").context("bone required")?;
+            let rot: [f64; 3] = [
+                json_args.get("rx").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                json_args.get("ry").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                json_args.get("rz").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            ];
+            lib.set_bone_rot_offset(&cid, &bone, rot)?;
+            serde_json::json!({"ok": true})
+        }
+        "reset-bone-rot-offsets" => {
+            let cid = str_arg("char_id").unwrap_or_default();
+            lib.reset_bone_rot_offsets(&cid)?;
+            serde_json::json!({"ok": true})
+        }
+        "scan-expressions" => {
+            let cid = str_arg("char_id").unwrap_or_else(|| lib.settings.character.clone());
+            lib.scan_character_expressions(&cid)?
+        }
+        "import-host-mod" => {
+            let src = PathBuf::from(str_arg("source").context("source required")?);
+            let hid = str_arg("host_id");
+            let nm = str_arg("name");
+            lib.import_wwmi_host(&src, hid.as_deref(), nm.as_deref())?
+        }
+        "open-sounds-dir" => {
+            let dir = interaction::ensure_sounds_folders(&lib.data_dir)?;
+            serde_json::json!({"sounds_dir": dir.to_string_lossy()})
+        }
         other => bail!("unknown library-cmd op: {other}"),
     };
     println!("{}", serde_json::to_string_pretty(&res)?);
@@ -1356,6 +1396,9 @@ fn cmd_preview_json(args: &[String]) -> Result<()> {
             motion_token,
             hide_host,
             partners: Vec::new(),
+            bone_offsets: std::collections::BTreeMap::new(),
+            attach_mode: String::new(),
+            attach_offset: [0.0, 0.0, 0.0],
         }
     };
     let payload = preview::build_preview_payload(&mut lib, &req)?;
@@ -1482,5 +1525,62 @@ mod tests {
         }
         let ease_mid = vmd::bezier(0.5, 64.0 / 127.0, 0.0, 64.0 / 127.0, 1.0);
         assert!((ease_mid - 0.5).abs() < 0.01);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn all_embedded_hlsl_compile_with_d3dcompiler() {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn LoadLibraryA(lp_lib: *const u8) -> *mut c_void;
+            fn GetProcAddress(hmod: *mut c_void, name: *const u8) -> *const c_void;
+        }
+        type D3DCompileFn = unsafe extern "system" fn(
+            *const u8,
+            usize,
+            *const u8,
+            *const c_void,
+            *const c_void,
+            *const u8,
+            *const u8,
+            u32,
+            u32,
+            *mut *mut c_void,
+            *mut *mut c_void,
+        ) -> i32;
+        let hmod = unsafe { LoadLibraryA(b"d3dcompiler_47.dll\0".as_ptr()) };
+        if hmod.is_null() {
+            return;
+        }
+        let fp = unsafe { GetProcAddress(hmod, b"D3DCompile\0".as_ptr()) };
+        if fp.is_null() {
+            return;
+        }
+        let d3d_compile: D3DCompileFn = unsafe { std::mem::transmute(fp) };
+        for (name, src) in [
+            ("BodyPoseOverride.hlsl\0", embedded::body_pose_hlsl().unwrap()),
+            ("FaceMorphOverride.hlsl\0", embedded::face_morph_hlsl().unwrap()),
+            ("LiquidOverride.hlsl\0", embedded::liquid_hlsl().unwrap()),
+        ] {
+            let mut code: *mut c_void = std::ptr::null_mut();
+            let mut err: *mut c_void = std::ptr::null_mut();
+            let hr = unsafe {
+                d3d_compile(
+                    src.as_ptr(),
+                    src.len(),
+                    name.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    b"main\0".as_ptr(),
+                    b"cs_5_0\0".as_ptr(),
+                    0,
+                    0,
+                    &mut code,
+                    &mut err,
+                )
+            };
+            assert_eq!(hr, 0, "HLSL {name} failed D3DCompile hr={hr:#x}");
+        }
     }
 }

@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
-<title>鳴潮動畫匯入器 1.1.2</title>
+<title>鳴潮動畫匯入器 1.2.0</title>
 <link rel="icon" type="image/png" href="/icon.png" />
 <style>
   :root {
@@ -114,6 +114,25 @@
     border: 1px solid #2b3c4f; color: #a9bdd0; font-size: 12px;
   }
   .pill.active { background: #3a2b1d; border-color: var(--accent); color: var(--accent); font-weight: 700; }
+  .lang-btn {
+    flex: 1; padding: 3px 4px; font-size: 11px; border-radius: 5px;
+    background: #17212d; border: 1px solid #273748; color: #9db2c6;
+  }
+  .lang-btn.active { background: #2c3e52; border-color: var(--accent); color: var(--accent); font-weight: 700; }
+  .chip-btn {
+    padding: 3px 8px; font-size: 11.5px; border-radius: 11px;
+    background: #182330; border: 1px solid #2c3e52; color: #c7d8e8;
+  }
+  .chip-btn:hover { border-color: var(--accent); color: #fff; }
+  .climax-track {
+    flex: 1 1 auto; height: 8px; background: #0c131b; border: 1px solid #2b3c50;
+    border-radius: 99px; overflow: hidden;
+  }
+  .climax-fill {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, #4fa4ff, #f9ae6c 55%, #ff5e92);
+    transition: width 0.14s linear;
+  }
 
   .stage-grid { display: grid; grid-template-columns: 1.08fr 1fr; gap: 10px; flex: 1 1 auto; min-height: 0; }
   @media (max-width: 980px) { .stage-grid { grid-template-columns: 1fr; } }
@@ -161,7 +180,18 @@
     width: 760px; max-width: 94vw; max-height: 90vh; display: flex; flex-direction: column;
     box-shadow: 0 18px 50px rgba(0,0,0,0.65); overflow: hidden;
   }
-  .modal.wide { width: 920px; height: 680px; }
+  .modal.wide { width: 1080px; height: 700px; }
+  .preview-split { display: flex; gap: 10px; flex: 1 1 auto; min-height: 0; }
+  .preview-canvas-wrap { position: relative; flex: 1 1 auto; min-width: 0; display: flex; }
+  #pvTooltip {
+    position: absolute; pointer-events: none; background: rgba(10,16,24,0.92);
+    border: 1px solid var(--accent); color: #ffe7ce; padding: 3px 7px; border-radius: 5px;
+    font-size: 11.5px; white-space: nowrap; z-index: 20;
+  }
+  .pv-bone-panel {
+    width: 300px; flex-shrink: 0; background: #101721; border: 1px solid #27384b;
+    border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 7px; overflow-y: auto;
+  }
   .modal-head {
     background: #172333; border-bottom: 1px solid #2d445e; padding: 10px 14px;
     display: flex; align-items: center; justify-content: space-between; font-weight: 700; color: #7cc0ff;
@@ -197,25 +227,30 @@
 <!-- ==================== MAIN LAUNCHER SHELL ==================== -->
 <div id="appShell" class="hidden">
   <aside id="sidebar">
-    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
       <img src="/icon.png" alt="WAI" style="width:40px;height:40px;border-radius:9px;flex-shrink:0" />
       <div style="min-width:0">
         <div class="brand-logo" style="font-size:24px;line-height:1">WAI</div>
-        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter &middot; v1.1.2</div>
+        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter &middot; v1.2.0</div>
       </div>
     </div>
-    <button class="nav-btn active" data-tab="0">&#x1F3AD;  雙人舞台・生成角色</button>
-    <button class="nav-btn" data-tab="1">&#x1F4E6;  動作庫與角色模型</button>
-    <button class="nav-btn" data-tab="2">&#x2699;  物理與系統設定</button>
+    <div class="row" id="langSwitch" style="gap:4px;margin-bottom:8px">
+      <button class="lang-btn active" data-lang="zh-TW">繁中</button>
+      <button class="lang-btn" data-lang="en">EN</button>
+      <button class="lang-btn" data-lang="ja">日本語</button>
+    </div>
+    <button class="nav-btn active" data-tab="0" data-i18n="navStage">&#x1F3AD;  雙人舞台・生成角色</button>
+    <button class="nav-btn" data-tab="1" data-i18n="navLib">&#x1F4E6;  動作庫與角色模型</button>
+    <button class="nav-btn" data-tab="2" data-i18n="navSet">&#x2699;  物理與系統設定</button>
     <div style="flex:1"></div>
-    <div class="muted" style="margin-bottom:2px">快捷工具與目錄</div>
-    <button class="side-btn" id="btnOpenMods">&#x1F4C2;  開啟 Mods 資料夾</button>
-    <button class="side-btn" id="btnOpenData">&#x1F5C2;  開啟資料目錄</button>
-    <button class="side-btn" id="btnSidePak">&#x26A1;  從鳴潮直讀角色…</button>
-    <button class="side-btn" id="btnSideMod">&#x1F457;  匯入外部外觀 Mod…</button>
-    <button class="side-btn" id="btnSideSetup">&#x1F527;  首次設定精靈…</button>
-    <button class="side-btn" id="btnCheckUpdate">&#x1F504;  檢查版本更新…</button>
-    <button class="side-btn" id="btnSideDiag">&#x1F4CB;  匯出診斷 Log…</button>
+    <div class="muted" style="margin-bottom:2px" data-i18n="quickTools">快捷工具與目錄</div>
+    <button class="side-btn" id="btnOpenMods" data-i18n="openMods">&#x1F4C2;  開啟 Mods 資料夾</button>
+    <button class="side-btn" id="btnOpenData" data-i18n="openData">&#x1F5C2;  開啟資料目錄</button>
+    <button class="side-btn" id="btnSidePak" data-i18n="sidePak">&#x26A1;  從鳴潮直讀角色…</button>
+    <button class="side-btn" id="btnSideMod" data-i18n="sideMod">&#x1F457;  匯入外部外觀 Mod…</button>
+    <button class="side-btn" id="btnSideSetup" data-i18n="sideSetup">&#x1F527;  首次設定精靈…</button>
+    <button class="side-btn" id="btnCheckUpdate" data-i18n="checkUpd">&#x1F504;  檢查版本更新…</button>
+    <button class="side-btn" id="btnSideDiag" data-i18n="sideDiag">&#x1F4CB;  匯出診斷 Log…</button>
   </aside>
 
   <main id="mainArea">
@@ -223,10 +258,10 @@
     <div class="top-bar">
       <div id="wwmiStatusText" class="grow" style="font-size:12.5px">載入器檢測中…</div>
       <button class="teal hidden" id="btnUpdateTop">&#x2B06; 發現新版</button>
-      <button id="btnRefreshWwmi">重新檢測</button>
-      <button id="btnOpenXxmi">XXMI 設定</button>
-      <button class="teal" id="btnToggleOverlay">&#x1F4CC; 遊戲懸浮面板 (Alt+Num0)</button>
-      <button class="primary" id="btnLaunchGame">&#x25B6; 啟動鳴潮（自動掛載 WWMI）</button>
+      <button id="btnRefreshWwmi" data-i18n="refreshWwmi">重新檢測</button>
+      <button id="btnOpenXxmi" data-i18n="openXxmi">XXMI 設定</button>
+      <button class="teal" id="btnToggleOverlay" data-i18n="toggleOverlay">&#x1F4CC; 遊戲懸浮面板 (Alt+Num0)</button>
+      <button class="primary" id="btnLaunchGame" data-i18n="launchGame">&#x25B6; 啟動鳴潮（自動掛載 WWMI）</button>
     </div>
 
     <div class="pages">
@@ -245,15 +280,18 @@
 
         <!-- Host bar -->
         <div class="actor-bar row-wrap">
-          <span style="color:#7ee0d8;font-weight:700">&#x1F3AE; 場上主控</span>
+          <span style="color:#7ee0d8;font-weight:700" data-i18n="stageHostLbl">&#x1F3AE; 場上主控</span>
           <select id="stageHostChar"></select>
-          <span style="color:#7ee0d8;font-weight:700">主控動作</span>
+          <span style="color:#7ee0d8;font-weight:700" data-i18n="hostMotionLbl">主控動作</span>
           <select id="stageHostMotion" class="grow"></select>
-          <button id="btnPickHostMotion">&#x1F4C1; 挑動作…</button>
-          <button id="btnPreviewHost">&#x1F441; 預覽</button>
-          <label class="chk" title="隱藏場上主控角色本體與武器，保留面前生成角色">
-            <input type="checkbox" id="chkHideHost" /> 隱藏主控（第一人稱）
-          </label>
+          <button id="btnPickHostMotion" data-i18n="pickHostMotion">&#x1F4C1; 挑動作…</button>
+          <button id="btnPreviewHost" data-i18n="previewBtn">&#x1F441; 預覽</button>
+          <select id="selHostVis" title="主控角色遊戲內可見模式 (Ctrl+Alt+Insert 循環)">
+            <option value="0" data-i18n="vis0">全部顯示</option>
+            <option value="1" data-i18n="vis1">僅隱藏頭部（第一人稱）</option>
+            <option value="2" data-i18n="vis2">僅下半身</option>
+            <option value="3" data-i18n="vis3">全部隱藏</option>
+          </select>
         </div>
 
         <!-- Contact Offset Row (shown for pose:* interaction) -->
@@ -310,17 +348,70 @@
             <!-- Collapsible Expression Studio (GPU Live Override) -->
             <div class="card" style="padding:7px 9px;background:#101720">
               <div class="row">
-                <span class="grow" style="font-size:12px;color:#ffd8a8;font-weight:700">&#x1F60A; 表情預設與微調（Ctrl+Alt+M・0.01 秒免重烘）</span>
+                <span class="grow" style="font-size:12px;color:#ffd8a8;font-weight:700" data-i18n="exprStudioHdr">&#x1F60A; 表情預設與微調（Ctrl+Alt+M・0.01 秒免重烘）</span>
                 <select id="exprPresetSel" style="width:140px"></select>
-                <button id="btnExprToggle">微調 &#x25BC;</button>
+                <button id="btnExprToggle" data-i18n="tuneToggle">微調 &#x25BC;</button>
               </div>
               <div id="exprStudioBody" class="hidden" style="margin-top:6px;display:flex;flex-direction:column;gap:4px">
-                <div class="fine-step"><span class="lbl">覆蓋強度</span><input type="range" id="slExprBlend" min="0" max="1" step="0.05" value="0" /><span id="valExprBlend" class="muted" style="width:40px;text-align:right">0.00</span></div>
-                <div class="fine-step"><span class="lbl">微笑幅度</span><input type="range" id="slExprSmile" min="0" max="1" step="0.05" value="0" /><span id="valExprSmile" class="muted" style="width:40px;text-align:right">0.00</span></div>
-                <div class="fine-step"><span class="lbl">閉眼 / 笑眼</span><input type="range" id="slExprEye" min="-1" max="1" step="0.05" value="0" /><span id="valExprEye" class="muted" style="width:40px;text-align:right">0.00</span></div>
-                <div class="fine-step"><span class="lbl">張口度</span><input type="range" id="slExprMouth" min="0" max="1" step="0.05" value="0" /><span id="valExprMouth" class="muted" style="width:40px;text-align:right">0.00</span></div>
-                <div class="fine-step"><span class="lbl">眉型情緒</span><input type="range" id="slExprBrow" min="-1" max="1" step="0.05" value="0" /><span id="valExprBrow" class="muted" style="width:40px;text-align:right">0.00</span></div>
-                <div class="fine-step"><span class="lbl">眼神左右</span><input type="range" id="slExprGaze" min="-1" max="1" step="0.05" value="0" /><span id="valExprGaze" class="muted" style="width:40px;text-align:right">0.00</span></div>
+                <div id="sharedEmotionChips" class="row-wrap" style="gap:4px;margin-bottom:2px"></div>
+                <div class="row-wrap" style="gap:6px;margin-bottom:2px">
+                  <button id="btnScanExpr" class="teal" style="padding:3px 9px;font-size:11.5px" data-i18n="scanExpr">&#x1F50D; 掃描角色原生表情通道</button>
+                  <span id="scanExprHint" class="muted"></span>
+                </div>
+                <div id="nativeExprResults" class="row-wrap" style="gap:4px"></div>
+                <div class="fine-step"><span class="lbl">覆蓋強度</span><button class="step-btn step-expr" data-target="slExprBlend" data-delta="-0.05">−</button><input type="range" id="slExprBlend" min="0" max="1" step="0.05" value="0" /><button class="step-btn step-expr" data-target="slExprBlend" data-delta="0.05">＋</button><span id="valExprBlend" class="muted" style="width:40px;text-align:right">0.00</span></div>
+                <div class="fine-step"><span class="lbl">微笑幅度</span><button class="step-btn step-expr" data-target="slExprSmile" data-delta="-0.05">−</button><input type="range" id="slExprSmile" min="0" max="1" step="0.05" value="0" /><button class="step-btn step-expr" data-target="slExprSmile" data-delta="0.05">＋</button><span id="valExprSmile" class="muted" style="width:40px;text-align:right">0.00</span></div>
+                <div class="fine-step"><span class="lbl">閉眼 / 笑眼</span><button class="step-btn step-expr" data-target="slExprEye" data-delta="-0.05">−</button><input type="range" id="slExprEye" min="-1" max="1" step="0.05" value="0" /><button class="step-btn step-expr" data-target="slExprEye" data-delta="0.05">＋</button><span id="valExprEye" class="muted" style="width:40px;text-align:right">0.00</span></div>
+                <div class="fine-step"><span class="lbl">張口度</span><button class="step-btn step-expr" data-target="slExprMouth" data-delta="-0.05">−</button><input type="range" id="slExprMouth" min="0" max="1" step="0.05" value="0" /><button class="step-btn step-expr" data-target="slExprMouth" data-delta="0.05">＋</button><span id="valExprMouth" class="muted" style="width:40px;text-align:right">0.00</span></div>
+                <div class="fine-step"><span class="lbl">眉型情緒</span><button class="step-btn step-expr" data-target="slExprBrow" data-delta="-0.05">−</button><input type="range" id="slExprBrow" min="-1" max="1" step="0.05" value="0" /><button class="step-btn step-expr" data-target="slExprBrow" data-delta="0.05">＋</button><span id="valExprBrow" class="muted" style="width:40px;text-align:right">0.00</span></div>
+                <div class="fine-step"><span class="lbl">眼神左右</span><button class="step-btn step-expr" data-target="slExprGaze" data-delta="-0.05">−</button><input type="range" id="slExprGaze" min="-1" max="1" step="0.05" value="0" /><button class="step-btn step-expr" data-target="slExprGaze" data-delta="0.05">＋</button><span id="valExprGaze" class="muted" style="width:40px;text-align:right">0.00</span></div>
+              </div>
+            </div>
+            <!-- Collapsible Attachment, Climax & Audio Engine Card -->
+            <div class="card" style="padding:7px 9px;background:#101720">
+              <div class="row-wrap">
+                <span class="grow" style="font-size:12px;color:#8ee8dd;font-weight:700" data-i18n="interStudioHdr">&#x1F4A6; 互動吸附・三段高潮・液體與音效連動</span>
+                <select id="selAttachMode" style="width:128px" title="正面接觸時自動計算張嘴與高潮累積">
+                  <option value="off" data-i18n="attOff">吸附：關閉</option>
+                  <option value="auto" data-i18n="attAuto">吸附：自動判定</option>
+                  <option value="mouth" data-i18n="attMouth">吸附：口部接觸</option>
+                  <option value="pelvis" data-i18n="attPelvis">吸附：骨盆接觸</option>
+                </select>
+                <button id="btnInterToggle" data-i18n="tuneToggle">微調 &#x25BC;</button>
+              </div>
+              <div id="interStudioBody" class="hidden" style="margin-top:6px;display:flex;flex-direction:column;gap:5px">
+                <div class="fine-step"><span class="lbl">吸附 X</span><button class="step-btn step-attach" data-target="slAttachX" data-delta="-0.1">−</button><input type="range" id="slAttachX" min="-30" max="30" step="0.1" value="0" /><button class="step-btn step-attach" data-target="slAttachX" data-delta="0.1">＋</button><span id="valAttachX" class="muted" style="width:44px;text-align:right">0.0</span></div>
+                <div class="fine-step"><span class="lbl">吸附 Y</span><button class="step-btn step-attach" data-target="slAttachY" data-delta="-0.1">−</button><input type="range" id="slAttachY" min="-30" max="30" step="0.1" value="0" /><button class="step-btn step-attach" data-target="slAttachY" data-delta="0.1">＋</button><span id="valAttachY" class="muted" style="width:44px;text-align:right">0.0</span></div>
+                <div class="fine-step"><span class="lbl">吸附 Z</span><button class="step-btn step-attach" data-target="slAttachZ" data-delta="-0.1">−</button><input type="range" id="slAttachZ" min="-30" max="30" step="0.1" value="0" /><button class="step-btn step-attach" data-target="slAttachZ" data-delta="0.1">＋</button><span id="valAttachZ" class="muted" style="width:44px;text-align:right">0.0</span><button id="btnResetAttach" style="padding:2px 7px;font-size:11px">重設</button></div>
+                <div class="row-wrap" style="gap:8px;margin-top:2px">
+                  <label class="chk"><input type="checkbox" id="chkClimaxAuto" /> <span data-i18n="climaxAuto">高潮自動三階段表情</span></label>
+                  <label class="chk"><input type="checkbox" id="chkClimaxNoContact" /> <span data-i18n="climaxNoContact">免插入自動累積</span></label>
+                  <label class="chk"><input type="checkbox" id="chkShowClimaxBar" checked /> <span data-i18n="showClimaxBar">顯示高潮條</span></label>
+                </div>
+                <div class="row-wrap">
+                  <span class="muted">高潮組</span>
+                  <select id="selClimaxSet" style="width:125px">
+                    <option value="1">1. 羞憤忍耐</option>
+                    <option value="2">2. 嬌羞愉悅</option>
+                    <option value="3">3. 迷離沉淪</option>
+                  </select>
+                  <label class="chk"><input type="checkbox" id="chkLiquidEn" /> <span data-i18n="liquidEn">3D 高潮液體 (男主)</span></label>
+                  <button id="btnTestLiquid" style="padding:3px 8px;font-size:11.5px">&#x1F4A6; 測試液體／高潮</button>
+                </div>
+                <div class="fine-step"><span class="lbl">高潮門檻</span><button class="step-btn step-attach" data-target="slClimaxThresh" data-delta="-0.1">−</button><input type="range" id="slClimaxThresh" min="0.5" max="2.0" step="0.1" value="1.0" /><button class="step-btn step-attach" data-target="slClimaxThresh" data-delta="0.1">＋</button><span id="valClimaxThresh" class="muted" style="width:44px;text-align:right">1.0x</span></div>
+                <div class="row-wrap" style="border-top:1px solid #1e2c3d;padding-top:5px">
+                  <label class="chk"><input type="checkbox" id="chkAudioLink" /> <span data-i18n="audioLink">互動音效連動</span></label>
+                  <select id="selVoiceMode" style="width:110px">
+                    <option value="off">人聲：關閉</option>
+                    <option value="light">人聲：少女</option>
+                    <option value="deep">人聲：御姐</option>
+                  </select>
+                  <button id="btnOpenSounds" style="padding:3px 8px;font-size:11.5px">&#x1F4C2; 音效包目錄</button>
+                </div>
+                <div class="fine-step"><span class="lbl">撞擊音量</span><input type="range" id="slSfxImpact" min="0" max="100" step="5" value="70" /><span id="valSfxImpact" class="muted" style="width:36px;text-align:right">70</span></div>
+                <div class="fine-step"><span class="lbl">口交水聲</span><input type="range" id="slSfxOral" min="0" max="100" step="5" value="70" /><span id="valSfxOral" class="muted" style="width:36px;text-align:right">70</span></div>
+                <div class="fine-step"><span class="lbl">高潮音效</span><input type="range" id="slSfxClimax" min="0" max="100" step="5" value="80" /><span id="valSfxClimax" class="muted" style="width:36px;text-align:right">80</span></div>
+                <div class="fine-step"><span class="lbl">人聲音量</span><input type="range" id="slVoiceVol" min="0" max="100" step="5" value="75" /><span id="valVoiceVol" class="muted" style="width:36px;text-align:right">75</span></div>
               </div>
             </div>
             <!-- BGM Row -->
@@ -383,12 +474,20 @@
           </div>
         </div>
 
+        <!-- Climax Live Gauge -->
+        <div id="climaxBarWrap" class="card row hidden" style="padding:6px 12px;gap:10px">
+          <span id="climaxStageBadge" style="color:#ff9ac2;font-weight:700;font-size:12px">高潮階段 1/3</span>
+          <div class="climax-track"><div id="climaxFill" class="climax-fill"></div></div>
+          <span id="climaxMeta" class="muted" style="min-width:115px;text-align:right">0% &middot; 1.0x &middot; 0 次</span>
+        </div>
+
         <!-- Stage Bottom Action Bar -->
         <div class="card row-wrap" style="padding:9px 12px">
           <div id="stageSummary" class="grow muted">舞台配置就緒</div>
-          <button id="btnStagePreview3d">&#x1F441; 3D 雙人舞台預覽</button>
-          <button class="teal" id="btnLivePlace">&#x26A1; 僅更新站位（0.01 秒免重烘）</button>
-          <button class="primary" id="btnApplyStage">&#x1F680; 套用舞台到遊戲（自動轉動作＋烘焙部署）</button>
+          <button id="btnStageBones" data-i18n="stageBonesBtn">&#x1F9B4; 3D 骨架微調</button>
+          <button id="btnStagePreview3d" data-i18n="stagePreviewBtn">&#x1F441; 3D 雙人舞台預覽</button>
+          <button class="teal" id="btnLivePlace" data-i18n="livePlaceBtn">&#x26A1; 僅更新站位（0.01 秒免重烘）</button>
+          <button class="primary" id="btnApplyStage" data-i18n="applyStageBtn">&#x1F680; 套用舞台到遊戲（自動轉動作＋烘焙部署）</button>
         </div>
       </section>
 
@@ -402,6 +501,7 @@
               <select id="libCharBox" class="grow"></select>
               <button id="btnLibPak">&#x26A1; 從遊戲直讀角色…</button>
               <button id="btnLibMod">&#x1F457; 匯入外觀 Mod…</button>
+              <button id="btnLibHostMod">&#x2795; 從 WWMI Mod 新增宿主…</button>
               <button id="btnLibGlb">匯入 .glb…</button>
             </div>
             <div class="row hidden" id="libHostRow">
@@ -481,9 +581,10 @@
             <button id="btnBrowseFmodel">瀏覽…</button>
           </div>
           <div class="row-wrap" style="margin-top:4px">
-            <button id="btnSaveSettings" class="primary">儲存設定</button>
-            <button id="btnSettingsCheckUpdate">&#x1F504; 檢查並自動更新…</button>
-            <span class="muted">FBX 已由內建 ufbx 原生讀取（免安裝 Blender 4.2）。</span>
+            <button id="btnSaveSettings" class="primary" data-i18n="saveSetBtn">儲存設定</button>
+            <button id="btnSetHostMod" data-i18n="addHostModBtn">&#x2795; 從 WWMI Mod 新增場上宿主…</button>
+            <button id="btnSettingsCheckUpdate" data-i18n="checkUpdBtn">&#x1F504; 檢查並自動更新…</button>
+            <span class="muted">FBX / glTF / GLB / VMD 皆已內建原生讀取。</span>
           </div>
         </div>
         <div class="card" style="display:flex;flex-direction:column;gap:9px">
@@ -526,8 +627,13 @@
     <button class="ov-win-btn" id="ovCloseBtn" title="隱藏面板">&#x2715;</button>
   </div>
   <div class="ov-body" id="ovBody">
-    <div class="row" style="justify-content:space-between">
-      <label class="chk"><input type="checkbox" id="ovHideHost" /> &#x1F441; 隱藏主控</label>
+    <div class="row" style="justify-content:space-between;gap:6px">
+      <select id="ovHostVis" style="flex:1">
+        <option value="0">主控：全部顯示</option>
+        <option value="1">主控：僅隱藏頭部（第一人稱）</option>
+        <option value="2">主控：僅下半身</option>
+        <option value="3">主控：全部隱藏</option>
+      </select>
       <label class="chk"><input type="checkbox" id="ovSpawnEn" /> &#x2728; 顯示生成角色</label>
     </div>
     <div class="row">
@@ -566,6 +672,11 @@
     <div class="row">
       <button id="ovLiveBtn" class="teal">&#x26A1; 寫入站位 (按 F10)</button>
       <button id="ovBakeBtn" class="primary grow">&#x1F680; 套用角色／動作變更</button>
+    </div>
+    <div id="ovClimaxBarWrap" class="row hidden" style="gap:6px">
+      <span id="ovClimaxBadge" style="color:#ff9ac2;font-weight:700;font-size:11px">階段 1</span>
+      <div class="climax-track" style="height:6px"><div id="ovClimaxFill" class="climax-fill"></div></div>
+      <span id="ovClimaxMeta" class="muted" style="font-size:11px">0%</span>
     </div>
     <div id="ovStatus" class="muted">提示：站位滑桿 0.01 秒自動寫入 SpawnConfig.ini。</div>
   </div>
@@ -619,7 +730,186 @@ window.__WAI_PUSH = (ev) => {
   if (ev.type === 'progress') logLine(ev.text || '');
   if (ev.type === 'state') refreshState();
   if (ev.type === 'bgm') updateBgmUi(ev.bgm);
+  if (ev.type === 'climax') updateClimaxUi(ev.climax);
 };
+
+const I18N = {
+  'zh-TW': {
+    navStage: '\u{1F3AD}  雙人舞台・生成角色',
+    navLib: '\u{1F4E6}  動作庫與角色模型',
+    navSet: '\u2699  物理與系統設定',
+    quickTools: '快捷工具與目錄',
+    openMods: '\u{1F4C2}  開啟 Mods 資料夾',
+    openData: '\u{1F5C2}  開啟資料目錄',
+    sidePak: '\u26A1  從鳴潮直讀角色…',
+    sideMod: '\u{1F457}  匯入外部外觀 Mod…',
+    sideSetup: '\u{1F527}  首次設定精靈…',
+    checkUpd: '\u{1F504}  檢查版本更新…',
+    sideDiag: '\u{1F4CB}  匯出診斷 Log…',
+    refreshWwmi: '重新檢測',
+    openXxmi: 'XXMI 設定',
+    toggleOverlay: '\u{1F4CC} 遊戲懸浮面板 (Alt+Num0)',
+    launchGame: '\u25B6 啟動鳴潮（自動掛載 WWMI）',
+    stageHostLbl: '\u{1F3AE} 場上主控',
+    hostMotionLbl: '主控動作',
+    pickHostMotion: '\u{1F4C1} 挑動作…',
+    previewBtn: '\u{1F441} 預覽',
+    vis0: '全部顯示',
+    vis1: '僅隱藏頭部（第一人稱）',
+    vis2: '僅下半身',
+    vis3: '全部隱藏',
+    exprStudioHdr: '\u{1F60A} 表情預設與微調（Ctrl+Alt+M・0.01 秒免重烘）',
+    interStudioHdr: '\u{1F4A6} 互動吸附・三段高潮・液體與音效連動',
+    tuneToggle: '微調 \u25BC',
+    scanExpr: '\u{1F50D} 掃描角色原生表情通道',
+    attOff: '吸附：關閉',
+    attAuto: '吸附：自動判定',
+    attMouth: '吸附：口部接觸',
+    attPelvis: '吸附：骨盆接觸',
+    climaxAuto: '高潮自動三階段表情',
+    climaxNoContact: '免插入自動累積',
+    showClimaxBar: '顯示高潮條',
+    liquidEn: '3D 高潮液體 (男主)',
+    audioLink: '互動音效連動',
+    stageBonesBtn: '\u{1F9B4} 3D 骨架微調',
+    stagePreviewBtn: '\u{1F441} 3D 雙人舞台預覽',
+    livePlaceBtn: '\u26A1 僅更新站位（0.01 秒免重烘）',
+    applyStageBtn: '\u{1F680} 套用舞台到遊戲（自動轉動作＋烘焙部署）',
+    saveSetBtn: '儲存設定',
+    addHostModBtn: '\u2795 從 WWMI Mod 新增場上宿主…',
+    checkUpdBtn: '\u{1F504} 檢查並自動更新…'
+  },
+  en: {
+    navStage: '\u{1F3AD}  Paired Stage & Spawn',
+    navLib: '\u{1F4E6}  Motions & Characters',
+    navSet: '\u2699  Physics & Settings',
+    quickTools: 'Quick Tools & Folders',
+    openMods: '\u{1F4C2}  Open Mods Folder',
+    openData: '\u{1F5C2}  Open Data Folder',
+    sidePak: '\u26A1  Import from WuWa Pak…',
+    sideMod: '\u{1F457}  Import Appearance Mod…',
+    sideSetup: '\u{1F527}  Setup Wizard…',
+    checkUpd: '\u{1F504}  Check for Updates…',
+    sideDiag: '\u{1F4CB}  Export Diagnostic Log…',
+    refreshWwmi: 'Rescan',
+    openXxmi: 'XXMI Settings',
+    toggleOverlay: '\u{1F4CC} In-Game Overlay (Alt+Num0)',
+    launchGame: '\u25B6 Launch WuWa (WWMI)',
+    stageHostLbl: '\u{1F3AE} Host Actor',
+    hostMotionLbl: 'Host Motion',
+    pickHostMotion: '\u{1F4C1} Pick…',
+    previewBtn: '\u{1F441} Preview',
+    vis0: 'Show Full',
+    vis1: 'Hide Head Only (1st Person)',
+    vis2: 'Lower Body Only',
+    vis3: 'Hide Host All',
+    exprStudioHdr: '\u{1F60A} Expressions & Morph Studio (Ctrl+Alt+M)',
+    interStudioHdr: '\u{1F4A6} Attachment, Climax, Liquid & Audio Link',
+    tuneToggle: 'Tune \u25BC',
+    scanExpr: '\u{1F50D} Scan Native Morph Channels',
+    attOff: 'Attach: Off',
+    attAuto: 'Attach: Auto',
+    attMouth: 'Attach: Mouth',
+    attPelvis: 'Attach: Pelvis',
+    climaxAuto: '3-Stage Climax Auto Expressions',
+    climaxNoContact: 'Build Climax Without Contact',
+    showClimaxBar: 'Show Climax Bar',
+    liquidEn: '3D Climax Liquid (Male Rover)',
+    audioLink: 'Enable Audio Link',
+    stageBonesBtn: '\u{1F9B4} 3D Bone Studio',
+    stagePreviewBtn: '\u{1F441} 3D Stage Preview',
+    livePlaceBtn: '\u26A1 Update Placement Only (0.01s)',
+    applyStageBtn: '\u{1F680} Apply Stage to Game (Bake & Deploy)',
+    saveSetBtn: 'Save Settings',
+    addHostModBtn: '\u2795 Register Host from WWMI Mod…',
+    checkUpdBtn: '\u{1F504} Check & Auto Update…'
+  },
+  ja: {
+    navStage: '\u{1F3AD}  ペアステージ・キャラ召喚',
+    navLib: '\u{1F4E6}  モーション・モデル管理',
+    navSet: '\u2699  物理・システム設定',
+    quickTools: 'クイックツール',
+    openMods: '\u{1F4C2}  Mods フォルダを開く',
+    openData: '\u{1F5C2}  データフォルダを開く',
+    sidePak: '\u26A1  ゲーム Pak から読込…',
+    sideMod: '\u{1F457}  外見 Mod をインポート…',
+    sideSetup: '\u{1F527}  初期セットアップ…',
+    checkUpd: '\u{1F504}  アップデート確認…',
+    sideDiag: '\u{1F4CB}  診断ログを出力…',
+    refreshWwmi: '再検出',
+    openXxmi: 'XXMI 設定',
+    toggleOverlay: '\u{1F4CC} ゲーム内パネル (Alt+Num0)',
+    launchGame: '\u25B6 鳴潮を起動 (WWMI)',
+    stageHostLbl: '\u{1F3AE} 操作キャラ',
+    hostMotionLbl: '操作モーション',
+    pickHostMotion: '\u{1F4C1} 選択…',
+    previewBtn: '\u{1F441} プレビュー',
+    vis0: 'すべて表示',
+    vis1: '頭部のみ非表示 (一人称)',
+    vis2: '下半身のみ表示',
+    vis3: 'すべて非表示',
+    exprStudioHdr: '\u{1F60A} 表情プリセット・微調整 (Ctrl+Alt+M)',
+    interStudioHdr: '\u{1F4A6} 吸着・絶頂3段階・液体・音声連動',
+    tuneToggle: '調整 \u25BC',
+    scanExpr: '\u{1F50D} 標準表情チャンネルをスキャン',
+    attOff: '吸着: オフ',
+    attAuto: '吸着: 自動判定',
+    attMouth: '吸着: 口部接触',
+    attPelvis: '吸着: 骨盤接触',
+    climaxAuto: '絶頂3段階表情を自動連動',
+    climaxNoContact: '非接触でも絶頂ゲージ蓄積',
+    showClimaxBar: '絶頂バーを表示',
+    liquidEn: '3D 絶頂エフェクト (男漂泊者)',
+    audioLink: '音声連動を有効化',
+    stageBonesBtn: '\u{1F9B4} 3D ボーン調整',
+    stagePreviewBtn: '\u{1F441} 3D ステージプレビュー',
+    livePlaceBtn: '\u26A1 配置のみ更新 (0.01秒)',
+    applyStageBtn: '\u{1F680} ゲームへ適用（ベイク＆配置）',
+    saveSetBtn: '設定を保存',
+    addHostModBtn: '\u2795 WWMI Mod からホスト追加…',
+    checkUpdBtn: '\u{1F504} アップデート確認…'
+  }
+};
+
+function applyI18n(lang) {
+  const cur = I18N[lang] ? lang : 'zh-TW';
+  const dict = I18N[cur];
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const k = el.dataset.i18n;
+    if (dict[k]) el.textContent = dict[k];
+  });
+  document.querySelectorAll('.lang-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.lang === cur);
+  });
+  const chips = document.getElementById('sharedEmotionChips');
+  if (chips) { delete chips.dataset.wired; syncExprUi(); }
+}
+
+function updateClimaxUi(clx) {
+  if (!clx) return;
+  const pct = Math.round((clx.progress || 0) * 100);
+  const show = !!(APP?.settings?.show_climax_bar !== false && (clx.active || clx.progress > 0 || clx.climax_count > 0));
+  const wrap = document.getElementById('climaxBarWrap');
+  if (wrap) {
+    wrap.classList.toggle('hidden', !show);
+    const badge = document.getElementById('climaxStageBadge');
+    const fill = document.getElementById('climaxFill');
+    const meta = document.getElementById('climaxMeta');
+    if (badge) badge.textContent = `高潮階段 ${clx.stage || 1}/3`;
+    if (fill) fill.style.width = `${pct}%`;
+    if (meta) meta.textContent = `${pct}% \u00B7 ${(clx.speed || 1).toFixed(1)}x \u00B7 ${clx.climax_count || 0} 次`;
+  }
+  const ovWrap = document.getElementById('ovClimaxBarWrap');
+  if (ovWrap) {
+    ovWrap.classList.toggle('hidden', !show);
+    const ob = document.getElementById('ovClimaxBadge');
+    const of = document.getElementById('ovClimaxFill');
+    const om = document.getElementById('ovClimaxMeta');
+    if (ob) ob.textContent = `階段 ${clx.stage || 1}/3`;
+    if (of) of.style.width = `${pct}%`;
+    if (om) om.textContent = `${pct}%`;
+  }
+}
 
 const PALETTES = [
   { body: '#5eaef8', hair: '#f0cd69', cloth: '#7dd2ff', chest: '#ff96b9', cloud: 'rgba(120,190,255,0.42)', accent: '#bae0ff' },
@@ -659,7 +949,9 @@ async function refreshState() {
 
   if (IS_OVERLAY) renderOverlay();
   else renderMain();
+  applyI18n(s.language || 'zh-TW');
   updateBgmUi(APP.bgm_status);
+  updateClimaxUi(APP.climax_status);
 }
 
 function updateBgmUi(bgm) {
@@ -741,6 +1033,86 @@ function syncExprUi() {
     if (sl) sl.value = val;
     if (lb) lb.textContent = val.toFixed(2);
   }
+  const chips = document.getElementById('sharedEmotionChips');
+  if (chips && !chips.dataset.wired && Array.isArray(APP?.shared_emotions)) {
+    chips.dataset.wired = '1';
+    chips.innerHTML = '';
+    const lang = APP?.settings?.language || 'zh-TW';
+    for (const em of APP.shared_emotions) {
+      const btn = document.createElement('button');
+      btn.className = 'chip-btn';
+      btn.textContent = lang === 'en' ? (em.en || em.zh) : lang === 'ja' ? (em.ja || em.zh) : em.zh;
+      btn.onclick = () => {
+        DRAFT_EXPR = {
+          expr_preset: 0,
+          expr_blend: em.blend, expr_smile: em.smile, expr_eye: em.eye,
+          expr_mouth: em.mouth, expr_brow: em.brow, expr_gaze: em.gaze
+        };
+        syncExprUi();
+        const sl = document.getElementById('slExprBlend');
+        if (sl) sl.dispatchEvent(new Event('input'));
+      };
+      chips.appendChild(btn);
+    }
+  }
+}
+
+function syncInterUi() {
+  if (!APP) return;
+  const s = APP.settings;
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+  setVal('selAttachMode', s.attach_mode || 'off');
+  const ao = s.attach_offset || [0, 0, 0];
+  setVal('slAttachX', ao[0] ?? 0); document.getElementById('valAttachX').textContent = Number(ao[0] ?? 0).toFixed(1);
+  setVal('slAttachY', ao[1] ?? 0); document.getElementById('valAttachY').textContent = Number(ao[1] ?? 0).toFixed(1);
+  setVal('slAttachZ', ao[2] ?? 0); document.getElementById('valAttachZ').textContent = Number(ao[2] ?? 0).toFixed(1);
+  setChk('chkClimaxAuto', s.climax_auto_link);
+  setChk('chkClimaxNoContact', s.climax_without_contact);
+  setChk('chkShowClimaxBar', s.show_climax_bar !== false);
+  setVal('selClimaxSet', String(s.climax_expr_set || 1));
+  setChk('chkLiquidEn', s.liquid_enabled);
+  const thr = Number(s.climax_threshold ?? 1.0);
+  setVal('slClimaxThresh', thr);
+  document.getElementById('valClimaxThresh').textContent = thr.toFixed(1) + 'x';
+  setChk('chkAudioLink', s.audio_link_enabled);
+  setVal('selVoiceMode', s.voice_mode || 'off');
+  for (const [slId, lblId, key, def] of [
+    ['slSfxImpact', 'valSfxImpact', 'sfx_impact_vol', 70],
+    ['slSfxOral', 'valSfxOral', 'sfx_oral_vol', 70],
+    ['slSfxClimax', 'valSfxClimax', 'sfx_climax_vol', 80],
+    ['slVoiceVol', 'valVoiceVol', 'voice_vol', 75]
+  ]) {
+    const v = s[key] ?? def;
+    setVal(slId, v);
+    const l = document.getElementById(lblId);
+    if (l) l.textContent = String(v);
+  }
+}
+
+function recallPairCalibration(hostId, partnerId) {
+  const cal = APP?.settings?.pair_calibrations?.[`${hostId}->${partnerId}`];
+  if (!cal) return false;
+  const p = DRAFT_PARTNERS[ACTIVE_P_IDX];
+  if (p && p.character === partnerId) {
+    p.right = cal.right ?? p.right;
+    p.forward = cal.forward ?? p.forward;
+    p.up = cal.up ?? p.up;
+    p.yaw = cal.yaw ?? p.yaw;
+  }
+  if (Array.isArray(cal.contact_offset) && cal.contact_offset.length === 3) {
+    document.getElementById('offRight').value = cal.contact_offset[0];
+    document.getElementById('offFwd').value = cal.contact_offset[1];
+    document.getElementById('offUp').value = cal.contact_offset[2];
+  }
+  if (Array.isArray(cal.attach_offset) && cal.attach_offset.length === 3) {
+    for (const [i, slId, vId] of [[0, 'slAttachX', 'valAttachX'], [1, 'slAttachY', 'valAttachY'], [2, 'slAttachZ', 'valAttachZ']]) {
+      const v = Number(cal.attach_offset[i] ?? 0);
+      document.getElementById(slId).value = v;
+      document.getElementById(vId).textContent = v.toFixed(1);
+    }
+  }
+  return true;
 }
 
 function renderMain() {
@@ -760,14 +1132,23 @@ function renderMain() {
   }
   if (!pairSel.options.length) pairSel.add(new Option('(尚無已儲存配對舞台)', ''));
 
-  // Host selector (native characters)
+  // Host selector (any character: native hosts + imported characters)
   const hostSel = document.getElementById('stageHostChar');
   hostSel.innerHTML = '';
+  const ogNative = document.createElement('optgroup');
+  ogNative.label = '場上原生宿主';
+  const ogCustom = document.createElement('optgroup');
+  ogCustom.label = '任意已匯入外觀角色（通用主控）';
   for (const c of APP.characters) {
-    if (!c.custom_mesh) hostSel.add(new Option(c.name, c.id));
+    const opt = new Option(c.name, c.id);
+    if (!c.custom_mesh) ogNative.appendChild(opt);
+    else ogCustom.appendChild(opt);
   }
+  if (ogNative.children.length) hostSel.appendChild(ogNative);
+  if (ogCustom.children.length) hostSel.appendChild(ogCustom);
   hostSel.value = s.character;
-  document.getElementById('chkHideHost').checked = !!s.hide_host;
+  const hostVis = s.host_vis_mode ?? (s.hide_host ? 3 : 0);
+  document.getElementById('selHostVis').value = String(hostVis);
 
   const hmSel = document.getElementById('stageHostMotion');
   fillMotionSelect(hmSel, s.character, true);
@@ -793,6 +1174,7 @@ function renderMain() {
   }
 
   renderPartnerControls();
+  syncInterUi();
   drawRadar();
   renderLibraryTab();
   renderSettingsTab();
@@ -1062,12 +1444,14 @@ function buildStageSavePayload() {
   const pChar = document.getElementById('partnerChar').value;
   const slotNum = document.getElementById('partnerSlot').value || '1';
   const pMot = document.getElementById('partnerMotion').value;
+  const hv = Number(document.getElementById('selHostVis')?.value || 0);
   return {
     host_id: s.character,
     host_motion: hm,
     host_native_pose: hNative,
     host_pose_action: hPosAction,
-    hide_host: document.getElementById('chkHideHost').checked,
+    hide_host: hv === 3,
+    host_vis_mode: hv,
     spawn_enabled: document.getElementById('chkSpawnEnabled').checked,
     paired_1to1: document.getElementById('chkPaired1to1').checked,
     no_numpad_mode: document.getElementById('chkNoNumpad').checked,
@@ -1078,6 +1462,24 @@ function buildStageSavePayload() {
     expr_mouth: DRAFT_EXPR.expr_mouth ?? 0.0,
     expr_brow: DRAFT_EXPR.expr_brow ?? 0.0,
     expr_gaze: DRAFT_EXPR.expr_gaze ?? 0.0,
+    attach_mode: document.getElementById('selAttachMode')?.value || 'off',
+    attach_offset: [
+      Number(document.getElementById('slAttachX')?.value) || 0,
+      Number(document.getElementById('slAttachY')?.value) || 0,
+      Number(document.getElementById('slAttachZ')?.value) || 0
+    ],
+    climax_auto_link: !!document.getElementById('chkClimaxAuto')?.checked,
+    climax_without_contact: !!document.getElementById('chkClimaxNoContact')?.checked,
+    climax_expr_set: Number(document.getElementById('selClimaxSet')?.value || 1),
+    climax_threshold: Number(document.getElementById('slClimaxThresh')?.value || 1.0),
+    show_climax_bar: document.getElementById('chkShowClimaxBar')?.checked !== false,
+    liquid_enabled: !!document.getElementById('chkLiquidEn')?.checked,
+    audio_link_enabled: !!document.getElementById('chkAudioLink')?.checked,
+    sfx_impact_vol: Number(document.getElementById('slSfxImpact')?.value ?? 70),
+    sfx_oral_vol: Number(document.getElementById('slSfxOral')?.value ?? 70),
+    sfx_climax_vol: Number(document.getElementById('slSfxClimax')?.value ?? 80),
+    voice_mode: document.getElementById('selVoiceMode')?.value || 'off',
+    voice_vol: Number(document.getElementById('slVoiceVol')?.value ?? 75),
     contact_offset: [
       Number(document.getElementById('offRight').value) || 0,
       Number(document.getElementById('offFwd').value) || 0,
@@ -1119,11 +1521,45 @@ function showModal(title, bodyHtml, buttons = [], wide = false) {
   }
 }
 
-async function openPreview3D(req) {
+async function openPreview3D(req, opts = {}) {
   logLine('正在計算 3D 骨架與網格輪廓預覽…');
-  const payload = await POST('preview', req);
+  const fullReq = { ...req };
+  if (fullReq.stage) {
+    fullReq.attach_mode = document.getElementById('selAttachMode')?.value || APP?.settings?.attach_mode || 'off';
+    fullReq.attach_offset = [
+      Number(document.getElementById('slAttachX')?.value || 0),
+      Number(document.getElementById('slAttachY')?.value || 0),
+      Number(document.getElementById('slAttachZ')?.value || 0)
+    ];
+  }
+  let payload = await POST('preview', fullReq);
+  const showBonesInit = !!opts.openBones || payload.actors.length > 0;
   showModal(payload.title, `
-    <canvas id="previewCanvas" width="880" height="470"></canvas>
+    <div class="preview-split">
+      <div class="preview-canvas-wrap">
+        <canvas id="previewCanvas" width="760" height="500"></canvas>
+        <div id="pvTooltip" class="hidden"></div>
+      </div>
+      <div id="pvBonePanel" class="pv-bone-panel ${showBonesInit ? '' : 'hidden'}">
+        <div class="row" style="justify-content:space-between">
+          <b style="color:#7ee0d8;font-size:12.5px">&#x1F9B4; 單根骨架微調工作室</b>
+          <span class="muted" style="font-size:11px">左鍵點關節跳轉</span>
+        </div>
+        <select id="pvBoneSel" style="width:100%"></select>
+        <div id="pvBoneActorLbl" class="muted" style="font-size:11.5px">未選取關節</div>
+        <div class="fine-step"><span class="lbl" style="color:#ff7e8a;width:44px">X 俯仰</span><button class="step-btn step-pvbone" data-target="pvBoneRx" data-delta="-0.1">−</button><input type="range" id="pvBoneRx" min="-90" max="90" step="0.1" value="0" /><button class="step-btn step-pvbone" data-target="pvBoneRx" data-delta="0.1">＋</button><span id="pvBoneRxVal" class="muted" style="width:42px;text-align:right">0.0°</span></div>
+        <div class="fine-step"><span class="lbl" style="color:#5ee895;width:44px">Y 偏擺</span><button class="step-btn step-pvbone" data-target="pvBoneRy" data-delta="-0.1">−</button><input type="range" id="pvBoneRy" min="-90" max="90" step="0.1" value="0" /><button class="step-btn step-pvbone" data-target="pvBoneRy" data-delta="0.1">＋</button><span id="pvBoneRyVal" class="muted" style="width:42px;text-align:right">0.0°</span></div>
+        <div class="fine-step"><span class="lbl" style="color:#6bbaff;width:44px">Z 滾轉</span><button class="step-btn step-pvbone" data-target="pvBoneRz" data-delta="-0.1">−</button><input type="range" id="pvBoneRz" min="-90" max="90" step="0.1" value="0" /><button class="step-btn step-pvbone" data-target="pvBoneRz" data-delta="0.1">＋</button><span id="pvBoneRzVal" class="muted" style="width:42px;text-align:right">0.0°</span></div>
+        <div class="row-wrap" style="margin-top:4px">
+          <button id="btnResetBone" style="flex:1">歸零此骨</button>
+          <button id="btnResetAllBones" class="danger" style="flex:1">重設全部骨架</button>
+        </div>
+        <div class="muted" style="font-size:11px;line-height:1.45;margin-top:4px">
+          提示：互動角色骨骼列於上方、主控骨骼列於下方；拖曳旋轉即時預覽三軸 Gizmo 與 FK 連動，烘焙套用舞台時自動納入。<br>
+          &#x1F7E2; 綠點：正面吸附偵測基準點。
+        </div>
+      </div>
+    </div>
     <div class="row-wrap">
       <button id="pvPlay">\u23F8 暫停</button>
       <input type="range" id="pvFrame" min="0" max="1" value="0" class="grow" style="accent-color:var(--accent)" />
@@ -1131,11 +1567,11 @@ async function openPreview3D(req) {
       <span class="muted">速度</span>
       <select id="pvSpeed"><option value="0.5">0.5x</option><option value="1" selected>1.0x</option><option value="1.5">1.5x</option></select>
       <label class="chk"><input type="checkbox" id="pvFollow" checked /> 跟隨角色</label>
+      <button id="pvBoneToggle">&#x1F9B4; 骨架面板</button>
     </div>`,
     [{ label: '關閉', onClick: closeModal }], true
   );
 
-  // Decode actors base64 -> Float32Array
   const b64ToF32 = (b64) => {
     if (!b64) return null;
     const bin = atob(b64);
@@ -1143,10 +1579,13 @@ async function openPreview3D(req) {
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return new Float32Array(bytes.buffer);
   };
-  for (const a of payload.actors) {
-    a.joints = b64ToF32(a.joints_b64);
-    a.sil = b64ToF32(a.silhouette_b64);
-  }
+  const decodeActors = (p) => {
+    for (const a of p.actors) {
+      a.joints = b64ToF32(a.joints_b64);
+      a.sil = b64ToF32(a.silhouette_b64);
+    }
+  };
+  decodeActors(payload);
 
   const maxFrames = Math.max(1, ...payload.actors.map(a => a.frames));
   const fps = payload.actors[0]?.fps || 30;
@@ -1154,18 +1593,156 @@ async function openPreview3D(req) {
   sl.max = String(maxFrames - 1);
   let frameF = 0, playing = true, yaw = 25, pitch = 14, zoom = 1.0, panX = 0, panY = 0;
 
-  const cv = document.getElementById('previewCanvas');
-  let dragBtn = -1, lastX = 0, lastY = 0;
-  cv.oncontextmenu = (e) => e.preventDefault();
-  cv.onmousedown = (e) => { dragBtn = e.button; lastX = e.clientX; lastY = e.clientY; };
-  window.onmouseup = () => { dragBtn = -1; };
-  cv.onmousemove = (e) => {
-    if (dragBtn < 0) return;
-    const dx = e.clientX - lastX, dy = e.clientY - lastY;
-    lastX = e.clientX; lastY = e.clientY;
-    if (dragBtn === 2) { panX += dx; panY += dy; }
-    else { yaw += dx * 0.6; pitch = Math.max(-60, Math.min(75, pitch + dy * 0.45)); }
+  // Populate bone selector: Partner bones ABOVE Controlled Character bones
+  const bSel = document.getElementById('pvBoneSel');
+  const buildBoneSelect = () => {
+    bSel.innerHTML = '';
+    const ordered = [
+      ...payload.actors.filter(a => a.is_partner),
+      ...payload.actors.filter(a => !a.is_partner)
+    ];
+    for (const act of ordered) {
+      const cid = act.char_id || APP?.settings?.character || 'host';
+      const list = (act.adjustable_bones && act.adjustable_bones.length) ? act.adjustable_bones : (act.bone_names || []);
+      if (!list.length) continue;
+      const og = document.createElement('optgroup');
+      og.label = `${act.is_partner ? '互動角色' : '主控角色'}：${act.name}`;
+      for (const b of list) og.appendChild(new Option(b, `${cid}::${b}`));
+      bSel.appendChild(og);
+    }
   };
+  buildBoneSelect();
+
+  let activeBoneKey = bSel.value || '';
+  let activeAxis = '';
+  let hoverInfo = null;
+  let lastProjectedJoints = [];
+
+  const syncBoneSlidersFromKey = () => {
+    const [cid, bname] = (activeBoneKey || '').split('::');
+    const lbl = document.getElementById('pvBoneActorLbl');
+    if (lbl) lbl.textContent = bname ? `角色 ${cid} · 關節 ${bname}` : '未選取關節';
+    const cur = (APP?.settings?.bone_rot_offsets?.[cid]?.[bname]) || [0, 0, 0];
+    document.getElementById('pvBoneRx').value = cur[0]; document.getElementById('pvBoneRxVal').textContent = Number(cur[0]).toFixed(1) + '°';
+    document.getElementById('pvBoneRy').value = cur[1]; document.getElementById('pvBoneRyVal').textContent = Number(cur[1]).toFixed(1) + '°';
+    document.getElementById('pvBoneRz').value = cur[2]; document.getElementById('pvBoneRzVal').textContent = Number(cur[2]).toFixed(1) + '°';
+  };
+  syncBoneSlidersFromKey();
+  bSel.onchange = () => { activeBoneKey = bSel.value; syncBoneSlidersFromKey(); };
+
+  let boneSaveTimer = null;
+  const commitBoneOffset = (cid, bname, rx, ry, rz) => {
+    if (!cid || !bname) return;
+    if (!APP.settings.bone_rot_offsets) APP.settings.bone_rot_offsets = {};
+    if (!APP.settings.bone_rot_offsets[cid]) APP.settings.bone_rot_offsets[cid] = {};
+    if (Math.abs(rx) < 0.05 && Math.abs(ry) < 0.05 && Math.abs(rz) < 0.05) delete APP.settings.bone_rot_offsets[cid][bname];
+    else APP.settings.bone_rot_offsets[cid][bname] = [rx, ry, rz];
+    clearTimeout(boneSaveTimer);
+    boneSaveTimer = setTimeout(async () => {
+      try {
+        await POST('set-bone-offset', { char_id: cid, bone: bname, rx, ry, rz });
+        const nextP = await POST('preview', { ...fullReq, bone_offsets: APP.settings.bone_rot_offsets });
+        if (document.getElementById('previewCanvas')) {
+          decodeActors(nextP);
+          payload = nextP;
+        }
+      } catch (e) { logLine('骨架微調套用失敗：' + e.message); }
+    }, 120);
+  };
+
+  for (const [id, vId, ax] of [['pvBoneRx', 'pvBoneRxVal', 'x'], ['pvBoneRy', 'pvBoneRyVal', 'y'], ['pvBoneRz', 'pvBoneRzVal', 'z']]) {
+    const el = document.getElementById(id);
+    el.onmouseenter = () => { activeAxis = ax; };
+    el.onmouseleave = () => { if (activeAxis === ax) activeAxis = ''; };
+    el.oninput = () => {
+      activeAxis = ax;
+      const rx = Number(document.getElementById('pvBoneRx').value);
+      const ry = Number(document.getElementById('pvBoneRy').value);
+      const rz = Number(document.getElementById('pvBoneRz').value);
+      document.getElementById('pvBoneRxVal').textContent = rx.toFixed(1) + '°';
+      document.getElementById('pvBoneRyVal').textContent = ry.toFixed(1) + '°';
+      document.getElementById('pvBoneRzVal').textContent = rz.toFixed(1) + '°';
+      const [cid, bname] = (activeBoneKey || '').split('::');
+      commitBoneOffset(cid, bname, rx, ry, rz);
+    };
+  }
+  document.querySelectorAll('.step-pvbone').forEach(btn => {
+    btn.onclick = () => {
+      const target = document.getElementById(btn.dataset.target);
+      if (!target) return;
+      target.value = Math.max(-90, Math.min(90, Number(target.value) + Number(btn.dataset.delta))).toFixed(1);
+      target.dispatchEvent(new Event('input'));
+    };
+  });
+  document.getElementById('btnResetBone').onclick = () => {
+    const [cid, bname] = (activeBoneKey || '').split('::');
+    if (!cid || !bname) return;
+    document.getElementById('pvBoneRx').value = 0;
+    document.getElementById('pvBoneRy').value = 0;
+    document.getElementById('pvBoneRz').value = 0;
+    document.getElementById('pvBoneRxVal').textContent = '0.0°';
+    document.getElementById('pvBoneRyVal').textContent = '0.0°';
+    document.getElementById('pvBoneRzVal').textContent = '0.0°';
+    commitBoneOffset(cid, bname, 0, 0, 0);
+  };
+  document.getElementById('btnResetAllBones').onclick = async () => {
+    await POST('reset-bone-offsets', { char_id: '' });
+    APP.settings.bone_rot_offsets = {};
+    syncBoneSlidersFromKey();
+    const nextP = await POST('preview', fullReq);
+    if (document.getElementById('previewCanvas')) { decodeActors(nextP); payload = nextP; }
+  };
+  document.getElementById('pvBoneToggle').onclick = () => {
+    document.getElementById('pvBonePanel').classList.toggle('hidden');
+  };
+
+  const cv = document.getElementById('previewCanvas');
+  const tipEl = document.getElementById('pvTooltip');
+  let dragBtn = -1, downX = 0, downY = 0, lastX = 0, lastY = 0;
+  cv.oncontextmenu = (e) => e.preventDefault();
+  cv.onmousedown = (e) => { dragBtn = e.button; downX = lastX = e.clientX; downY = lastY = e.clientY; };
+  window.onmouseup = (e) => {
+    if (dragBtn === 0 && Math.hypot(e.clientX - downX, e.clientY - downY) < 5 && hoverInfo) {
+      const k = `${hoverInfo.charId}::${hoverInfo.bone}`;
+      if ([...bSel.options].some(o => o.value === k)) {
+        bSel.value = k;
+        activeBoneKey = k;
+        syncBoneSlidersFromKey();
+        document.getElementById('pvBonePanel').classList.remove('hidden');
+      }
+    }
+    dragBtn = -1;
+  };
+  cv.onmousemove = (e) => {
+    const rect = cv.getBoundingClientRect();
+    const mx = (e.clientX - rect.left) * (cv.width / rect.width);
+    const my = (e.clientY - rect.top) * (cv.height / rect.height);
+    if (dragBtn >= 0) {
+      const dx = e.clientX - lastX, dy = e.clientY - lastY;
+      lastX = e.clientX; lastY = e.clientY;
+      if (dragBtn === 2) { panX += dx; panY += dy; }
+      else { yaw += dx * 0.6; pitch = Math.max(-60, Math.min(75, pitch + dy * 0.45)); }
+      if (tipEl) tipEl.classList.add('hidden');
+      return;
+    }
+    let best = null, bestDist = 14;
+    for (const pt of lastProjectedJoints) {
+      const d = Math.hypot(pt.sx - mx, pt.sy - my);
+      if (d < bestDist) { bestDist = d; best = pt; }
+    }
+    hoverInfo = best;
+    if (tipEl) {
+      if (best) {
+        tipEl.textContent = `${best.actorName} · ${best.bone}`;
+        tipEl.style.left = `${Math.min(rect.width - 140, Math.max(6, (e.clientX - rect.left) + 12))}px`;
+        tipEl.style.top = `${Math.max(6, (e.clientY - rect.top) - 22)}px`;
+        tipEl.classList.remove('hidden');
+      } else {
+        tipEl.classList.add('hidden');
+      }
+    }
+  };
+  cv.onmouseleave = () => { hoverInfo = null; if (tipEl) tipEl.classList.add('hidden'); };
   cv.onwheel = (e) => { e.preventDefault(); zoom = Math.max(0.3, Math.min(4.5, zoom * (e.deltaY < 0 ? 1.12 : 0.89))); };
 
   document.getElementById('pvPlay').onclick = () => {
@@ -1218,6 +1795,10 @@ async function openPreview3D(req) {
       ctx.beginPath(); ctx.moveTo(x3, y3); ctx.lineTo(x4, y4); ctx.stroke();
     }
 
+    lastProjectedJoints = [];
+    const [selCid, selBone] = (activeBoneKey || '').split('::');
+    let gizmoWorld = null;
+
     // Actors
     for (const act of payload.actors) {
       const pal = PALETTES[act.palette_index % PALETTES.length];
@@ -1226,7 +1807,6 @@ async function openPreview3D(req) {
       const j = act.joints;
       const alpha = act.ghost ? 0.35 : 1.0;
 
-      // Silhouette point cloud
       if (act.sil && act.silhouette_count > 0) {
         const sbase = f * act.silhouette_count * 3;
         ctx.fillStyle = pal.cloud;
@@ -1237,7 +1817,6 @@ async function openPreview3D(req) {
         }
       }
 
-      // Depth-sorted skeleton segments
       const segs = act.lines.map(([p, c, kind]) => {
         const po = base + p * 3, co = base + c * 3;
         const a = proj(j[po], j[po + 1], j[po + 2]);
@@ -1257,7 +1836,52 @@ async function openPreview3D(req) {
         const [hx, hy] = proj(j[o], j[o + 1], j[o + 2]);
         ctx.beginPath(); ctx.arc(hx, hy, 4, 0, Math.PI * 2); ctx.fill();
       }
+
+      // Track interactive joints
+      const bNames = act.bone_names || [];
+      const actCid = act.char_id || APP?.settings?.character || 'host';
+      for (let bi = 0; bi < bNames.length; bi++) {
+        const o = base + bi * 3;
+        const [jx, jy] = proj(j[o], j[o + 1], j[o + 2]);
+        const bn = bNames[bi];
+        lastProjectedJoints.push({ actorName: act.name, charId: actCid, bone: bn, sx: jx, sy: jy });
+        if (actCid === selCid && bn === selBone) {
+          gizmoWorld = [j[o], j[o + 1], j[o + 2]];
+          ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(jx, jy, 6, 0, Math.PI * 2); ctx.stroke();
+        } else if (hoverInfo && hoverInfo.charId === actCid && hoverInfo.bone === bn) {
+          ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(jx, jy, 5, 0, Math.PI * 2); ctx.stroke();
+        }
+      }
       ctx.globalAlpha = 1.0;
+    }
+
+    // 3-Axis RGB Gizmo for selected bone
+    if (gizmoWorld) {
+      const [gx, gy, gz] = gizmoWorld;
+      const g0 = proj(gx, gy, gz);
+      for (const [ax, dir, col] of [
+        ['x', [18, 0, 0], '#ff5e6c'],
+        ['y', [0, 18, 0], '#52e085'],
+        ['z', [0, 0, 18], '#5cb3ff']
+      ]) {
+        const g1 = proj(gx + dir[0], gy + dir[1], gz + dir[2]);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = activeAxis === ax ? 4 : 2;
+        ctx.beginPath(); ctx.moveTo(g0[0], g0[1]); ctx.lineTo(g1[0], g1[1]); ctx.stroke();
+      }
+    }
+
+    // Green 3D Attachment Target Dot
+    if (Array.isArray(payload.attach_markers) && payload.attach_markers.length && fullReq.attach_mode !== 'off') {
+      const m = payload.attach_markers[fi % payload.attach_markers.length];
+      if (m) {
+        const [mx, my] = proj(m[0], m[1], m[2]);
+        ctx.fillStyle = '#4aff8a';
+        ctx.strokeStyle = '#0e2818'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(mx, my, 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
     }
 
     if (document.getElementById('previewCanvas')) {
@@ -1276,11 +1900,12 @@ async function openPakModal() {
         <input type="checkbox" class="pak-chk" value="${idx}" ${c.imported ? '' : ''} />
         <span><b>${esc(c.name)}</b> <span class="muted">(${esc(c.char_id)})</span>${c.imported ? ' <span style="color:#4caf50">[已匯入]</span>' : ''}</span>
       </label>`).join('');
+    const hostOpts = (APP?.hosts || []).map(h => `<option value="${esc(h.id)}">${esc(h.name)}</option>`).join('') || '<option value="yangyang">秧秧</option><option value="rover_male">漂泊者（男）</option>';
     showModal('從《鳴潮》遊戲 Pak 直讀未擁有角色', `
       <div class="row">
         <input type="text" id="pakSearch" class="grow" placeholder="搜尋角色名稱或代號…" />
         <span>宿主</span>
-        <select id="pakHost"><option value="yangyang">秧秧</option><option value="rover_male">漂泊者（男）</option></select>
+        <select id="pakHost">${hostOpts}</select>
       </div>
       <div id="pakList" style="max-height:360px;overflow-y:auto;display:flex;flex-direction:column;gap:2px">${rows || '<div class="muted">找不到角色</div>'}</div>
     `, [
@@ -1311,12 +1936,13 @@ async function openWwmiModModal() {
   if (!path || !path.path) return;
   const guess = await POST('guess-base-char', { source: path.path });
   const charOpts = (APP.characters || []).map(c => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.id)})</option>`).join('');
+  const hostOpts = (APP.hosts || []).map(h => `<option value="${esc(h.id)}">${esc(h.name)}</option>`).join('');
   showModal('匯入外部 WWMI 外觀 Mod', `
     <div class="row"><span style="width:95px">來源檔案：</span><span class="muted grow">${esc(path.path)}</span></div>
     <div class="row"><span style="width:95px">基底骨架：</span><select id="wmBase" class="grow">${charOpts}</select></div>
     <div class="row"><span style="width:95px">顯示名稱：</span><input type="text" id="wmName" class="grow" placeholder="留空自動命名" /></div>
     <div class="row"><span style="width:95px">英文代號：</span><input type="text" id="wmId" class="grow" placeholder="小寫英數字底線（留空自動產生）" /></div>
-    <div class="row"><span style="width:95px">替換宿主：</span><select id="wmHost" class="grow"><option value="yangyang">秧秧</option><option value="rover_male">漂泊者（男）</option></select></div>
+    <div class="row"><span style="width:95px">替換宿主：</span><select id="wmHost" class="grow">${hostOpts}</select></div>
   `, [
     { label: '取消', onClick: closeModal },
     { label: '開始轉換', cls: 'primary', onClick: async () => {
@@ -1330,6 +1956,78 @@ async function openWwmiModModal() {
     }}
   ]);
   if (guess.base_character) document.getElementById('wmBase').value = guess.base_character;
+}
+
+async function openHostModModal() {
+  showModal('從 WWMI 外觀 Mod 註冊場上宿主', `
+    <div class="muted">支援從已下載的 WWMI 角色外觀 Mod（.zip 或展開資料夾）自動解析 Position / Blend Hash，擴充場上主控宿主清單（寫入 <code>userdata/skeletons/hosts.json</code>）。</div>
+    <div class="row">
+      <input type="text" id="hmSource" class="grow" placeholder="選擇 WWMI Mod .zip 或資料夾…" />
+      <button id="btnHmPickZip">選 .zip…</button>
+      <button id="btnHmPickDir">選資料夾…</button>
+    </div>
+    <div class="row"><span style="width:95px">顯示名稱：</span><input type="text" id="hmName" class="grow" placeholder="例如：守岸人（場上宿主）" /></div>
+    <div class="row"><span style="width:95px">宿主代號：</span><input type="text" id="hmId" class="grow" placeholder="小寫英數字底線（留空自動產生）" /></div>
+  `, [
+    { label: '取消', onClick: closeModal },
+    { label: '註冊宿主', cls: 'primary', onClick: async () => {
+      const source = document.getElementById('hmSource').value.trim();
+      if (!source) return;
+      const name = document.getElementById('hmName').value.trim();
+      const host_id = document.getElementById('hmId').value.trim();
+      try {
+        const res = await POST('import-host-mod', { source, host_id, name });
+        closeModal();
+        logLine(`已從 WWMI Mod 註冊場上宿主：${res.name || res.id} (${res.id})`);
+        await refreshState();
+      } catch (e) { alert('註冊宿主失敗：' + e.message); }
+    }}
+  ]);
+  document.getElementById('btnHmPickZip').onclick = async () => {
+    const r = await POST('pick-file', { kind: 'wwmi_mod_zip' });
+    if (r?.path) document.getElementById('hmSource').value = r.path;
+  };
+  document.getElementById('btnHmPickDir').onclick = async () => {
+    const d = await POST('pick-folder', { title: '選擇 WWMI 外觀 Mod 資料夾' });
+    if (d?.path) document.getElementById('hmSource').value = d.path;
+  };
+}
+
+async function scanExpressionsFlow() {
+  const charId = document.getElementById('partnerChar')?.value || APP?.settings?.character || 'yangyang';
+  const hint = document.getElementById('scanExprHint');
+  const wrap = document.getElementById('nativeExprResults');
+  if (hint) hint.textContent = `掃描 ${charId} 中…`;
+  try {
+    const res = await POST('scan-expressions', { char_id: charId });
+    if (hint) hint.textContent = `已找到 ${(res.native_channels || []).length} 個有效表情通道`;
+    if (wrap) {
+      wrap.innerHTML = '';
+      for (const ch of (res.native_channels || [])) {
+        const btn = document.createElement('button');
+        btn.className = 'chip-btn';
+        btn.textContent = `${ch.label || ('Ch' + ch.channel)} (${ch.active_verts || 0}v)`;
+        btn.onclick = () => {
+          const st = ch.studio || {};
+          DRAFT_EXPR = {
+            expr_preset: 0,
+            expr_blend: st.blend ?? 0.85,
+            expr_smile: st.smile ?? 0,
+            expr_eye: st.eye ?? 0,
+            expr_mouth: st.mouth ?? 0,
+            expr_brow: st.brow ?? 0,
+            expr_gaze: st.gaze ?? 0
+          };
+          syncExprUi();
+          const sl = document.getElementById('slExprBlend');
+          if (sl) sl.dispatchEvent(new Event('input'));
+        };
+        wrap.appendChild(btn);
+      }
+    }
+  } catch (e) {
+    if (hint) hint.textContent = '掃描失敗：' + e.message;
+  }
 }
 
 async function openSetupWizard() {
@@ -1456,14 +2154,27 @@ function wireMainEvents() {
       })
       .then(() => logLine('無小鍵盤模式已切換（按 F10 生效）：' + (e.target.checked ? '開啟' : '關閉')));
   };
+  document.querySelectorAll('.lang-btn').forEach(btn => {
+    btn.onclick = () => {
+      const lang = btn.dataset.lang;
+      if (APP?.settings) APP.settings.language = lang;
+      applyI18n(lang);
+      POST('set-settings', { language: lang }).catch(() => {});
+    };
+  });
+
   document.getElementById('btnExprToggle').onclick = () => {
     document.getElementById('exprStudioBody').classList.toggle('hidden');
   };
+  document.getElementById('btnInterToggle').onclick = () => {
+    document.getElementById('interStudioBody').classList.toggle('hidden');
+  };
+  document.getElementById('btnScanExpr').onclick = scanExpressionsFlow;
   const pushLiveExpr = () => {
     clearTimeout(EXPR_LIVE_TIMER);
     EXPR_LIVE_TIMER = setTimeout(() => {
       POST('live-spawn-config', buildStageSavePayload())
-        .then(() => logLine('已即時寫入表情微調（遊戲內按 F10 立即生效）'))
+        .then(() => logLine('已即時寫入表情／互動設定（遊戲內按 F10 立即生效）'))
         .catch(() => POST('stage-save', buildStageSavePayload()).catch(() => {}));
     }, 90);
   };
@@ -1488,6 +2199,65 @@ function wireMainEvents() {
       pushLiveExpr();
     };
   }
+  document.querySelectorAll('.step-expr').forEach(b => {
+    b.onclick = () => {
+      const sl = document.getElementById(b.dataset.target);
+      if (!sl) return;
+      const mn = Number(sl.min ?? -1), mx = Number(sl.max ?? 1);
+      sl.value = Math.max(mn, Math.min(mx, Number(sl.value) + Number(b.dataset.delta))).toFixed(2);
+      sl.dispatchEvent(new Event('input'));
+    };
+  });
+  document.querySelectorAll('.step-attach').forEach(b => {
+    b.onclick = () => {
+      const sl = document.getElementById(b.dataset.target);
+      if (!sl) return;
+      const mn = Number(sl.min ?? -30), mx = Number(sl.max ?? 30);
+      sl.value = Math.max(mn, Math.min(mx, Number(sl.value) + Number(b.dataset.delta))).toFixed(1);
+      sl.dispatchEvent(new Event('input'));
+    };
+  });
+  for (const [sId, vId, suf] of [
+    ['slAttachX', 'valAttachX', ''],
+    ['slAttachY', 'valAttachY', ''],
+    ['slAttachZ', 'valAttachZ', ''],
+    ['slClimaxThresh', 'valClimaxThresh', 'x']
+  ]) {
+    const el = document.getElementById(sId);
+    if (el) el.oninput = () => {
+      document.getElementById(vId).textContent = Number(el.value).toFixed(1) + suf;
+      pushLiveExpr();
+    };
+  }
+  for (const [sId, vId] of [
+    ['slSfxImpact', 'valSfxImpact'],
+    ['slSfxOral', 'valSfxOral'],
+    ['slSfxClimax', 'valSfxClimax'],
+    ['slVoiceVol', 'valVoiceVol']
+  ]) {
+    const el = document.getElementById(sId);
+    if (el) el.oninput = () => {
+      document.getElementById(vId).textContent = el.value;
+      pushLiveExpr();
+    };
+  }
+  for (const cid of ['selHostVis', 'selAttachMode', 'chkClimaxAuto', 'chkClimaxNoContact', 'chkShowClimaxBar', 'selClimaxSet', 'chkLiquidEn', 'chkAudioLink', 'selVoiceMode']) {
+    const el = document.getElementById(cid);
+    if (el) el.onchange = () => pushLiveExpr();
+  }
+  document.getElementById('btnResetAttach').onclick = () => {
+    for (const [sId, vId] of [['slAttachX', 'valAttachX'], ['slAttachY', 'valAttachY'], ['slAttachZ', 'valAttachZ']]) {
+      document.getElementById(sId).value = 0;
+      document.getElementById(vId).textContent = '0.0';
+    }
+    pushLiveExpr();
+  };
+  document.getElementById('btnTestLiquid').onclick = () => {
+    POST('test-liquid-sfx')
+      .then(st => { updateClimaxUi(st); logLine('已觸發高潮／音效測試（遊戲內液體效果測試：Ctrl+Alt+L）'); })
+      .catch(e => alert(e.message));
+  };
+  document.getElementById('btnOpenSounds').onclick = () => POST('open-sounds').catch(e => alert(e.message));
 
   document.getElementById('btnRefreshWwmi').onclick = () => refreshState();
   document.getElementById('btnOpenXxmi').onclick = () => POST('open-xxmi').catch(e => alert(e.message));
@@ -1497,6 +2267,10 @@ function wireMainEvents() {
   document.getElementById('stageHostChar').onchange = async (e) => {
     await POST('set-settings', { character: e.target.value });
     await refreshState();
+    const p = DRAFT_PARTNERS[ACTIVE_P_IDX];
+    if (p && p.character && recallPairCalibration(e.target.value, p.character)) {
+      renderPartnerControls(); drawRadar();
+    }
   };
   document.getElementById('stageHostMotion').onchange = (e) => {
     DRAFT_HOST_MOTION = e.target.value;
@@ -1507,6 +2281,7 @@ function wireMainEvents() {
     const p = ensureActivePartner();
     p.character = e.target.value;
     if (!p.character) DRAFT_PARTNERS[ACTIVE_P_IDX] = null;
+    else recallPairCalibration(APP.settings.character, p.character);
     renderPartnerControls(); drawRadar();
   };
   document.getElementById('partnerMode').onchange = (e) => {
@@ -1617,15 +2392,17 @@ function wireMainEvents() {
   };
 
   // Stage actions
-  document.getElementById('btnStagePreview3d').onclick = () => {
+  const launchStagePreview = (openBones) => {
     const st = buildStageSavePayload();
     const partners = (st.partners || []).map((p, idx) => ({
       ...p,
       motion_token: idx === ACTIVE_P_IDX ? st.active_partner_motion : (DRAFT_SLOTS[p.character]?.[1] ? 'clip:' + DRAFT_SLOTS[p.character][1] : 'builtin:idle'),
       in_place: st.in_place
     }));
-    openPreview3D({ stage: true, char_id: st.host_id, motion_token: st.host_motion, hide_host: st.hide_host, partners }).catch(e => alert(e.message));
+    openPreview3D({ stage: true, char_id: st.host_id, motion_token: st.host_motion, hide_host: st.hide_host, partners }, { openBones }).catch(e => alert(e.message));
   };
+  document.getElementById('btnStagePreview3d').onclick = () => launchStagePreview(false);
+  document.getElementById('btnStageBones').onclick = () => launchStagePreview(true);
   document.getElementById('btnPreviewHost').onclick = () => openPreview3D({ stage: false, char_id: APP.settings.character, motion_token: document.getElementById('stageHostMotion').value }).catch(e => alert(e.message));
   document.getElementById('btnLivePlace').onclick = async () => {
     const res = await POST('live-spawn-config', buildStageSavePayload()).catch(e => { alert(e.message); return null; });
@@ -1754,6 +2531,8 @@ function wireMainEvents() {
   document.getElementById('btnExportDiag').onclick = exportDiagnosticFlow;
   document.getElementById('btnOpenLog').onclick = () => POST('open-log').catch(e => alert(e.message));
   document.getElementById('btnClearLog').onclick = () => POST('clear-log').then(() => logLine('已清空 wai.log 診斷紀錄')).catch(e => alert(e.message));
+  document.getElementById('btnLibHostMod').onclick = openHostModModal;
+  document.getElementById('btnSetHostMod').onclick = openHostModModal;
   document.getElementById('btnSettingsCheckUpdate').onclick = () => openUpdateModal(false);
 }
 
@@ -1761,7 +2540,8 @@ function wireMainEvents() {
 function renderOverlay() {
   if (!APP) return;
   const s = APP.settings;
-  document.getElementById('ovHideHost').checked = !!s.hide_host;
+  const hv = s.host_vis_mode ?? (s.hide_host ? 3 : 0);
+  document.getElementById('ovHostVis').value = String(hv);
   document.getElementById('ovSpawnEn').checked = s.spawn_enabled !== false;
   const hm = document.getElementById('ovHostMotion');
   fillMotionSelect(hm, s.character, true);
@@ -1803,9 +2583,11 @@ function scheduleOverlayLiveWrite() {
   OVERLAY_LIVE_TIMER = setTimeout(() => {
     const ep = Number(document.getElementById('ovExprPreset')?.value || 0);
     const pr = EXPR_PRESETS.find(x => x.id === ep) || EXPR_PRESETS[0];
+    const hv = Number(document.getElementById('ovHostVis')?.value || 0);
     POST('live-spawn-config', {
       host_id: APP.settings.character,
-      hide_host: document.getElementById('ovHideHost').checked,
+      hide_host: hv === 3,
+      host_vis_mode: hv,
       spawn_enabled: document.getElementById('ovSpawnEn').checked,
       expr_preset: pr.id,
       expr_blend: pr.blend,
@@ -1833,7 +2615,7 @@ function wireOverlayEvents() {
     POST('overlay-collapse', { collapsed: OVERLAY_COLLAPSED });
   };
   document.getElementById('ovCloseBtn').onclick = () => POST('overlay-hide');
-  document.getElementById('ovHideHost').onchange = scheduleOverlayLiveWrite;
+  document.getElementById('ovHostVis').onchange = scheduleOverlayLiveWrite;
   document.getElementById('ovSpawnEn').onchange = scheduleOverlayLiveWrite;
   document.getElementById('ovExprPreset').onchange = scheduleOverlayLiveWrite;
   document.getElementById('ovPartnerSlot').onchange = (e) => { ACTIVE_P_IDX = Number(e.target.value); renderOverlay(); };
@@ -1873,12 +2655,14 @@ function wireOverlayEvents() {
   document.getElementById('ovBakeBtn').onclick = async () => {
     const hm = document.getElementById('ovHostMotion').value;
     const p = DRAFT_PARTNERS[ACTIVE_P_IDX];
+    const hv = Number(document.getElementById('ovHostVis')?.value || 0);
     await POST('apply-stage', {
       host_id: APP.settings.character,
       host_motion: hm,
       host_native_pose: hm === 'native',
       host_pose_action: hm.startsWith('pose:') ? hm.slice(5) : '',
-      hide_host: document.getElementById('ovHideHost').checked,
+      hide_host: hv === 3,
+      host_vis_mode: hv,
       spawn_enabled: document.getElementById('ovSpawnEn').checked,
       paired_1to1: !!APP.settings.paired_1to1,
       contact_offset: APP.settings.contact_offset || [0, 0, 0],

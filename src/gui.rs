@@ -2,8 +2,10 @@ use crate::bgm::{BgmController, BgmKeyEvent, BgmStatus, KeySyncPoller};
 use crate::deps;
 use crate::diag;
 use crate::embedded;
+use crate::face_morph::shared_emotion_presets;
 use crate::fmodel_char::PART_KINDS;
-use crate::library::{Library, PartnerConfigEntry};
+use crate::interaction::{ensure_sounds_folders, ClimaxStatus, InteractionAudioEngine};
+use crate::library::{Library, PairCalibration, PartnerConfigEntry};
 use crate::paired::INTERACTION_PRESETS;
 use crate::preview::{build_preview_payload, PreviewRequest};
 use crate::wwmi_loader;
@@ -51,6 +53,7 @@ enum UserEvent {
     DragOverlay,
     PushJs(String),
     BgmKey(BgmKeyEvent),
+    ClimaxTick(ClimaxStatus),
     QuitApp,
 }
 
@@ -58,6 +61,7 @@ struct AppState {
     lib: Library,
     bgm: BgmController,
     key_sync: KeySyncPoller,
+    sfx: InteractionAudioEngine,
 }
 
 impl AppState {
@@ -66,10 +70,34 @@ impl AppState {
         let bgm = BgmController::new(lib.settings.bgm_volume);
         let initial_sync = lib.settings.bgm_sync_keys;
         let initial_no_numpad = lib.settings.no_numpad_mode;
+        let p_key = proxy.clone();
         let key_sync = KeySyncPoller::start(initial_sync, initial_no_numpad, move |ev| {
-            let _ = proxy.send_event(UserEvent::BgmKey(ev));
+            let _ = p_key.send_event(UserEvent::BgmKey(ev));
         });
-        Ok(Self { lib, bgm, key_sync })
+        let sfx_cfg = lib.interaction_audio_config(
+            lib.settings.attach_mode == "mouth",
+            !lib.partners_of(&lib.settings.character).is_empty(),
+        );
+        let p_tick = proxy;
+        let sfx = InteractionAudioEngine::start(sfx_cfg, move |st| {
+            let _ = p_tick.send_event(UserEvent::ClimaxTick(st));
+        });
+        Ok(Self {
+            lib,
+            bgm,
+            key_sync,
+            sfx,
+        })
+    }
+
+    fn sync_sfx(&self) {
+        let mouth_active = self.lib.settings.attach_mode == "mouth";
+        let has_contact = !self
+            .lib
+            .partners_of(&self.lib.settings.character)
+            .is_empty();
+        self.sfx
+            .update_config(self.lib.interaction_audio_config(mouth_active, has_contact));
     }
 }
 
@@ -221,11 +249,12 @@ mod win32 {
     pub fn pick_file(kind: &str) -> Option<String> {
         let (title, filters, save, def_ext): (&str, &[(&str, &str)], bool, &str) = match kind {
             "motion" => (
-                "選擇動作檔案 (VMD / FBX)",
+                "選擇動作檔案 (VMD / FBX / GLB / GLTF)",
                 &[
-                    ("動作檔案 (*.vmd;*.fbx)", "*.vmd;*.fbx"),
+                    ("動作檔案 (*.vmd;*.fbx;*.glb;*.gltf)", "*.vmd;*.fbx;*.glb;*.gltf"),
                     ("VMD 動作 (*.vmd)", "*.vmd"),
                     ("FBX 動作 (*.fbx)", "*.fbx"),
+                    ("glTF / GLB 動作 (*.glb;*.gltf)", "*.glb;*.gltf"),
                     ("所有檔案 (*.*)", "*.*"),
                 ],
                 false,
@@ -471,15 +500,24 @@ struct HostsFileRaw {
     hosts: BTreeMap<String, serde_json::Value>,
 }
 
-fn load_hosts_array() -> Vec<serde_json::Value> {
-    let Ok(raw) = embedded::hosts_json() else {
-        return Vec::new();
-    };
-    let Ok(parsed) = serde_json::from_str::<HostsFileRaw>(&raw) else {
-        return Vec::new();
-    };
-    parsed
-        .hosts
+fn load_hosts_array(skel_write_dir: Option<&Path>) -> Vec<serde_json::Value> {
+    let mut merged: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    if let Ok(raw) = embedded::hosts_json() {
+        if let Ok(parsed) = serde_json::from_str::<HostsFileRaw>(&raw) {
+            merged.extend(parsed.hosts);
+        }
+    }
+    if let Some(dir) = skel_write_dir {
+        let custom_path = dir.join("hosts.json");
+        if custom_path.is_file() {
+            if let Ok(raw) = fs::read_to_string(&custom_path) {
+                if let Ok(parsed) = serde_json::from_str::<HostsFileRaw>(&raw) {
+                    merged.extend(parsed.hosts);
+                }
+            }
+        }
+    }
+    merged
         .into_iter()
         .map(|(id, info)| {
             let name = info
@@ -492,7 +530,7 @@ fn load_hosts_array() -> Vec<serde_json::Value> {
         .collect()
 }
 
-pub fn build_state_json(lib: &Library, bgm: &BgmStatus) -> serde_json::Value {
+pub fn build_state_json(lib: &Library, bgm: &BgmStatus, climax: &ClimaxStatus) -> serde_json::Value {
     let wwmi_status =
         wwmi_loader::inspect_wwmi_status(&lib.settings.wwmi_mods_dir, &lib.settings.xxmi_root);
     let motions: Vec<String> = lib
@@ -522,11 +560,13 @@ pub fn build_state_json(lib: &Library, bgm: &BgmStatus) -> serde_json::Value {
         "index": lib.index,
         "pairs": lib.pairs,
         "characters": lib.characters,
-        "hosts": load_hosts_array(),
+        "hosts": load_hosts_array(Some(&lib.skeletons_write_dir)),
         "part_kinds": part_kinds,
         "interaction_presets": presets,
+        "shared_emotions": shared_emotion_presets(),
         "motions": motions,
         "bgm_status": bgm,
+        "climax_status": climax,
         "wwmi_status": wwmi_status,
         "game_dir": lib.resolved_game_dir().map(|p| p.to_string_lossy().into_owned()),
         "keys_status": lib.keys_status(),
@@ -611,8 +651,13 @@ fn apply_stage_draft(
         .to_string();
     lib.settings.character = host_id.clone();
 
-    if let Some(v) = body.get("hide_host").and_then(|v| v.as_bool()) {
+    if let Some(v) = body.get("host_vis_mode").and_then(|v| v.as_u64()) {
+        let vm = (v as u8).min(3);
+        lib.settings.host_vis_mode = vm;
+        lib.settings.hide_host = vm == 3;
+    } else if let Some(v) = body.get("hide_host").and_then(|v| v.as_bool()) {
         lib.settings.hide_host = v;
+        lib.settings.host_vis_mode = if v { 3 } else if lib.settings.host_vis_mode == 3 { 0 } else { lib.settings.host_vis_mode };
     }
     if let Some(v) = body.get("spawn_enabled").and_then(|v| v.as_bool()) {
         lib.settings.spawn_enabled = v;
@@ -622,6 +667,63 @@ fn apply_stage_draft(
     }
     if let Some(v) = body.get("no_numpad_mode").and_then(|v| v.as_bool()) {
         lib.settings.no_numpad_mode = v;
+    }
+    if let Some(v) = body.get("language").and_then(|v| v.as_str()) {
+        if matches!(v, "zh-TW" | "en" | "ja") {
+            lib.settings.language = v.to_string();
+        }
+    }
+    if let Some(v) = body.get("attach_mode").and_then(|v| v.as_str()) {
+        if matches!(v, "off" | "auto" | "mouth" | "pelvis") {
+            lib.settings.attach_mode = v.to_string();
+        }
+    }
+    if let Some(arr) = body.get("attach_offset").and_then(|v| v.as_array()) {
+        if arr.len() == 3 {
+            lib.settings.attach_offset = [
+                arr[0].as_f64().unwrap_or(0.0),
+                arr[1].as_f64().unwrap_or(0.0),
+                arr[2].as_f64().unwrap_or(0.0),
+            ];
+        }
+    }
+    if let Some(v) = body.get("climax_auto_link").and_then(|v| v.as_bool()) {
+        lib.settings.climax_auto_link = v;
+    }
+    if let Some(v) = body.get("climax_without_contact").and_then(|v| v.as_bool()) {
+        lib.settings.climax_without_contact = v;
+    }
+    if let Some(v) = body.get("climax_expr_set").and_then(|v| v.as_u64()) {
+        lib.settings.climax_expr_set = (v as usize).clamp(1, 3);
+    }
+    if let Some(v) = body.get("climax_threshold").and_then(|v| v.as_f64()) {
+        lib.settings.climax_threshold = v.clamp(0.5, 2.0);
+    }
+    if let Some(v) = body.get("show_climax_bar").and_then(|v| v.as_bool()) {
+        lib.settings.show_climax_bar = v;
+    }
+    if let Some(v) = body.get("liquid_enabled").and_then(|v| v.as_bool()) {
+        lib.settings.liquid_enabled = v;
+    }
+    if let Some(v) = body.get("audio_link_enabled").and_then(|v| v.as_bool()) {
+        lib.settings.audio_link_enabled = v;
+    }
+    if let Some(v) = body.get("sfx_impact_vol").and_then(|v| v.as_i64()) {
+        lib.settings.sfx_impact_vol = (v as i32).clamp(0, 100);
+    }
+    if let Some(v) = body.get("sfx_oral_vol").and_then(|v| v.as_i64()) {
+        lib.settings.sfx_oral_vol = (v as i32).clamp(0, 100);
+    }
+    if let Some(v) = body.get("sfx_climax_vol").and_then(|v| v.as_i64()) {
+        lib.settings.sfx_climax_vol = (v as i32).clamp(0, 100);
+    }
+    if let Some(v) = body.get("voice_mode").and_then(|v| v.as_str()) {
+        if matches!(v, "off" | "light" | "deep") {
+            lib.settings.voice_mode = v.to_string();
+        }
+    }
+    if let Some(v) = body.get("voice_vol").and_then(|v| v.as_i64()) {
+        lib.settings.voice_vol = (v as i32).clamp(0, 100);
     }
     if let Some(v) = body.get("expr_preset").and_then(|v| v.as_u64()) {
         lib.settings.expr_preset = (v as usize).min(5);
@@ -725,6 +827,20 @@ fn apply_stage_draft(
                 lib.set_slot(&p_char, p_slot, Some(cid))?;
             }
         }
+        if let Some(p_entry) = lib.partners_of(&host_id).into_iter().find(|p| p.character == p_char) {
+            let cal_key = format!("{host_id}->{p_char}");
+            lib.settings.pair_calibrations.insert(
+                cal_key,
+                PairCalibration {
+                    right: p_entry.right,
+                    forward: p_entry.forward,
+                    up: p_entry.up,
+                    yaw: p_entry.yaw,
+                    contact_offset: lib.settings.contact_offset,
+                    attach_offset: lib.settings.attach_offset,
+                },
+            );
+        }
     }
 
     lib.save()?;
@@ -758,7 +874,8 @@ fn handle_api(
             let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
             st.lib.reload_characters();
             let bgm = st.bgm.status();
-            Ok(build_state_json(&st.lib, &bgm))
+            let climax = st.sfx.status();
+            Ok(build_state_json(&st.lib, &bgm, &climax))
         }
         "open-mods" => {
             let mods_dir = {
@@ -988,12 +1105,14 @@ fn handle_api(
             let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
             let host_id = apply_stage_draft(&mut st.lib, &body, false, proxy)?;
             st.key_sync.set_no_numpad(st.lib.settings.no_numpad_mode);
+            st.sync_sfx();
             Ok(serde_json::json!({ "ok": true, "host_id": host_id }))
         }
         "live-spawn-config" => {
             let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
             let host_id = apply_stage_draft(&mut st.lib, &body, false, proxy)?;
             st.key_sync.set_no_numpad(st.lib.settings.no_numpad_mode);
+            st.sync_sfx();
             let out_path = st.lib.update_spawn_config_live(Some(&host_id))?;
             Ok(serde_json::json!({ "path": out_path.to_string_lossy() }))
         }
@@ -1003,6 +1122,8 @@ fn handle_api(
             let host_id = apply_stage_draft(&mut st.lib, &body, true, proxy)?;
             st.key_sync.set_no_numpad(st.lib.settings.no_numpad_mode);
             let (sum, deployed) = st.lib.apply_character(Some(&host_id))?;
+            st.sync_sfx();
+            st.sfx.set_playback(true, false, true);
             let res = serde_json::json!({
                 "deployed": deployed.to_string_lossy(),
                 "frames": sum.frames,
@@ -1099,12 +1220,14 @@ fn handle_api(
                 st.bgm.toggle_pause();
             }
             let bgm = st.bgm.status();
+            st.sfx.set_playback(bgm.playing && !bgm.paused, bgm.paused, false);
             push_bgm(proxy, &bgm);
             Ok(serde_json::json!(bgm))
         }
         "bgm-restart" => {
             let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
             st.bgm.restart();
+            st.sfx.set_playback(true, false, true);
             let bgm = st.bgm.status();
             push_bgm(proxy, &bgm);
             Ok(serde_json::json!(bgm))
@@ -1112,6 +1235,7 @@ fn handle_api(
         "bgm-stop" => {
             let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
             st.bgm.stop();
+            st.sfx.set_playback(false, false, false);
             let bgm = st.bgm.status();
             push_bgm(proxy, &bgm);
             Ok(serde_json::json!(bgm))
@@ -1344,10 +1468,59 @@ fn handle_api(
                 }
             }
             st.lib.settings = serde_json::from_value(cur)?;
+            if st.lib.settings.host_vis_mode == 3 {
+                st.lib.settings.hide_host = true;
+            }
             st.key_sync.set_enabled(st.lib.settings.bgm_sync_keys);
             st.key_sync.set_no_numpad(st.lib.settings.no_numpad_mode);
             st.lib.save()?;
+            st.sync_sfx();
             Ok(serde_json::json!({ "ok": true }))
+        }
+        "set-bone-offset" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let cid = str_opt("char_id").unwrap_or_else(|| st.lib.settings.character.clone());
+            let bone = str_req("bone")?;
+            let rx = body.get("rx").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let ry = body.get("ry").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let rz = body.get("rz").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            st.lib.set_bone_rot_offset(&cid, &bone, [rx, ry, rz])?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "reset-bone-offsets" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let cid = str_opt("char_id").unwrap_or_default();
+            st.lib.reset_bone_rot_offsets(&cid)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "scan-expressions" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let cid = str_opt("char_id").unwrap_or_else(|| st.lib.settings.character.clone());
+            st.lib.scan_character_expressions(&cid)
+        }
+        "test-liquid-sfx" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let cs = st.sfx.test_climax_now();
+            Ok(serde_json::to_value(cs)?)
+        }
+        "open-sounds" => {
+            let dir = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                ensure_sounds_folders(&st.lib.data_dir)?
+            };
+            win32::open_folder(&dir)?;
+            Ok(serde_json::json!({ "path": dir.to_string_lossy() }))
+        }
+        "import-host-mod" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let src = PathBuf::from(str_req("source")?);
+            let hid = str_opt("host_id");
+            let nm = str_opt("name");
+            push_progress(proxy, &format!("正在註冊自訂場上宿主：{}…", src.display()));
+            let entry = st.lib.import_wwmi_host(&src, hid.as_deref(), nm.as_deref())?;
+            push_progress(proxy, "已從 WWMI Mod 註冊新場上宿主！");
+            push_state(proxy);
+            Ok(entry)
         }
         "check-update" => {
             let info = deps::check_app_update()?;
@@ -1573,14 +1746,22 @@ pub fn run_gui(_args: &[String]) -> Result<()> {
                 UserEvent::BgmKey(kev) => {
                     if let Ok(st) = state.lock() {
                         match kev {
-                            BgmKeyEvent::RestartF5 => st.bgm.restart(),
-                            BgmKeyEvent::ToggleF7 => st.bgm.toggle_pause(),
+                            BgmKeyEvent::RestartF5 => {
+                                st.bgm.restart();
+                                st.sfx.set_playback(true, false, true);
+                            }
+                            BgmKeyEvent::ToggleF7 => {
+                                st.bgm.toggle_pause();
+                                let b = st.bgm.status();
+                                st.sfx.set_playback(b.playing && !b.paused, b.paused, false);
+                            }
                             BgmKeyEvent::Slot(slot) => {
                                 let cid = st.lib.settings.character.clone();
                                 let (bgm_opt, lp) = st.lib.bgm_for_slot(&cid, slot);
                                 if let Some(p) = bgm_opt {
                                     st.bgm.play(Path::new(&p), lp, Some(st.lib.settings.bgm_volume));
                                 }
+                                st.sfx.set_playback(true, false, true);
                             }
                         }
                         let bgm = st.bgm.status();
@@ -1590,6 +1771,14 @@ pub fn run_gui(_args: &[String]) -> Result<()> {
                             let js = format!("window.__WAI_PUSH&&window.__WAI_PUSH({json_s});");
                             eval_on_both(&main_wv, &overlay_wv, &js);
                         }
+                    }
+                }
+                UserEvent::ClimaxTick(cs) => {
+                    if let Ok(json_s) =
+                        serde_json::to_string(&serde_json::json!({ "type": "climax", "climax": cs }))
+                    {
+                        let js = format!("window.__WAI_PUSH&&window.__WAI_PUSH({json_s});");
+                        eval_on_both(&main_wv, &overlay_wv, &js);
                     }
                 }
                 UserEvent::QuitApp => {
@@ -1607,9 +1796,9 @@ pub fn run_gui_smoke(with_window: bool) -> Result<serde_json::Value> {
         bail!("embedded UI HTML missing expected protocol hooks");
     }
     let lib = Library::open(None, None)?;
-    let state_json = build_state_json(&lib, &BgmStatus::default());
+    let state_json = build_state_json(&lib, &BgmStatus::default(), &ClimaxStatus::default());
     let chars_n = lib.characters.len();
-    let hosts_n = load_hosts_array().len();
+    let hosts_n = load_hosts_array(Some(&lib.skeletons_write_dir)).len();
 
     if with_window {
         let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
