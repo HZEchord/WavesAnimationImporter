@@ -541,6 +541,7 @@ class V1ReleaseTests(unittest.TestCase):
             exe_entry = "WavesAnimationImporter/WavesAnimationImporter.exe"
             self.assertIn(exe_entry, names)
             self.assertIn("WavesAnimationImporter/使用說明.txt", names)
+            self.assertIn("WavesAnimationImporter/AI排錯與架構指南.md", names)
             info = zf.getinfo(exe_entry)
             self.assertLess(info.file_size, 5 * 1024 * 1024)
             for n in names:
