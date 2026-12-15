@@ -202,7 +202,9 @@ pub struct PreviewActorPayload {
     pub ghost: bool,
     pub bone_count: usize,
     pub bone_names: Vec<String>,
-    pub adjustable_bones: Vec<usize>,
+    pub adjustable_bones: Vec<String>,
+    /// Pitch, yaw and roll axes in the preview's space.
+    pub axes: [[f64; 3]; 3],
     pub frames: usize,
     pub orig_frames: usize,
     pub fps: f64,
@@ -354,18 +356,19 @@ fn build_actor(
     .filter_map(|n| sk.index.get(*n).copied())
     .collect();
 
-    let adjustable_bones: Vec<usize> = sk
+    let adjustable_bones: Vec<String> = sk
         .names
         .iter()
-        .enumerate()
-        .filter_map(|(i, n)| {
-            (n.starts_with(DRIVEN_PREFIX)
+        .filter(|n| {
+            n.starts_with(DRIVEN_PREFIX)
                 && !n.contains("Twist")
                 && !n.contains("Footsteps")
-                && !n.contains("Prop"))
-            .then_some(i)
+                && !n.contains("Prop")
         })
+        .cloned()
         .collect();
+    let placed = crate::math::mat3_mul(&crate::math::mat4_rot(&pmat), &sk.body_axes());
+    let axes = [0, 1, 2].map(|c| crate::retarget::mat3_col(&placed, c));
 
     PreviewActorPayload {
         char_id: char_id.to_string(),
@@ -376,6 +379,7 @@ fn build_actor(
         bone_count,
         bone_names: sk.names.clone(),
         adjustable_bones,
+        axes,
         frames: p_frames,
         orig_frames,
         fps: clip.fps / (step as f64),

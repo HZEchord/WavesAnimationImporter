@@ -261,6 +261,38 @@ WAI 遊戲懸浮面板 (Alt+Num0 / Ctrl+Alt+0)¦WAI Overlay (Alt+Num0 / Ctrl+Alt
 來源：{0} ({1})，原地播放¦Source: {0} ({1}), in place¦ソース：{0} ({1})、その場で再生
 正在計算 3D 骨架與網格輪廓預覽…¦Computing the 3D preview…¦3D プレビューを計算中…
 單根骨架微調工作室¦Bone Studio¦ボーン調整
+骨盆¦Pelvis¦骨盤
+腰¦Waist¦腰
+胸¦Chest¦胸
+上胸¦Upper chest¦上胸部
+脖子¦Neck¦首
+頭¦Head¦頭
+左鎖骨¦Left collarbone¦左鎖骨
+左上臂¦Left upper arm¦左上腕
+左前臂¦Left forearm¦左前腕
+左手掌¦Left hand¦左手
+左大腿¦Left thigh¦左太もも
+左小腿¦Left calf¦左すね
+左腳踝¦Left ankle¦左足首
+左腳尖¦Left toes¦左つま先
+左拇指¦Left thumb¦左親指
+左食指¦Left index finger¦左人差し指
+左中指¦Left middle finger¦左中指
+左無名指¦Left ring finger¦左薬指
+左小指¦Left little finger¦左小指
+右鎖骨¦Right collarbone¦右鎖骨
+右上臂¦Right upper arm¦右上腕
+右前臂¦Right forearm¦右前腕
+右手掌¦Right hand¦右手
+右大腿¦Right thigh¦右太もも
+右小腿¦Right calf¦右すね
+右腳踝¦Right ankle¦右足首
+右腳尖¦Right toes¦右つま先
+右拇指¦Right thumb¦右親指
+右食指¦Right index finger¦右人差し指
+右中指¦Right middle finger¦右中指
+右無名指¦Right ring finger¦右薬指
+右小指¦Right little finger¦右小指
 左鍵點關節跳轉¦Click a joint to select it¦関節をクリックで選択
 未選取關節¦No joint selected¦関節未選択
 X 俯仰¦X pitch¦X ピッチ
@@ -391,6 +423,9 @@ Z 滾轉¦Z roll¦Z ロール
 關閉這個視窗不會中斷匯入。¦Closing this window does not stop the import.¦このウィンドウを閉じても読込は続きます。
 正在讀取遊戲角色¦Reading Characters from the Game¦ゲームのキャラを検索中
 已等待 {0} 秒¦{0} s elapsed¦{0} 秒経過
+「{0}」有 {1} 個部位缺少貼圖，在遊戲裡可能會顯示成白色：{2}¦{0}: {1} parts have no texture and may look white in the game: {2}¦「{0}」の {1} 箇所にテクスチャがなく、ゲーム内で白く見える場合があります：{2}
+請確認外觀 Mod 內含這些部位的貼圖。目前只支援 .dds 格式。¦Check that the appearance mod contains textures for these parts. Only .dds files are supported.¦外見 Mod にこれらの部位のテクスチャが含まれているか確認してください。対応形式は .dds のみです。
+請確認 .glb 旁邊有從 FModel 一起匯出的 .png 貼圖與 .json 材質檔。¦Check that the .png textures and .json materials exported by FModel are next to the .glb file.¦FModel で一緒に書き出した .png テクスチャと .json マテリアルが .glb と同じ場所にあるか確認してください。
 匯入角色失敗：{0}¦Importing the character failed: {0}¦キャラの読込に失敗：{0}
 操作失敗：{0}¦That did not work: {0}¦処理に失敗しました：{0}
 WAI 遊戲懸浮面板¦WAI Overlay¦WAI ゲーム内パネル

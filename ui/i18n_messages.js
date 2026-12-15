@@ -229,6 +229,10 @@ DLL 內找不到 OodleLZ_Decompress：{0}¦OodleLZ_Decompress not found in the D
 Oodle 解壓失敗：預期 {0}，實得 {1}¦Oodle decompression failed: expected {0}, got {1}¦Oodle の展開に失敗：期待 {0}、実際 {1}
 讀取遊戲封包索引 {0}/{1}…¦Reading the game file index {0}/{1}…¦ゲームファイルの索引を読込中 {0}/{1}…
 遊戲有新的封包金鑰，正在連線同步…¦The game uses new file keys; syncing them online…¦新しい Pak キーが必要なため、オンラインで同期中…
+找不到「{0}」的貼圖檔，所以沒有匯入。¦No texture files were found for {0}, so it was not imported.¦「{0}」のテクスチャが見つからないため、読み込みを中止しました。
+請先在遊戲裡把角色與畫質資源下載完成，再重新匯入。¦Finish downloading the character and graphics resources in the game, then import again.¦ゲーム内でキャラと画質リソースのダウンロードを完了してから、もう一度読み込んでください。
+「{0}」之前匯入時沒有讀到貼圖，在遊戲裡會全白。¦{0} was imported without textures and would look plain white in the game.¦「{0}」はテクスチャなしで読み込まれており、ゲーム内で真っ白になります。
+請按「從遊戲直讀角色」重新匯入這位角色，再套用一次。¦Import this character again with "Import from Game", then apply once more.¦「ゲームから読込」でこのキャラを読み込み直してから、もう一度適用してください。
 上一次的角色匯入還在進行，請等它完成後再試。¦The previous character import is still running. Please wait for it to finish.¦前回のキャラ読込がまだ実行中です。完了してからもう一度お試しください。
 遊戲位置已自動修正為：{0}¦Game folder corrected to: {0}¦ゲームの場所を自動修正しました：{0}
 注意：這個位置沒有《鳴潮》的遊戲檔案：{0}¦Note: this folder has no Wuthering Waves game files: {0}¦注意：このフォルダに鳴潮のゲームファイルがありません：{0}

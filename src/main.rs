@@ -864,7 +864,7 @@ fn cmd_pak_import(args: &[String]) -> Result<()> {
         &sdir,
         Some(&tdir),
         None,
-        false,
+        true,
         pak_reader::ROLE_PREFIX,
         &|m| eprintln!("{m}"),
     )?;

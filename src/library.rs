@@ -1830,8 +1830,7 @@ impl Library {
         }
 
         let src_sk = self.skeleton_of(&src_entry.character)?;
-        let src_clip_path = self.clips_dir.join(format!("{}.json", src_entry.id));
-        let src_clip = Clip::load_file(&src_clip_path, Some(&src_sk))?;
+        let src_clip = self.load_clip_data(&src_entry, &src_sk)?;
         let local = src_sk.locals_from_clip(&src_clip);
         let frames = src_sk.fk(&local);
         let ms = MotionSource {
@@ -1959,10 +1958,17 @@ impl Library {
         self.save()
     }
 
+    /// The built-in idle is always generated anew, so saved libraries get its fixes too.
+    fn load_clip_data(&self, entry: &ClipEntry, sk: &Skeleton) -> Result<Clip> {
+        if entry.source == "__builtin_idle__" {
+            return self.ensure_builtin_idle_clip(&entry.character, sk);
+        }
+        Clip::load_file(&self.clips_dir.join(format!("{}.json", entry.id)), Some(sk))
+    }
+
     pub fn clip_for_bake(&self, clip_id: &str, sk: &Skeleton) -> Result<Clip> {
         let entry = self.get_entry(clip_id)?;
-        let p = self.clips_dir.join(format!("{clip_id}.json"));
-        let mut clip = Clip::load_file(&p, Some(sk))?;
+        let mut clip = self.load_clip_data(&entry, sk)?;
         clip.name = entry.name.clone();
         clip.loop_anim = entry.loop_anim;
         if let Some([start_s, end_s]) = entry.trim {
@@ -2539,6 +2545,23 @@ impl Library {
             .with_context(|| format!("找不到角色：{cid}"))?;
 
         let partners_cfg = self.partners_of(&cid);
+        // Versions up to 1.2.2 imported characters without any texture when only the UHD
+        // files were installed; those show up plain white and have to be imported again.
+        for id in std::iter::once(&cid).chain(partners_cfg.iter().map(|p| &p.character)) {
+            let Some(c) = self.character_by_id(id) else { continue };
+            if c.source_kind.as_deref() == Some("pak_direct")
+                && self
+                    .skeleton_of(id)?
+                    .sections
+                    .iter()
+                    .all(|s| !s.textures.contains_key("diffuse"))
+            {
+                bail!(
+                    "「{}」之前匯入時沒有讀到貼圖，在遊戲裡會全白。\n請按「從遊戲直讀角色」重新匯入這位角色，再套用一次。",
+                    c.name
+                );
+            }
+        }
         // Ensure every partner has at least slot 1 populated
         for p in &partners_cfg {
             if self.slots_of(&p.character).is_empty() {

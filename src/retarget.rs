@@ -851,6 +851,15 @@ fn round_n(v: f64, scale: f64) -> f64 {
     (v * scale).round() / scale
 }
 
+/// Whether the foot points forward (flat or raised on a heel) rather than straight down.
+fn rests_standing(foot: Vec3, toe: Vec3, basis: &Mat3) -> bool {
+    let d = vec3_sub(toe, foot);
+    let n = vec3_norm(d);
+    n > 1e-6
+        && (vec3_dot(d, mat3_col(basis, 1)) / n).abs() < 0.9
+        && vec3_dot(d, mat3_col(basis, 2)) / n > 0.3
+}
+
 pub fn retarget(
     source: &MotionSource,
     skeleton: &Skeleton,
@@ -903,6 +912,14 @@ pub fn retarget(
             let (Some(&s_t), Some(&s_c)) = (mapping.get(target), mapping.get(child)) else {
                 continue;
             };
+            // Copying the source's foot direction would press a high-heeled foot flat and
+            // bend the ankle. The rotation relative to the rest pose is already right when
+            // the source rests in a normal stand, so only align feet when it does not.
+            if child.ends_with("Toe0")
+                && rests_standing(mat4_trans(&source.rest[s_t]), mat4_trans(&source.rest[s_c]), &source_basis)
+            {
+                continue;
+            }
             let (i, c) = (tidx[target], tidx[child]);
             let bind_dir = vec3_sub(tbind_pos[c], tbind_pos[i]);
             if vec3_norm(bind_dir) < 1e-6 {

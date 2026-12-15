@@ -862,6 +862,9 @@ pub struct BundleSummary {
     pub colliders: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub morph_vertices: Option<usize>,
+    /// Materials without a colour texture; the game shows those parts plain white.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub untextured: Vec<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1000,6 +1003,19 @@ pub fn write_character_bundle(
         serde_json::to_string_pretty(&chars_data)?.as_bytes(),
     )?;
 
+    let untextured: Vec<String> = sections_meta
+        .iter()
+        .filter(|s| !matches!(s.kind.as_str(), "star" | "hidden"))
+        .filter(|s| !s.textures.contains_key("diffuse"))
+        .map(|s| s.material.clone())
+        .collect();
+    if !untextured.is_empty() {
+        crate::diag::warn(
+            "IMPORT",
+            &format!("missing textures: {char_id}: {}", untextured.join(", ")),
+        );
+    }
+
     Ok(BundleSummary {
         character: entry,
         bones: bones.len(),
@@ -1009,6 +1025,7 @@ pub fn write_character_bundle(
         textures: texture_count,
         colliders: colliders.len(),
         morph_vertices: None,
+        untextured,
     })
 }
 

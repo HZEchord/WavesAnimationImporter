@@ -642,6 +642,17 @@ fn resolve_motion_token_to_clip(
     Ok(None)
 }
 
+/// The normal window size, or less when the screen (a scaled laptop display) is smaller.
+fn main_window_size(monitor: Option<tao::monitor::MonitorHandle>) -> LogicalSize<f64> {
+    let full = LogicalSize::new(1260.0, 820.0);
+    let Some(m) = monitor else { return full };
+    let screen: LogicalSize<f64> = m.size().to_logical(m.scale_factor());
+    LogicalSize::new(
+        full.width.min(screen.width - 40.0).max(940.0),
+        full.height.min(screen.height - 100.0).max(560.0),
+    )
+}
+
 /// One entry of `pak-import`: the candidate object exactly as `pak-discover` returned it.
 fn pak_import_target(item: &serde_json::Value) -> Result<(String, String, String)> {
     let field = |k: &str| {
@@ -1747,7 +1758,8 @@ pub fn run_gui(_args: &[String]) -> Result<()> {
     let title = format!("鳴潮動畫匯入器 v{}", env!("CARGO_PKG_VERSION"));
     let main_win = WindowBuilder::new()
         .with_title(title)
-        .with_inner_size(LogicalSize::new(1260.0, 820.0))
+        .with_inner_size(main_window_size(event_loop.primary_monitor()))
+        .with_min_inner_size(LogicalSize::new(940.0, 560.0))
         .with_window_icon(win_icon.clone())
         .build(&event_loop)
         .context("failed to create main window")?;

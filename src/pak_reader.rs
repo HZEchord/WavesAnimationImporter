@@ -651,6 +651,16 @@ pub fn decode_kuro_v12_entry(buf: &[u8], mut pos: usize) -> Result<KuroPakEntry>
     })
 }
 
+fn dir_has_pak(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|rd| {
+        rd.flatten().any(|e| {
+            e.path()
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("pak"))
+        })
+    })
+}
+
 fn pak_priority_key(pak_path: &Path) -> (u8, String) {
     let s = pak_path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
     let is_saved = u8::from(s.contains("/saved/"));
@@ -743,9 +753,20 @@ impl KuroPakStore {
     }
 
     fn collect_pak_files(&self, include_hd: bool) -> Vec<PathBuf> {
-        let mut roots = vec![self.game_dir.join("Client").join("Content").join("Paks")];
+        let content = self.game_dir.join("Client").join("Content");
+        let mut roots = vec![content.join("Paks")];
         if include_hd {
-            roots.push(self.game_dir.join("Client").join("Content").join("HD"));
+            // The textures live in a folder named after the quality the player downloaded
+            // ("HD", "UHD"), and only that one may exist.
+            if let Ok(rd) = fs::read_dir(&content) {
+                let mut tiers: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| *p != roots[0] && dir_has_pak(p))
+                    .collect();
+                tiers.sort();
+                roots.extend(tiers);
+            }
         }
         let saved = self.game_dir.join("Client").join("Saved");
         if saved.is_dir() {
@@ -779,7 +800,7 @@ impl KuroPakStore {
                                 .and_then(|s| s.to_str())
                                 .map(|s| s.to_ascii_lowercase())
                                 .unwrap_or_default();
-                            if !include_hd && fname_low.contains("-hd-") {
+                            if !include_hd && (fname_low.contains("-hd-") || fname_low.contains("-uhd-")) {
                                 continue;
                             }
                             if seen.insert(p.clone()) {
@@ -808,6 +829,12 @@ impl KuroPakStore {
             return Ok(());
         }
         let total = paks.len();
+        let content = self.game_dir.join("Client").join("Content");
+        let folders: std::collections::BTreeSet<String> = paks
+            .iter()
+            .filter_map(|p| p.parent()?.strip_prefix(&content).ok())
+            .map(|p| p.display().to_string())
+            .collect();
         progress(&format!("掃描鳴潮遊戲封包索引（共 {total} 個 .pak）…"));
         self.scan.total += total;
         let mut last_report = std::time::Instant::now();
@@ -834,7 +861,7 @@ impl KuroPakStore {
         crate::diag::info(
             "PAK",
             &format!(
-                "封包掃描結果：game_dir={} total={} mounted={} missing_key={} failed={} files={}",
+                "封包掃描結果：game_dir={} folders={folders:?} total={} mounted={} missing_key={} failed={} files={}",
                 self.game_dir.display(),
                 self.scan.total,
                 self.scan.mounted,
@@ -2969,6 +2996,21 @@ pub fn discover_pak_characters(
     Ok(found)
 }
 
+fn texture_relevance(tex: &str, mat_name: &str, model_dir_vfs: &str) -> (u8, String) {
+    let tex = tex.to_ascii_lowercase();
+    let own = mat_name.strip_prefix("MI_").unwrap_or(mat_name).to_ascii_lowercase();
+    // ".../R2T1ChunMd10011/Model" -> "r2t1chunmd10011"
+    let model = model_dir_vfs.rsplit('/').nth(1).unwrap_or("").to_ascii_lowercase();
+    let rank = if tex.starts_with(&format!("t_{own}")) {
+        0
+    } else if !model.is_empty() && tex.starts_with(&format!("t_{model}")) {
+        1
+    } else {
+        2
+    };
+    (rank, tex)
+}
+
 fn resolve_store_material_textures(
     store: &mut dyn AssetStore,
     model_dir_vfs: &str,
@@ -3025,6 +3067,13 @@ fn resolve_store_material_textures(
         None
     };
 
+    // A material can reference several textures with the same suffix (e.g. a shared star
+    // pattern): prefer the one named after the material, then one of this model.
+    let mut by_relevance: Vec<&MatTexEntry> = tex_params.values().collect();
+    by_relevance.sort_by_cached_key(|t| {
+        texture_relevance(&t.name, mat_name, model_dir_vfs)
+    });
+
     let pick = |store: &dyn AssetStore,
                 keys: &[&str],
                 suffix_fallbacks: &[&str]|
@@ -3034,9 +3083,10 @@ fn resolve_store_material_textures(
                 return Some(hit);
             }
         }
+        let stem = mat_name.strip_prefix("MI_").unwrap_or(mat_name);
         for &sfx in suffix_fallbacks {
             let sfx_low = sfx.to_ascii_lowercase();
-            for tentry in tex_params.values() {
+            for &tentry in &by_relevance {
                 if tentry.name.to_ascii_lowercase().ends_with(&sfx_low) {
                     if let Some(hit) = locate_tex(store, Some(tentry)) {
                         return Some(hit);
@@ -3044,7 +3094,6 @@ fn resolve_store_material_textures(
                 }
             }
         }
-        let stem = mat_name.strip_prefix("MI_").unwrap_or(mat_name);
         for &sfx in suffix_fallbacks {
             let cand = format!("{model_dir_vfs}/T_{stem}{sfx}");
             if store.has_file(&format!("{cand}.uasset")) {
@@ -3274,7 +3323,6 @@ pub fn import_character_from_store(
             }
             role_dds.insert(role, dds);
         }
-
         sections_meta.push(SectionDef {
             section: sections_meta.len(),
             kind: kind.to_string(),
@@ -3291,6 +3339,12 @@ pub fn import_character_from_store(
         });
         vertex_offset += nv as i64;
         index_offset += ic;
+    }
+
+    // Missing textures are replaced by plain white ones, so a character without any would
+    // show up in the game as a white figure.
+    if !sections_meta.iter().any(|s| s.kind != "star" && s.textures.contains_key("diffuse")) {
+        bail!("找不到「{display_name}」的貼圖檔，所以沒有匯入。\n請先在遊戲裡把角色與畫質資源下載完成，再重新匯入。");
     }
 
     let clouds: Vec<PrimCloud<'_>> = owned_clouds
@@ -3350,6 +3404,39 @@ pub fn import_character_from_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn textures_named_after_the_material_win() {
+        let best = |mat: &str, names: &[&str]| {
+            let dir = "Client/Content/Aki/Character/Role/FemaleM/Aimisi/R2T1AimisiMd10011/Model";
+            let mut v = names.to_vec();
+            v.sort_by_cached_key(|t| texture_relevance(t, mat, dir));
+            v[0].to_string()
+        };
+        let names = ["T_6XingStar_D", "T_R2T1AimisiMd10011Up01_D", "T_R2T1AimisiMd10011Fx01_D"];
+        assert_eq!(best("MI_R2T1AimisiMd10011Fx01", &names), "T_R2T1AimisiMd10011Fx01_D");
+        assert_eq!(best("MI_6XingStar", &names), "T_6XingStar_D");
+        assert_eq!(best("MI_R2T1AimisiMd10011Item", &names[..2]), "T_R2T1AimisiMd10011Up01_D");
+    }
+
+    /// Players download the textures as HD or UHD; either folder alone must be picked up.
+    #[test]
+    fn texture_paks_are_found_in_any_quality_folder() {
+        let base = std::env::temp_dir().join(format!("wai_tiers_{}", std::process::id()));
+        let content = base.join("Client").join("Content");
+        for (dir, file) in [("Paks", "a.pak"), ("UHD", "a-UHD-W.pak"), ("Aki", "notes.txt")] {
+            fs::create_dir_all(content.join(dir)).unwrap();
+            fs::write(content.join(dir).join(file), b"x").unwrap();
+        }
+        let store = KuroPakStore::new(&base, &base.join("skeletons"), None, None, true, "", &|_| {}).unwrap();
+        let names = |hd| -> Vec<String> {
+            let paks = store.collect_pak_files(hd);
+            paks.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
+        };
+        assert_eq!(names(true), ["a-UHD-W.pak", "a.pak"]);
+        assert_eq!(names(false), ["a.pak"]);
+        fs::remove_dir_all(&base).unwrap();
+    }
 
     /// Damaged paks must be counted and reported, never crash or look like an empty game.
     #[test]

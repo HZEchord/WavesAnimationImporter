@@ -420,6 +420,24 @@ impl Skeleton {
         self.locals_from_clip_with_offsets(clip, None)
     }
 
+    /// The character's own right / up / forward axes in model space, as matrix columns.
+    pub fn body_axes(&self) -> crate::math::Mat3 {
+        let need = ["Bip001Pelvis", "Bip001Head", "Bip001LThigh", "Bip001RThigh"];
+        let pos: HashMap<String, crate::math::Vec3> = need
+            .iter()
+            .chain(&["Bip001LFoot", "Bip001LToe0"])
+            .filter_map(|&n| Some((n.to_string(), mat4_trans(&self.bind[*self.index.get(n)?]))))
+            .collect();
+        if need.iter().all(|&n| pos.contains_key(n)) {
+            crate::retarget::body_basis(&pos)
+        } else {
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        }
+    }
+
+    /// Offsets are degrees of pitch (about the character's right axis), yaw (up) and roll
+    /// (forward). Bones have arbitrary local axes, so the turn is carried over through the
+    /// bind pose to make the same slider mean the same thing on every bone.
     pub fn apply_bone_rot_offsets(
         &self,
         local: &mut [Vec<Mat4>],
@@ -428,6 +446,7 @@ impl Skeleton {
         if offsets.is_empty() || local.is_empty() {
             return;
         }
+        let axes = self.body_axes();
         for (bname, &[rx_d, ry_d, rz_d]) in offsets {
             if rx_d.abs() + ry_d.abs() + rz_d.abs() < 1e-4 {
                 continue;
@@ -441,7 +460,10 @@ impl Skeleton {
             let rx = [[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]];
             let ry = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
             let rz = [[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]];
-            let r_off = mat3_mul(&rz, &mat3_mul(&ry, &rx));
+            let r_body = mat3_mul(&rz, &mat3_mul(&ry, &rx));
+            // body axes as seen from the bone in its bind pose
+            let to_bone = mat3_mul(&mat3_transpose(&mat4_rot(&self.bind[bi])), &axes);
+            let r_off = mat3_mul(&to_bone, &mat3_mul(&r_body, &mat3_transpose(&to_bone)));
             for frame in local.iter_mut() {
                 let cur_r = mat4_rot(&frame[bi]);
                 let new_r = mat3_mul(&cur_r, &r_off);
@@ -679,5 +701,19 @@ mod tests {
         let diff = (local_base[0][hi][0][0] - local_rot[0][hi][0][0]).abs()
             + (local_base[0][hi][0][1] - local_rot[0][hi][0][1]).abs();
         assert!(diff > 0.1, "expected 30 deg rotation on Bip001Head");
+
+        // Pitch turns about the character's right axis whatever the bone's own axes are.
+        let axes = sk.body_axes();
+        let right = [axes[0][0], axes[1][0], axes[2][0]];
+        for bone in ["Bip001LFoot", "Bip001RUpperArm", "Bip001Head"] {
+            let off = BTreeMap::from([(bone.to_string(), [30.0, 0.0, 0.0])]);
+            let w = sk.fk(&sk.locals_from_clip_with_offsets(&clip, Some(&off)));
+            let i = sk.index[bone];
+            let turn = mat3_mul(&mat4_rot(&w[0][i]), &mat3_transpose(&mat4_rot(&sk.bind[i])));
+            let kept = crate::math::mat3_mul_vec3(&turn, right);
+            assert!(vec3_dot(kept, right) > 0.9999, "{bone} does not turn about the right axis");
+            let angle = ((turn[0][0] + turn[1][1] + turn[2][2] - 1.0) / 2.0).acos().to_degrees();
+            assert!((angle - 30.0).abs() < 0.1, "{bone} turned {angle}");
+        }
     }
 }

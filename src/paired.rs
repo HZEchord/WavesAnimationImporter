@@ -1192,10 +1192,32 @@ pub fn generate_natural_idle_clip(sk: &Skeleton, frames: usize, fps: f64) -> Res
             loop_anim: true,
             in_place: true,
             foot_ik: true,
-            preserve_toe_bind: false,
+            preserve_toe_bind: true,
             ..Default::default()
         },
     )?;
     clip.fps = fps;
     Ok(clip)
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+    use crate::math::{mat3_mul, mat3_transpose, mat4_rot};
+
+    /// The idle stands still, so the feet must keep the angle the model was built with.
+    #[test]
+    fn idle_keeps_the_ankle_straight() {
+        for id in ["rover_male", "yangyang"] {
+            let sk = Skeleton::load_builtin(id).unwrap();
+            let clip = generate_natural_idle_clip(&sk, 30, 30.0).unwrap();
+            let world = sk.fk(&sk.locals_from_clip(&clip));
+            for bone in ["Bip001LFoot", "Bip001RFoot", "Bip001LToe0", "Bip001RToe0"] {
+                let i = sk.index[bone];
+                let r = mat3_mul(&mat4_rot(&world[0][i]), &mat3_transpose(&mat4_rot(&sk.bind[i])));
+                let deg = ((r[0][0] + r[1][1] + r[2][2] - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees();
+                assert!(deg < 1.0, "{id} {bone} is bent by {deg:.1} degrees");
+            }
+        }
+    }
 }

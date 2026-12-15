@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
-<title>鳴潮動畫匯入器 1.2.2</title>
+<title>鳴潮動畫匯入器 1.2.3</title>
 <link rel="icon" type="image/png" href="/icon.png" />
 <style>
   :root {
@@ -80,8 +80,9 @@
   #sidebar {
     width: 215px; flex-shrink: 0; background: var(--sidebar);
     border-right: 1px solid #243242; display: flex; flex-direction: column; padding: 14px;
-    gap: 6px;
+    gap: 6px; overflow-y: auto;
   }
+  #sidebar > * { flex-shrink: 0; }
   .brand-logo { font-family: "Segoe UI", sans-serif; font-size: 30px; font-weight: 800; color: var(--accent); line-height: 1.05; }
   .brand-sub { font-size: 12px; color: #9eb2c4; margin-bottom: 10px; }
   .nav-btn {
@@ -134,8 +135,17 @@
     transition: width 0.14s linear;
   }
 
-  .stage-grid { display: grid; grid-template-columns: 1.08fr 1fr; gap: 10px; flex: 1 1 auto; min-height: 0; }
-  @media (max-width: 980px) { .stage-grid { grid-template-columns: 1fr; } }
+  /* The two columns scroll on their own between the host bar and the action bar, so the
+     action bar never covers them. */
+  .stage-grid {
+    display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr); gap: 10px;
+    flex: 1 1 0; min-height: 200px; overflow-y: auto; align-items: start; scrollbar-gutter: stable;
+  }
+  #page0 > :not(.stage-grid) { flex-shrink: 0; }
+  .action-bar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 9px 12px; }
+  #stageSummary { flex: 1 1 130px; min-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .one-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stage-grid .row > .muted:not(.grow) { flex-shrink: 0; white-space: nowrap; }
 
   /* Fine-step slider */
   .fine-step { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
@@ -182,7 +192,7 @@
   }
   .modal.wide { width: 1080px; height: 700px; }
   .preview-split { display: flex; gap: 10px; flex: 1 1 auto; min-height: 0; }
-  .preview-canvas-wrap { position: relative; flex: 1 1 auto; min-width: 0; display: flex; }
+  .preview-canvas-wrap { position: relative; flex: 1 1 auto; min-width: 0; min-height: 300px; }
   #pvTooltip {
     position: absolute; pointer-events: none; background: rgba(10,16,24,0.92);
     border: 1px solid var(--accent); color: #ffe7ce; padding: 3px 7px; border-radius: 5px;
@@ -203,7 +213,7 @@
   .modal-foot { padding: 10px 14px; border-top: 1px solid #253445; display: flex; justify-content: flex-end; gap: 8px; }
 
   #previewCanvas {
-    width: 100%; flex: 1 1 auto; min-height: 400px; background: #181c24;
+    position: absolute; inset: 0; width: 100%; height: 100%; background: #181c24;
     border: 1px solid #2d3d50; border-radius: 6px; cursor: grab; display: block;
   }
   #previewCanvas:active { cursor: grabbing; }
@@ -223,6 +233,22 @@
   .ov-win-btn { background: transparent; border: none; color: #a9c1d9; font-weight: 700; padding: 2px 7px; }
   .ov-win-btn:hover { background: #2c4159; color: #fff; }
   .ov-body { padding: 9px 12px 11px; display: flex; flex-direction: column; gap: 7px; }
+
+  /* Small windows */
+  @media (max-height: 760px) {
+    #logText { height: 44px; }
+    .nav-btn { padding: 7px 12px; }
+    .side-btn { padding: 5px 10px; }
+  }
+  @media (max-height: 700px), (max-width: 1100px) {
+    /* Too little room for a scrolling middle: scroll the whole page under a sticky bar. */
+    #page0 { height: auto; min-height: 100%; }
+    .stage-grid { flex: 1 0 auto; min-height: 0; overflow: visible; scrollbar-gutter: auto; }
+    .action-bar { position: sticky; bottom: 0; z-index: 5; box-shadow: 0 -8px 14px rgba(8, 12, 18, 0.75); }
+    .action-bar button { padding-left: 8px; padding-right: 8px; font-size: 12px; }
+    .top-bar button { padding-left: 8px; padding-right: 8px; font-size: 12px; }
+  }
+  @media (max-width: 980px) { .stage-grid { grid-template-columns: minmax(0, 1fr); } }
 </style>
 </head>
 <body>
@@ -234,7 +260,7 @@
       <img src="/icon.png" alt="WAI" style="width:40px;height:40px;border-radius:9px;flex-shrink:0" />
       <div style="min-width:0">
         <div class="brand-logo" style="font-size:24px;line-height:1">WAI</div>
-        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter &middot; v1.2.2</div>
+        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter<br>v1.2.3</div>
       </div>
     </div>
     <div class="row" id="langSwitch" style="gap:4px;margin-bottom:8px">
@@ -353,7 +379,7 @@
             <!-- Collapsible Expression Studio (GPU Live Override) -->
             <div class="card" style="padding:7px 9px;background:#101720">
               <div class="row">
-                <span class="grow" style="font-size:12px;color:#ffd8a8;font-weight:700">&#x1F60A; 表情預設與微調（Ctrl+Alt+M・0.01 秒免重烘）</span>
+                <span class="grow one-line" style="font-size:12px;color:#ffd8a8;font-weight:700" title="表情預設與微調（Ctrl+Alt+M・0.01 秒免重烘）">&#x1F60A; 表情預設與微調（Ctrl+Alt+M・0.01 秒免重烘）</span>
                 <select id="exprPresetSel" style="width:140px"></select>
                 <button id="btnExprToggle">微調 &#x25BC;</button>
               </div>
@@ -487,8 +513,8 @@
         </div>
 
         <!-- Stage Bottom Action Bar -->
-        <div class="card row-wrap" style="padding:9px 12px">
-          <div id="stageSummary" class="grow muted">舞台配置就緒</div>
+        <div class="card action-bar">
+          <div id="stageSummary" class="muted">舞台配置就緒</div>
           <button id="btnStageBones">&#x1F9B4; 3D 骨架微調</button>
           <button id="btnStagePreview3d">&#x1F441; 3D 雙人舞台預覽</button>
           <button class="teal" id="btnLivePlace">&#x26A1; 僅更新站位（0.01 秒免重烘）</button>
@@ -1153,13 +1179,26 @@ function renderPartnerControls() {
   const hName = APP.characters.find(c => c.id === s.character)?.name || s.character;
   document.getElementById('stageSummary').textContent =
     `主控：${hName} ｜ 生成：` + (activeList.length ? activeList.join('、') : '(未選擇)');
+  document.getElementById('stageSummary').title = document.getElementById('stageSummary').textContent;
 }
+
+// Matches a canvas to its size on screen so it is neither stretched nor blurry.
+// Returns a context that draws in CSS pixels.
+function fitCanvas(cv) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  const pw = Math.max(1, Math.round(w * dpr)), ph = Math.max(1, Math.round(h * dpr));
+  if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w, h };
+}
+window.addEventListener('resize', () => drawRadar());
 
 function drawRadar() {
   const cv = document.getElementById('radarCanvas');
-  if (!cv || !APP) return;
-  const ctx = cv.getContext('2d');
-  const w = cv.width, h = cv.height;
+  if (!cv || !APP || !cv.clientWidth) return;   // hidden on the other tabs
+  const { ctx, w, h } = fitCanvas(cv);
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = '#0f161f';
   ctx.fillRect(0, 0, w, h);
@@ -1228,10 +1267,9 @@ function drawRadar() {
   let dragging = false;
   const ptToCm = (e) => {
     const rect = cv.getBoundingClientRect();
-    const x = (e.clientX - rect.left) * (cv.width / rect.width);
-    const y = (e.clientY - rect.top) * (cv.height / rect.height);
-    const cx = cv.width * 0.5, cy = cv.height * 0.67;
-    const s = Math.min(cv.width, cv.height) / (260 * 1.45);
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    const cx = cv.clientWidth * 0.5, cy = cv.clientHeight * 0.67;
+    const s = Math.min(cv.clientWidth, cv.clientHeight) / (260 * 1.45);
     return [Math.round((x - cx) / s), Math.round((cy - y) / s)];
   };
   cv.addEventListener('mousedown', (e) => { dragging = true; const [r, f] = ptToCm(e); setPartnerPos(r, f); });
@@ -1423,6 +1461,19 @@ function showModal(title, bodyHtml, buttons = [], wide = false) {
   }
 }
 
+const BONE_LABELS = {
+  Bip001Pelvis: '骨盆', Bip001Spine: '腰', Bip001Spine1: '胸', Bip001Spine2: '上胸', Bip001Neck: '脖子', Bip001Head: '頭',
+  Bip001LClavicle: '左鎖骨', Bip001LUpperArm: '左上臂', Bip001LForearm: '左前臂', Bip001LHand: '左手掌', Bip001LThigh: '左大腿', Bip001LCalf: '左小腿', Bip001LFoot: '左腳踝', Bip001LToe0: '左腳尖',
+  Bip001RClavicle: '右鎖骨', Bip001RUpperArm: '右上臂', Bip001RForearm: '右前臂', Bip001RHand: '右手掌', Bip001RThigh: '右大腿', Bip001RCalf: '右小腿', Bip001RFoot: '右腳踝', Bip001RToe0: '右腳尖',
+  Bip001LFinger0: '左拇指', Bip001LFinger1: '左食指', Bip001LFinger2: '左中指', Bip001LFinger3: '左無名指', Bip001LFinger4: '左小指',
+  Bip001RFinger0: '右拇指', Bip001RFinger1: '右食指', Bip001RFinger2: '右中指', Bip001RFinger3: '右無名指', Bip001RFinger4: '右小指',
+};
+// "左腳踝 (Bip001LFoot)"; finger joints such as Finger12 belong to Finger1.
+function boneLabel(name) {
+  const zh = BONE_LABELS[name] || BONE_LABELS[name.replace(/(Finger\d)\d$/, '$1')];
+  return zh ? `${tr(zh)} (${name})` : name;
+}
+
 async function openPreview3D(req, opts = {}) {
   logLine('正在計算 3D 骨架與網格輪廓預覽…');
   const fullReq = { ...req };
@@ -1509,7 +1560,7 @@ async function openPreview3D(req, opts = {}) {
       if (!list.length) continue;
       const og = document.createElement('optgroup');
       og.label = `${act.is_partner ? '互動角色' : '主控角色'}：${act.name}`;
-      for (const b of list) og.appendChild(new Option(b, `${cid}::${b}`));
+      for (const b of list) og.appendChild(new Option(boneLabel(b), `${cid}::${b}`));
       bSel.appendChild(og);
     }
   };
@@ -1523,7 +1574,7 @@ async function openPreview3D(req, opts = {}) {
   const syncBoneSlidersFromKey = () => {
     const [cid, bname] = (activeBoneKey || '').split('::');
     const lbl = document.getElementById('pvBoneActorLbl');
-    if (lbl) lbl.textContent = bname ? `角色 ${cid} · 關節 ${bname}` : '未選取關節';
+    if (lbl) lbl.textContent = bname ? `角色 ${APP?.characters.find(c => c.id === cid)?.name || cid} · 關節 ${boneLabel(bname)}` : '未選取關節';
     const cur = (APP?.settings?.bone_rot_offsets?.[cid]?.[bname]) || [0, 0, 0];
     document.getElementById('pvBoneRx').value = cur[0]; document.getElementById('pvBoneRxVal').textContent = Number(cur[0]).toFixed(1) + '°';
     document.getElementById('pvBoneRy').value = cur[1]; document.getElementById('pvBoneRyVal').textContent = Number(cur[1]).toFixed(1) + '°';
@@ -1617,8 +1668,7 @@ async function openPreview3D(req, opts = {}) {
   };
   cv.onmousemove = (e) => {
     const rect = cv.getBoundingClientRect();
-    const mx = (e.clientX - rect.left) * (cv.width / rect.width);
-    const my = (e.clientY - rect.top) * (cv.height / rect.height);
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
     if (dragBtn >= 0) {
       const dx = e.clientX - lastX, dy = e.clientY - lastY;
       lastX = e.clientX; lastY = e.clientY;
@@ -1635,7 +1685,7 @@ async function openPreview3D(req, opts = {}) {
     hoverInfo = best;
     if (tipEl) {
       if (best) {
-        tipEl.textContent = `${best.actorName} · ${best.bone}`;
+        tipEl.textContent = `${tr(best.actorName)} · ${boneLabel(best.bone)}`;
         tipEl.style.left = `${Math.min(rect.width - 140, Math.max(6, (e.clientX - rect.left) + 12))}px`;
         tipEl.style.top = `${Math.max(6, (e.clientY - rect.top) - 22)}px`;
         tipEl.classList.remove('hidden');
@@ -1666,8 +1716,7 @@ async function openPreview3D(req, opts = {}) {
     const flbl = document.getElementById('pvFrameLbl');
     if (flbl) flbl.textContent = `${fi + 1} / ${maxFrames} 幀`;
 
-    const ctx = cv.getContext('2d');
-    const w = cv.width, h = cv.height;
+    const { ctx, w, h } = fitCanvas(cv);
     ctx.fillStyle = '#181c24'; ctx.fillRect(0, 0, w, h);
 
     const hAct = payload.actors[0];
@@ -1699,7 +1748,7 @@ async function openPreview3D(req, opts = {}) {
 
     lastProjectedJoints = [];
     const [selCid, selBone] = (activeBoneKey || '').split('::');
-    let gizmoWorld = null;
+    let gizmoWorld = null, gizmoAxes = null;
 
     // Actors
     for (const act of payload.actors) {
@@ -1741,14 +1790,17 @@ async function openPreview3D(req, opts = {}) {
 
       // Track interactive joints
       const bNames = act.bone_names || [];
+      const adjustable = new Set(act.adjustable_bones || bNames);
       const actCid = act.char_id || APP?.settings?.character || 'host';
       for (let bi = 0; bi < bNames.length; bi++) {
         const o = base + bi * 3;
         const [jx, jy] = proj(j[o], j[o + 1], j[o + 2]);
         const bn = bNames[bi];
+        if (!adjustable.has(bn)) continue;
         lastProjectedJoints.push({ actorName: act.name, charId: actCid, bone: bn, sx: jx, sy: jy });
         if (actCid === selCid && bn === selBone) {
           gizmoWorld = [j[o], j[o + 1], j[o + 2]];
+          gizmoAxes = act.axes;
           ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 2;
           ctx.beginPath(); ctx.arc(jx, jy, 6, 0, Math.PI * 2); ctx.stroke();
         } else if (hoverInfo && hoverInfo.charId === actCid && hoverInfo.bone === bn) {
@@ -1764,11 +1816,11 @@ async function openPreview3D(req, opts = {}) {
       const [gx, gy, gz] = gizmoWorld;
       const g0 = proj(gx, gy, gz);
       for (const [ax, dir, col] of [
-        ['x', [18, 0, 0], '#ff5e6c'],
-        ['y', [0, 18, 0], '#52e085'],
-        ['z', [0, 0, 18], '#5cb3ff']
+        ['x', gizmoAxes[0], '#ff5e6c'],
+        ['y', gizmoAxes[1], '#52e085'],
+        ['z', gizmoAxes[2], '#5cb3ff']
       ]) {
-        const g1 = proj(gx + dir[0], gy + dir[1], gz + dir[2]);
+        const g1 = proj(gx + dir[0] * 18, gy + dir[1] * 18, gz + dir[2] * 18);
         ctx.strokeStyle = col;
         ctx.lineWidth = activeAxis === ax ? 4 : 2;
         ctx.beginPath(); ctx.moveTo(g0[0], g0[1]); ctx.lineTo(g1[0], g1[1]); ctx.stroke();
@@ -1791,6 +1843,15 @@ async function openPreview3D(req, opts = {}) {
     }
   };
   window.__PREVIEW_RAF = requestAnimationFrame(drawFrame);
+}
+
+// Tells the user which parts came in without a texture, with an optional hint about the source.
+function warnUntextured(summaries, hint = '') {
+  const lines = summaries.filter(s => s?.untextured?.length).map(s =>
+    `「${tr(s.character.name)}」有 ${s.untextured.length} 個部位缺少貼圖，在遊戲裡可能會顯示成白色：${s.untextured.join(', ')}`);
+  if (!lines.length) return;
+  lines.forEach(logLine);
+  alert(lines.concat(hint || []).join('\n'));
 }
 
 // Puts a freshly imported character into the current spawn slot if that slot is empty.
@@ -1828,6 +1889,7 @@ async function importPakCharacters(targets, hostId) {
     await refreshState();
     if (win.isConnected) closeModal();
     stageImported(added[0]);
+    warnUntextured(added);
   } catch (err) {
     if (win.isConnected) closeModal();
     logLine('匯入角色失敗：' + err.message);
@@ -1901,6 +1963,7 @@ async function openWwmiModModal() {
       const added = await POST('import-wwmi-mod', { source: path.path, base, name, char_id, host });
       await refreshState();
       stageImported(added);
+      warnUntextured([added], '請確認外觀 Mod 內含這些部位的貼圖。目前只支援 .dds 格式。');
     }}
   ]);
   if (guess.base_character) document.getElementById('wmBase').value = guess.base_character;
@@ -2417,6 +2480,7 @@ function wireMainEvents() {
     const added = await POST('import-glb', { glb: r.path, char_id: cid, name: nm, host: 'yangyang' });
     await refreshState();
     stageImported(added);
+    warnUntextured([added], '請確認 .glb 旁邊有從 FModel 一起匯出的 .png 貼圖與 .json 材質檔。');
   };
   document.getElementById('btnEditParts').onclick = async () => {
     const secs = await POST('parts', { char_id: LIB_SELECTED_CHAR });
