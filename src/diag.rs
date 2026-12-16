@@ -1,10 +1,11 @@
 use crate::library::Library;
+use crate::mod_scan;
 use crate::wwmi_loader;
 use anyhow::Result;
 use regex::Regex;
 use std::ffi::c_void;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -119,42 +120,51 @@ mod win {
     pub fn message_box_error(_title: &str, _body: &str) {}
 }
 
+/// Hides the Windows account name. Paths may use either slash, and inside JSON or Rust debug
+/// text every backslash is doubled.
 pub fn scrub_text_with(input: &str, userprofile: Option<&str>, username: Option<&str>) -> String {
+    const SEP: &str = r"(?:\\+|/+)";
     let mut out = input.to_string();
-    if let Some(up) = userprofile.map(str::trim).filter(|s| !s.is_empty()) {
-        for pat in [up.to_string(), up.replace('\\', "/"), up.replace('/', "\\")] {
-            if pat.len() >= 3 {
-                let re_pat = regex::escape(&pat);
-                if let Ok(re) = Regex::new(&format!("(?i){re_pat}")) {
-                    out = re.replace_all(&out, "<USERPROFILE>").into_owned();
-                }
-            }
-        }
-    }
-    if let Some(un) = username.map(str::trim).filter(|s| !s.is_empty()) {
-        let esc = regex::escape(un);
-        if let Ok(re) = Regex::new(&format!(r"(?i)([\\/])Users([\\/]){esc}(?=[\\/\r\n]|$)")) {
-            out = re.replace_all(&out, "${1}Users${2}<USER>").into_owned();
+    if let Some(up) = userprofile.map(str::trim).filter(|s| s.len() >= 3) {
+        let pat = up
+            .split(['\\', '/'])
+            .filter(|s| !s.is_empty())
+            .map(regex::escape)
+            .collect::<Vec<_>>()
+            .join(SEP);
+        // Not when the name merely starts the same: C:\Users\Al is not C:\Users\Alice.
+        if let Ok(re) = Regex::new(&format!(r#"(?im){pat}(?P<end>[\\/"';,|)\]]|$)"#)) {
+            out = re.replace_all(&out, "<USERPROFILE>${end}").into_owned();
         }
     }
     static USERS_RE: OnceLock<Regex> = OnceLock::new();
     let users_re = USERS_RE.get_or_init(|| {
-        Regex::new(r"(?i)([\\/])Users([\\/])([^\\/\r\n<>]+)([\\/])").expect("valid users regex")
+        Regex::new(r#"(?i)(?P<head>(?:\\+|/+)Users(?:\\+|/+))(?P<name>[^\\/\r\n<>"|:*?]+)(?P<end>[\\/])"#)
+            .expect("valid users regex")
     });
     out = users_re
         .replace_all(&out, |caps: &regex::Captures| {
-            let name = &caps[3];
-            let lower = name.to_ascii_lowercase();
+            let lower = caps["name"].to_ascii_lowercase();
             if matches!(
                 lower.as_str(),
                 "public" | "default" | "default user" | "all users"
             ) {
                 caps[0].to_string()
             } else {
-                format!("{}Users{}<USER>{}", &caps[1], &caps[2], &caps[4])
+                format!("{}<USER>{}", &caps["head"], &caps["end"])
             }
         })
         .into_owned();
+    // The name can also be a folder elsewhere (D:\Alice\...), or end the path.
+    if let Some(un) = username.map(str::trim).filter(|s| !s.is_empty()) {
+        let esc = regex::escape(un);
+        if let Ok(re) = Regex::new(&format!(r#"(?im)(?P<head>[\\/]){esc}(?P<end>[\\/"'\s|,;)\]]|$)"#)) {
+            // Twice, because neighbours such as \Alice\Alice\ share a slash.
+            for _ in 0..2 {
+                out = re.replace_all(&out, "${head}<USER>${end}").into_owned();
+            }
+        }
+    }
     out
 }
 
@@ -341,37 +351,156 @@ pub fn show_fatal_gui_error(msg: &str) {
     win::message_box_error("鳴潮動畫匯入器 - 啟動錯誤", &body);
 }
 
-fn find_d3dx_log_path(lib: &Library, mods_dir: &str, xxmi_root: &str) -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if !mods_dir.is_empty() {
-        if let Some(p) = Path::new(mods_dir).parent() {
-            candidates.push(p.join("d3dx_log.txt"));
-        }
+/// The newest 3DMigoto log. It is only written when logging is switched on in d3dx.ini.
+fn find_migoto_log(wwmi: &wwmi_loader::WwmiStatus) -> Option<PathBuf> {
+    let mut dirs = vec![PathBuf::from(&wwmi.wwmi_dir), PathBuf::from(&wwmi.xxmi_root)];
+    if let Some(p) = Path::new(&wwmi.mods_dir).parent() {
+        dirs.push(p.to_path_buf());
     }
-    if !xxmi_root.is_empty() {
-        candidates.push(Path::new(xxmi_root).join("WWMI").join("d3dx_log.txt"));
+    if !wwmi.game_folder.is_empty() {
+        let game = Path::new(&wwmi.game_folder);
+        dirs.push(game.join("Client").join("Binaries").join("Win64"));
+        dirs.push(game.join("Wuthering Waves Game").join("Client").join("Binaries").join("Win64"));
     }
-    let _ = lib;
-    candidates.into_iter().find(|p| p.is_file())
+    dirs.iter()
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.join("d3d11_log.txt"))
+        .filter_map(|p| Some((fs::metadata(&p).ok().filter(|m| m.is_file())?.modified().ok()?, p)))
+        .max()
+        .map(|(_, p)| p)
 }
 
+/// Whether d3dx.ini asks 3DMigoto to write its log.
+fn migoto_logging_enabled(d3dx_ini: &str) -> bool {
+    let mut in_logging = false;
+    for line in d3dx_ini.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_logging = line.eq_ignore_ascii_case("[logging]");
+        } else if let Some((k, v)) = line.split_once('=').filter(|_| in_logging) {
+            if k.trim().eq_ignore_ascii_case("calls") {
+                return v.trim() == "1";
+            }
+        }
+    }
+    false
+}
+
+/// Reads only the end of the file: a 3DMigoto log can be several GB.
 fn read_text_lossy_tail(path: &Path, max_bytes: usize) -> String {
-    let Ok(bytes) = fs::read(path) else {
-        return "(無法讀取檔案)".to_string();
-    };
-    let slice = if bytes.len() > max_bytes {
-        let mut s = bytes.len() - max_bytes;
-        if let Some(nl) = bytes[s..].iter().position(|&b| b == b'\n') {
-            s += nl + 1;
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut f = fs::File::open(path)?;
+        let start = f.metadata()?.len().saturating_sub(max_bytes as u64);
+        f.seek(SeekFrom::Start(start))?;
+        let mut buf = Vec::new();
+        f.take(max_bytes as u64).read_to_end(&mut buf)?;
+        if start > 0 {
+            let cut = buf.iter().position(|&b| b == b'\n').map(|n| n + 1).unwrap_or(0);
+            buf.drain(..cut);
         }
-        &bytes[s..]
-    } else {
-        &bytes[..]
+        Ok(buf)
     };
-    String::from_utf8_lossy(slice).into_owned()
+    match read() {
+        Ok(buf) => String::from_utf8_lossy(&buf).into_owned(),
+        Err(_) => "(無法讀取檔案)".to_string(),
+    }
 }
 
-pub fn build_diagnostic_report(lib: &Library) -> String {
+/// What the player says went wrong, entered before saving the report.
+#[derive(Debug, Clone, Default)]
+pub struct ReportNote {
+    /// Codes of the ticked boxes, see `symptom_label`.
+    pub symptoms: Vec<String>,
+    pub text: String,
+}
+
+/// The report is read by the author, so ticked boxes appear in Chinese whatever the UI language.
+fn symptom_label(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "no_spawn" => "生成的角色沒有出現",
+        "texture" => "貼圖錯亂、全白或全黑",
+        "no_motion" => "角色沒有動作",
+        "twisted" => "身體扭曲、拉扯或位置不對",
+        "game_crash" => "遊戲閃退或卡住",
+        "tool_error" => "匯入器出錯或閃退",
+        "sound" => "沒有聲音或聲音不對",
+        _ => return None,
+    })
+}
+
+fn push_note(out: &mut String, note: &ReportNote) {
+    out.push_str("[0] 玩家描述的問題\r\n");
+    let labels: Vec<&str> = note.symptoms.iter().filter_map(|c| symptom_label(c)).collect();
+    if !labels.is_empty() {
+        out.push_str(&format!("症狀：{}\r\n", labels.join("、")));
+    }
+    let text: String = note.text.trim().chars().take(4000).collect();
+    if !text.is_empty() {
+        out.push_str("說明：\r\n");
+        for l in text.lines() {
+            out.push_str(&format!("  {l}\r\n"));
+        }
+    }
+    if labels.is_empty() && text.is_empty() {
+        out.push_str("(玩家沒有填寫)\r\n");
+    }
+    out.push_str("\r\n");
+}
+
+/// Names the character(s) each mod is made for, and marks the ones that clash with the stage.
+fn push_installed_mods(out: &mut String, lib: &Library, mods_dir: &str) {
+    out.push_str("[2] WWMI\\Mods 裡的其他 Mod\r\n");
+    let mods = mod_scan::list_installed_mods(Path::new(mods_dir));
+    if mods_dir.is_empty() || mods.is_empty() {
+        out.push_str("(沒有其他 Mod)\r\n\r\n");
+        return;
+    }
+    let host_id = lib.target_host_of(&lib.settings.character);
+    let host = lib.host_part_ranges(&host_id);
+    let models: Vec<(String, Vec<mod_scan::PartRange>)> = lib
+        .characters
+        .iter()
+        .filter(|c| !c.custom_mesh || c.source_kind.as_deref() == Some("pak_direct"))
+        .filter_map(|c| {
+            let sk = lib.skeleton_of(&c.id).ok()?;
+            let parts = sk.sections.iter().map(|s| (s.first_index, s.index_count)).collect();
+            Some((c.name.clone(), parts))
+        })
+        .collect();
+    let on = mods.iter().filter(|m| m.enabled).count();
+    out.push_str(&format!(
+        "共 {} 個，啟用 {on} 個。場上主控：{host_id}\r\n",
+        mods.len()
+    ));
+    const MAX_LISTED: usize = 200;
+    // Active ones first, so a long list never hides the ones that matter.
+    for m in mods.iter().filter(|m| m.enabled).chain(mods.iter().filter(|m| !m.enabled)).take(MAX_LISTED) {
+        let mut who: Vec<&str> = models
+            .iter()
+            .filter(|(_, parts)| m.touches(parts))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        who.dedup();
+        let who = if !who.is_empty() {
+            who.join("、")
+        } else if m.parts.is_empty() {
+            "沒有替換模型".to_string()
+        } else {
+            "未匯入或認不出的角色".to_string()
+        };
+        out.push_str(&format!(
+            "{} {} → {who}{}\r\n",
+            if m.enabled { "[啟用]" } else { "[停用]" },
+            m.name,
+            if m.enabled && m.touches(&host) { "  ★ 和舞台的場上主控衝突" } else { "" }
+        ));
+    }
+    if mods.len() > MAX_LISTED {
+        out.push_str(&format!("…另外 {} 個省略\r\n", mods.len() - MAX_LISTED));
+    }
+    out.push_str("\r\n");
+}
+
+pub fn build_diagnostic_report(lib: &Library, note: &ReportNote) -> String {
     let wwmi = wwmi_loader::inspect_wwmi_status(&lib.settings.wwmi_mods_dir, &lib.settings.xxmi_root);
     let keys = lib.keys_status();
     let exe_path = std::env::current_exe().ok();
@@ -404,6 +533,7 @@ pub fn build_diagnostic_report(lib: &Library) -> String {
     let settings_json = serde_json::to_string_pretty(&lib.settings).unwrap_or_default();
 
     let mut out = String::new();
+    push_note(&mut out, note);
     out.push_str("[1] WAI 診斷報告與系統環境摘要\r\n");
     out.push_str(&format!("Generated: {}\r\n", win::local_timestamp()));
     out.push_str(&format!("WAI Version: {}\r\n", env!("CARGO_PKG_VERSION")));
@@ -446,10 +576,25 @@ pub fn build_diagnostic_report(lib: &Library) -> String {
     out.push_str(&settings_json.replace('\n', "\r\n"));
     out.push_str("\r\n\r\n");
 
-    out.push_str("[2] 遊戲端 WWMI / 3DMigoto (d3dx_log.txt) 摘要\r\n");
-    if let Some(d3dx) = find_d3dx_log_path(lib, &wwmi.mods_dir, &lib.settings.xxmi_root) {
+    push_installed_mods(&mut out, lib, &wwmi.mods_dir);
+
+    out.push_str("[3] 遊戲端 WWMI / 3DMigoto (d3d11_log.txt) 摘要\r\n");
+    let logging = fs::read(Path::new(&wwmi.wwmi_dir).join("d3dx.ini"))
+        .map(|b| migoto_logging_enabled(&String::from_utf8_lossy(&b)))
+        .unwrap_or(false);
+    out.push_str(&format!(
+        "d3dx.ini 記錄功能：{}\r\n",
+        if logging { "開啟" } else { "關閉（WWMI 預設值，不會產生新的日誌）" }
+    ));
+    if let Some(d3dx) = find_migoto_log(&wwmi) {
         let size = fs::metadata(&d3dx).map(|m| m.len()).unwrap_or(0);
-        out.push_str(&format!("Path: {} ({size} bytes)\r\n", d3dx.display()));
+        let age = fs::metadata(&d3dx)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .map(|d| format!("，{} 分鐘前更新", d.as_secs() / 60))
+            .unwrap_or_default();
+        out.push_str(&format!("Path: {} ({size} bytes{age})\r\n", d3dx.display()));
         let text = read_text_lossy_tail(&d3dx, 256 * 1024);
         let kw_re = Regex::new(r"(?i)(error|warning|fail|WuWaBodyAnim|FaceMorph|BodyPose)")
             .expect("valid keyword regex");
@@ -469,17 +614,17 @@ pub fn build_diagnostic_report(lib: &Library) -> String {
         }
         let all_lines: Vec<&str> = text.lines().collect();
         let t_skip = all_lines.len().saturating_sub(40);
-        out.push_str("-- d3dx_log.txt 結尾 40 行：\r\n");
+        out.push_str("-- d3d11_log.txt 結尾 40 行：\r\n");
         for l in &all_lines[t_skip..] {
             out.push_str(l);
             out.push_str("\r\n");
         }
     } else {
-        out.push_str("(未偵測到 d3dx_log.txt)\r\n");
+        out.push_str("(沒有 d3d11_log.txt)\r\n");
     }
     out.push_str("\r\n");
 
-    out.push_str("[3] WAI 執行與錯誤日誌 (userdata/logs/wai.log)\r\n");
+    out.push_str("[4] WAI 執行與錯誤日誌 (userdata/logs/wai.log)\r\n");
     let lp = log_path();
     out.push_str(&format!("Path: {}\r\n", lp.display()));
     if lp.is_file() {
@@ -495,11 +640,15 @@ pub fn build_diagnostic_report(lib: &Library) -> String {
     scrub_text(&out)
 }
 
-pub fn export_diagnostic_report(lib: &Library, out_path: &Path) -> Result<PathBuf> {
+pub fn export_diagnostic_report(
+    lib: &Library,
+    out_path: &Path,
+    note: &ReportNote,
+) -> Result<PathBuf> {
     if let Some(par) = out_path.parent() {
         fs::create_dir_all(par)?;
     }
-    let report = build_diagnostic_report(lib);
+    let report = build_diagnostic_report(lib, note);
     fs::write(out_path, report.as_bytes())?;
     Ok(out_path.to_path_buf())
 }
@@ -523,6 +672,43 @@ mod tests {
         assert!(scrubbed.contains("<USERPROFILE>"));
         assert!(scrubbed.contains(r"Users/<USER>/AppData"));
         assert!(scrubbed.contains(r"C:\Users\Public\Shared\a.txt"));
+    }
+
+    #[test]
+    fn privacy_scrub_masks_json_paths_and_other_folders() {
+        let sample = concat!(
+            r#"{"wwmi_mods_dir": "C:\\Users\\Alice Smith\\AppData\\Roaming\\Mods", "#,
+            r#""bgm": "D:\\Alice Smith\\a.mp3", "shared": "C:\\Users\\Public\\x", "#,
+            r#""old": "E:\\Users\\Bob\\x", "home": "C:\\Users\\Alice Smith"} "#,
+            r"C:\Users\ALICES~1\Temp\x; X:/alice smith; C:\Users\Alice Smithson\y",
+        );
+        let out = scrub_text_with(sample, Some(r"C:\Users\Alice Smith"), Some("Alice Smith"));
+        let low = out.to_lowercase();
+        assert!(!low.contains("alice"), "name leaked: {out}");
+        assert!(!out.contains("Bob"), "name leaked: {out}");
+        assert!(out.contains(r"<USERPROFILE>\\AppData\\Roaming\\Mods"), "{out}");
+        assert!(out.contains(r"C:\\Users\\Public\\x"), "{out}");
+        assert!(out.contains(r"D:\\<USER>\\a.mp3"), "{out}");
+        assert!(out.contains(r#""home": "<USERPROFILE>"}"#), "{out}");
+        // Another computer's profile, and no account information at all.
+        let other = scrub_text_with(r#""C:\\Users\\Carol\\Mods""#, None, None);
+        assert_eq!(other, r#""C:\\Users\\<USER>\\Mods""#);
+    }
+
+    #[test]
+    fn migoto_logging_flag_is_read_from_its_section() {
+        assert!(migoto_logging_enabled("[Logging]\r\n; calls = 0\r\ncalls = 1\r\n"));
+        assert!(!migoto_logging_enabled("[Logging]\r\ncalls = 0\r\n[Other]\r\ncalls = 1\r\n"));
+        assert!(!migoto_logging_enabled(""));
+    }
+
+    #[test]
+    fn tail_reader_starts_at_a_full_line() {
+        let p = std::env::temp_dir().join(format!("wai_tail_{}.txt", std::process::id()));
+        fs::write(&p, "first line\nsecond line\nthird\n").unwrap();
+        assert_eq!(read_text_lossy_tail(&p, 10), "third\n");
+        assert_eq!(read_text_lossy_tail(&p, 1000), "first line\nsecond line\nthird\n");
+        let _ = fs::remove_file(&p);
     }
 
     #[test]

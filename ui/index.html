@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
-<title>鳴潮動畫匯入器 1.2.7</title>
+<title>鳴潮動畫匯入器 1.2.8</title>
 <link rel="icon" type="image/png" href="/icon.png" />
 <style>
   :root {
@@ -260,7 +260,7 @@
       <img src="/icon.png" alt="WAI" style="width:40px;height:40px;border-radius:9px;flex-shrink:0" />
       <div style="min-width:0">
         <div class="brand-logo" style="font-size:24px;line-height:1">WAI</div>
-        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter<br>v1.2.7</div>
+        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter<br>v1.2.8</div>
       </div>
     </div>
     <div class="row" id="langSwitch" style="gap:4px;margin-bottom:8px">
@@ -1880,6 +1880,59 @@ async function openPreview3D(req, opts = {}) {
 }
 
 // Tells the user which parts came in without a texture, with an optional hint about the source.
+// Another active mod for the on-field character fights with the stage over the same model.
+let SHOWN_CONFLICTS = '';
+function warnConflicts(result) {
+  const names = result?.conflicts || [];
+  const key = names.join('\n');
+  if (!names.length) { SHOWN_CONFLICTS = ''; return; }
+  logLine(`注意：有 ${names.length} 個外觀 Mod 和舞台使用同一位場上角色，可能造成貼圖錯亂：${names.join(' | ')}`);
+  if (IS_OVERLAY || key === SHOWN_CONFLICTS) return;
+  SHOWN_CONFLICTS = key;
+  showModal('有外觀 Mod 和舞台衝突', `
+    <div>舞台已經套用，但下面的 Mod 也會改變場上的同一位角色。兩邊同時開著時，可能出現貼圖錯亂，或是生成的角色不出現。</div>
+    <div translate="no" style="background:#0c1118;border:1px solid var(--border);border-radius:6px;padding:8px 10px;max-height:180px;overflow-y:auto;user-select:text;word-break:break-all">${names.map(n => `<div>${esc(n)}</div>`).join('')}</div>
+    <div><b>解決方法</b></div>
+    <div>1. 按下面的「開啟 Mods 資料夾」。</div>
+    <div>2. 在上面列出的名稱最前面加上 DISABLED_（有多層時，改最後一層的名稱）。</div>
+    <div>3. 回到遊戲按 F10。</div>
+    <div class="muted">想恢復時，把 DISABLED_ 刪掉再按 F10 就可以了。想在舞台上使用這個外觀，請改用「主控外觀…」匯入。</div>
+  `, [
+    { label: '開啟 Mods 資料夾', cls: 'primary', onClick: () => POST('open-mods').catch(e => alert(e.message)) },
+    { label: '我知道了', onClick: closeModal }
+  ]);
+}
+
+const REPORT_SYMPTOMS = [
+  ['no_spawn', '生成的角色沒有出現'], ['texture', '貼圖錯亂、全白或全黑'], ['no_motion', '角色沒有動作'],
+  ['twisted', '身體扭曲、拉扯或位置不對'], ['game_crash', '遊戲閃退或卡住'], ['tool_error', '匯入器出錯或閃退'],
+  ['sound', '沒有聲音或聲音不對'],
+];
+// Asks what went wrong first: the report alone rarely shows what the player sees in the game.
+function exportDiagnosticFlow() {
+  showModal('匯出診斷報告', `
+    <div>遇到什麼問題？（可以複選）</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 14px">${REPORT_SYMPTOMS.map(([k, t]) =>
+      `<label class="chk"><input type="checkbox" class="diag-symptom" value="${k}" /> <span>${t}</span></label>`).join('')}</div>
+    <div>補充說明（哪個角色、做了什麼之後發生）</div>
+    <textarea id="diagNote" maxlength="4000" style="width:100%;height:110px;resize:vertical" placeholder="用你習慣的語言寫就可以"></textarea>
+    <div class="muted">報告會列出 Mods 資料夾裡的 Mod 名稱與本工具的設定。Windows 使用者名稱會自動遮蔽。回報時請再附上遊戲截圖。</div>
+  `, [
+    { label: '取消', onClick: closeModal },
+    { label: '選擇儲存位置…', cls: 'primary', onClick: async () => {
+      const symptoms = [...document.querySelectorAll('.diag-symptom:checked')].map(el => el.value);
+      const note = document.getElementById('diagNote').value;
+      try {
+        const r = await POST('pick-file', { kind: 'save_diag' });
+        if (!r || !r.path) return;
+        const out = await POST('export-diag', { path: r.path, symptoms, note });
+        closeModal();
+        logLine('已匯出診斷報告（已自動遮罩個人帳號）：' + out.path);
+      } catch (e) { alert('匯出診斷報告失敗：' + e.message); }
+    }}
+  ]);
+}
+
 function warnUntextured(summaries, hint = '') {
   const lines = summaries.filter(s => s?.untextured?.length).map(s =>
     `「${tr(s.character.name)}」有 ${s.untextured.length} 個部位缺少貼圖，在遊戲裡可能會顯示成白色：${s.untextured.join(', ')}`);
@@ -2297,14 +2350,6 @@ function wireMainEvents() {
   document.getElementById('btnSideSetup').onclick = openSetupWizard;
   document.getElementById('btnCheckUpdate').onclick = () => openUpdateModal(false);
   document.getElementById('btnUpdateTop').onclick = () => openUpdateModal(false);
-  const exportDiagnosticFlow = async () => {
-    try {
-      const r = await POST('pick-file', { kind: 'save_diag' });
-      if (!r || !r.path) return;
-      const out = await POST('export-diag', { path: r.path });
-      logLine('已匯出診斷報告（已自動遮罩個人帳號）：' + out.path);
-    } catch (e) { alert('匯出診斷報告失敗：' + e.message); }
-  };
   const openPasteKeysModal = () => {
     showModal('手動貼上《鳴潮》Pak AES 金鑰', `
       <div class="muted">支援貼上：完整 <code>wuwa_keys.json</code>、FModel <code>AppSettings.json</code>、單行 64 碼 <code>0x...</code> 主金鑰，或 <code>32碼GUID=0x64碼金鑰</code>（可多行）。</div>
@@ -2621,6 +2666,7 @@ function wireMainEvents() {
       logLine(payload.partners.length
         ? `接下來在遊戲中：1. 讓「${onField}」上場　2. 按 F10 重新載入　3. 沒看到生成角色時按 Alt+Insert`
         : `接下來在遊戲中：1. 讓「${onField}」上場　2. 按 F10 重新載入`);
+      warnConflicts(r);
     } catch (e) { alert(e.message); }
     finally { btn.disabled = false; }
   };
@@ -2698,7 +2744,7 @@ function wireMainEvents() {
     await POST('delete-clip', { clip_id: LIB_SELECTED_CLIP });
     LIB_SELECTED_CLIP = ''; await refreshState();
   };
-  document.getElementById('btnLibApply').onclick = () => POST('apply', { char_id: LIB_SELECTED_CHAR }).then(refreshState).catch(e => alert(e.message));
+  document.getElementById('btnLibApply').onclick = () => POST('apply', { char_id: LIB_SELECTED_CHAR }).then(async r => { await refreshState(); warnConflicts(r); }).catch(e => alert(e.message));
   document.getElementById('btnLibRemoveMod').onclick = () => POST('remove-from-game', { char_id: LIB_SELECTED_CHAR }).then(() => logLine('已從遊戲移除該角色模組')).catch(e => alert(e.message));
 
   // Settings Tab
@@ -2867,7 +2913,7 @@ function wireOverlayEvents() {
     const hm = document.getElementById('ovHostMotion').value;
     const p = DRAFT_PARTNERS[ACTIVE_P_IDX];
     const hv = Number(document.getElementById('ovHostVis')?.value || 0);
-    await POST('apply-stage', {
+    const r = await POST('apply-stage', {
       host_id: APP.settings.character,
       host_motion: hm,
       host_native_pose: hm === 'native',
@@ -2883,6 +2929,7 @@ function wireOverlayEvents() {
       active_partner_motion: document.getElementById('ovPartnerMotion').value,
       in_place: true
     });
+    warnConflicts(r);
   };
 }
 

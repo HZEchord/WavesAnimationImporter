@@ -1,4 +1,4 @@
-# WavesAnimationImporter (WAI v1.2.7) AI 輔助排錯與架構指南
+# WavesAnimationImporter (WAI v1.2.8) AI 輔助排錯與架構指南
 
 > **給使用者的話**：遇到問題時，請在 WAI 啟動器點擊左側欄、底部狀態列或「⚙ 物理與系統設定」裡的 **「📋 匯出診斷 Log…」**（會產生已自動遮罩個人帳號名稱的 `.log` 診斷報告），然後**連同本檔案（`AI排錯與架構指南.md`）與匯出的診斷報告**一起丟給任何你慣用的 AI 助手（ChatGPT / Claude / Gemini 等），即可快速精準定位原因。
 
@@ -7,7 +7,7 @@
 ## 一、給使用者的一鍵複製提問範本
 
 ```text
-我使用《鳴潮》動作工具 WavesAnimationImporter (v1.2.7) 時遇到問題。
+我使用《鳴潮》動作工具 WavesAnimationImporter (v1.2.8) 時遇到問題。
 隨附檔案為官方隨附的「AI排錯與架構指南.md」以及從啟動器匯出的診斷報告「.log」。
 請先閱讀指南中的安全邊界、設定與三大日誌區塊判讀方式，再結合報告幫我判斷原因與解決步驟：
 
@@ -66,9 +66,12 @@
 
 ---
 
-## 四、`WAI-Diagnostic-Report.log` 三大區塊判讀方式
+## 四、`WAI-Diagnostic-Report.log` 各區塊判讀方式
 
-使用者從軟體內點擊 **「📋 匯出診斷 Log…」** 後，產生的 `.log` 檔案固定包含以下三個區塊（其中 `%USERPROFILE%` 與 `\Users\<帳號>\` 路徑**已在匯出前自動遮罩為 `<USERPROFILE>` / `<USER>`**）：
+使用者從軟體內點擊 **「📋 匯出診斷 Log…」** 後，產生的 `.log` 檔案固定包含以下區塊（其中 `%USERPROFILE%` 與 `\Users\<帳號>\` 路徑**已在匯出前自動遮罩為 `<USERPROFILE>` / `<USER>`**）：
+
+### `[0] 玩家描述的問題`
+- 玩家匯出前勾選的症狀與補充說明，先看這裡再往下查。
 
 ### `[1] WAI 診斷報告與系統環境摘要`
 - **檢查重點**：
@@ -79,13 +82,19 @@
   - `Active Host` 與 `Partners`：確認目前選擇的場上主控角色 ID 與面前 `#1..#6` 生成角色、座標距離與顯示模式（`spawn` / `companion` / `alternate`）。注意：**被當作 `#1..#6` 夥伴生成的角色必須是具備 `custom_mesh: true` 的角色（Pak 直讀／WWMI 外觀 Mod／GLB 匯入），不能選擇無網格的內建純宿主。**
   - `Settings JSON`：完整檢視目前的 `host_vis_mode`、`attach_mode`、`climax_*`、`liquid_enabled`、`no_numpad_mode`、`foot_ik` 等設定值。
 
-### `[2] 遊戲端 WWMI / 3DMigoto (d3dx_log.txt) 摘要`
-- WAI 會自動定位 `WWMI\d3dx_log.txt`，篩選出最近最多 40 行符合 `error | warning | fail | WuWaBodyAnim | FaceMorph | BodyPose` 的關鍵行，並附上結尾 40 行。
+### `[2] WWMI\Mods 裡的其他 Mod`
+- 列出每個 Mod 是否啟用、屬於哪位角色。標有 `★` 的 Mod 和舞台使用同一位場上主控，兩邊會搶著繪製，是貼圖錯亂與生成角色不出現的常見原因。
+- 比對依據是模型各部位的 `match_first_index` / `match_index_count`。幾乎所有角色的 VB0 雜湊都相同，不能用來辨識角色。
+- 同一位角色的不同服裝是不同模型，只會標示模型相同的 Mod。
+
+### `[3] 遊戲端 WWMI / 3DMigoto (d3d11_log.txt) 摘要`
+- WWMI 預設關閉記錄（`d3dx.ini` 的 `[Logging] calls = 0`），沒有日誌屬於正常情況。
+- WAI 會自動定位 `WWMI\d3d11_log.txt`，篩選出最近最多 40 行符合 `error | warning | fail | WuWaBodyAnim | FaceMorph | BodyPose` 的關鍵行，並附上結尾 40 行。
 - **檢查重點**：
   - 出現 Shader compile error / HLSL 錯誤：通常是 `WWMI\Mods\WuWaBodyAnim\Shaders\` 不完整或遊戲並未以 DirectX 11 執行。
   - 若 `WuWaBodyAnim` 相關 Section 完全未觸發：代表該角色的 Hash 在遊戲大改版後變動，或是同時啟用了另一支同樣替換該宿主的衝突外觀 Mod。
 
-### `[3] WAI 執行與錯誤日誌 (userdata/logs/wai.log)`
+### `[4] WAI 執行與錯誤日誌 (userdata/logs/wai.log)`
 - **層級標記**：`[INFO]`、`[WARN]`、`[ERROR]`、`[FATAL]`、`[PANIC] [RUST]`。
 - **記錄內容**：
   - 每次啟動紀錄：`WAI v... Session [...] mode=... os=...`

@@ -525,7 +525,8 @@ array = 48
 [TextureOverride_MarkBoneDataCB]
 hash = {cb_hash}
 match_priority = 0
-filter_index = 3382.7777
+; 所有 WWMI 模組共用同一個標記值。用不同的值時，排序在後面的模組會蓋掉其他模組的標記，骨架就套不上。
+filter_index = 3381.7777
 
 "
     )
@@ -546,7 +547,7 @@ local $bak_w2 = w2
 CheckTextureOverride = vs-cb3
 CheckTextureOverride = vs-cb4
 
-if vs-cb4 == 3382.7777
+if vs-cb4 == 3381.7777
     ResourceOrigCB4 = ref vs-cb4
     cs-cb8 = ref vs-cb4
     cs-u0 = ref ResourcePatchedBoneRW
@@ -568,7 +569,7 @@ if vs-cb4 == 3382.7777
     $active_cb4_patched = 1
 endif
 
-if vs-cb3 == 3382.7777
+if vs-cb3 == 3381.7777
     ResourceOrigCB3 = ref vs-cb3
     cs-cb8 = ref vs-cb3
     cs-u0 = ref ResourcePatchedBoneRW
@@ -855,6 +856,8 @@ filename = Buffers/Pose_Section{sid}.buf
 hash = {vb0}
 match_first_index = {fi}
 match_index_count = {ic}
+; 比其他模組先執行，讀到的才是遊戲原本的骨架
+match_priority = -1
 ; @PARTNERS_FULL {sid}
 if $host_vis >= {vis_lim} || $hide_host == 1
     handling = skip
@@ -1114,6 +1117,7 @@ dispatch = {dispatch_groups}, 1, 1\n"
 hash = {host_vb0}\n\
 match_first_index = {}\n\
 match_index_count = {}\n\
+match_priority = -1\n\
 if $body_anim_enabled == 1\n\
     handling = skip\n\
 ; @PARTNERS_FULL {hs}\n\
@@ -1129,6 +1133,7 @@ endif\n\n",
                 format!("hash = {host_vb0}"),
                 format!("match_first_index = {}", hsec.first_index),
                 format!("match_index_count = {}", hsec.index_count),
+                "match_priority = -1".to_string(),
                 "if $body_anim_enabled == 1".to_string(),
                 "    handling = skip".to_string(),
                 "    run = SnapshotInitialTextures".to_string(),
@@ -1364,4 +1369,19 @@ $anim_start = time
     let full_ini = format!("{ini}\n{extra}");
     write_atomic(&mod_dir.join("mod.ini"), full_ini.as_bytes())?;
     Ok(baked_meta)
+}
+
+#[cfg(test)]
+mod marker_tests {
+    use super::*;
+
+    /// WWMI mods all tag the game's bone buffer with this value. 3DMigoto keeps only one tag per
+    /// buffer, so any other value makes this stage or the other mods lose their skeleton.
+    #[test]
+    fn bone_buffer_marker_is_the_one_every_wwmi_mod_uses() {
+        let source = include_str!("bake.rs").split("mod marker_tests").next().unwrap();
+        assert_eq!(source.matches("3381.7777").count(), 3);
+        assert_eq!(MOD_INI_TAIL.matches("== 3381.7777").count(), 2);
+        assert_eq!(source.matches("match_priority = -1").count(), 3);
+    }
 }

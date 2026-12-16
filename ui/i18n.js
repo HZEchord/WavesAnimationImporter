@@ -378,6 +378,28 @@ Z 滾轉¦Z roll¦Z ロール
 有新版本可以更新¦A New Version Is Available¦新しいバージョンがあります
 檢查軟體更新¦Check for Updates¦アップデート確認
 檢查更新失敗：{0}¦Could not check for updates: {0}¦アップデートの確認に失敗：{0}
+注意：有 {0} 個外觀 Mod 和舞台使用同一位場上角色，可能造成貼圖錯亂：{1}¦Note: {0} appearance mod(s) change the same on-field character as the stage and may break textures: {1}¦注意：ステージと同じ操作キャラを変更する外見 Mod が {0} 個あり、テクスチャが崩れる可能性があります：{1}
+有外觀 Mod 和舞台衝突¦An Appearance Mod Conflicts with the Stage¦外見 Mod がステージと競合しています
+舞台已經套用，但下面的 Mod 也會改變場上的同一位角色。兩邊同時開著時，可能出現貼圖錯亂，或是生成的角色不出現。¦The stage has been applied, but the mods below change the same on-field character. With both active, textures may break or the spawned character may not appear.¦ステージは適用されましたが、次の Mod も同じ操作キャラを変更します。両方が有効だと、テクスチャが崩れたり、召喚キャラが表示されなかったりすることがあります。
+解決方法¦How to fix it¦解決方法
+1. 按下面的「開啟 Mods 資料夾」。¦1. Click "Open Mods Folder" below.¦1. 下の「Mods フォルダを開く」を押します。
+2. 在上面列出的名稱最前面加上 DISABLED_（有多層時，改最後一層的名稱）。¦2. Add DISABLED_ to the front of each name listed above (for nested folders, rename the last one).¦2. 上の名前の先頭に DISABLED_ を付けます（階層がある場合は一番最後の名前）。
+3. 回到遊戲按 F10。¦3. Go back to the game and press F10.¦3. ゲームに戻って F10 を押します。
+想恢復時，把 DISABLED_ 刪掉再按 F10 就可以了。想在舞台上使用這個外觀，請改用「主控外觀…」匯入。¦To turn the mod back on, remove DISABLED_ and press F10. To use this appearance on the stage, import it with "Host Appearance…" instead.¦元に戻すには DISABLED_ を消して F10 を押します。この外見をステージで使いたい場合は「操作キャラ外見…」から読み込んでください。
+我知道了¦Got It¦わかりました
+匯出診斷報告¦Export Diagnostic Report¦診断レポートの出力
+遇到什麼問題？（可以複選）¦What went wrong? (Choose all that apply)¦どのような問題ですか？（複数選択可）
+生成的角色沒有出現¦The spawned character does not appear¦召喚キャラが表示されない
+貼圖錯亂、全白或全黑¦Textures are broken, all white or all black¦テクスチャの崩れ・真っ白・真っ黒
+角色沒有動作¦The character does not move¦キャラが動かない
+身體扭曲、拉扯或位置不對¦The body is twisted, stretched or misplaced¦体のねじれ・伸び・位置ずれ
+遊戲閃退或卡住¦The game crashes or freezes¦ゲームが落ちる・固まる
+匯入器出錯或閃退¦This tool shows an error or crashes¦このツールのエラー・強制終了
+沒有聲音或聲音不對¦No sound or wrong sound¦音が出ない・おかしい
+補充說明（哪個角色、做了什麼之後發生）¦Details (which character, what you did before it happened)¦詳細（どのキャラで、何をした後に起きたか）
+用你習慣的語言寫就可以¦Write in any language you like¦日本語で書いて大丈夫です
+報告會列出 Mods 資料夾裡的 Mod 名稱與本工具的設定。Windows 使用者名稱會自動遮蔽。回報時請再附上遊戲截圖。¦The report lists the names of the mods in your Mods folder and this tool's settings. Your Windows user name is masked automatically. Please also attach a screenshot from the game.¦レポートには Mods フォルダ内の Mod 名と本ツールの設定が含まれます。Windows のユーザー名は自動で伏せられます。報告時はゲームのスクリーンショットも添えてください。
+選擇儲存位置…¦Choose Where to Save…¦保存先を選択…
 已匯出診斷報告（已自動遮罩個人帳號）：{0}¦Diagnostic report exported (your account name is masked): {0}¦診断レポートを出力しました（アカウント名は伏せ字）：{0}
 匯出診斷報告失敗：{0}¦Could not export the diagnostic report: {0}¦診断レポートの出力に失敗：{0}
 手動貼上《鳴潮》Pak AES 金鑰¦Paste Pak AES Keys¦Pak AES キーを貼り付け
@@ -609,7 +631,8 @@ function trNode(node) {
     trSlot(node, 'text', node.data, v => { node.data = v; });
     return;
   }
-  if (node.nodeType !== Node.ELEMENT_NODE) return;
+  // File and folder names have to stay exactly as they are on disk.
+  if (node.nodeType !== Node.ELEMENT_NODE || node.getAttribute('translate') === 'no') return;
   for (const a of TR_ATTRS) {
     if (node.hasAttribute(a)) trSlot(node, a, node.getAttribute(a), v => node.setAttribute(a, v));
   }

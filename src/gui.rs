@@ -1116,7 +1116,13 @@ fn handle_api(
         "export-diag" => {
             let out_path = PathBuf::from(str_req("path")?);
             let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
-            let saved = diag::export_diagnostic_report(&st.lib, &out_path)?;
+            let note = diag::ReportNote {
+                symptoms: serde_json::from_value(
+                    body.get("symptoms").cloned().unwrap_or_else(|| serde_json::json!([])),
+                )?,
+                text: str_opt("note").unwrap_or_default(),
+            };
+            let saved = diag::export_diagnostic_report(&st.lib, &out_path, &note)?;
             push_progress(
                 proxy,
                 &format!("已匯出診斷報告（已隱去個人帳號路徑）：{}", saved.display()),
@@ -1152,7 +1158,11 @@ fn handle_api(
         }
         "pick-file" => {
             let kind = str_opt("kind").unwrap_or_default();
-            Ok(serde_json::json!({ "path": win32::pick_file(&kind, body.get("labels").unwrap_or(&serde_json::Value::Null)) }))
+            let path = win32::pick_file(&kind, body.get("labels").unwrap_or(&serde_json::Value::Null));
+            let picked = serde_json::json!({ "path": path });
+            let chosen = picked["path"].as_str().is_some_and(|p| !p.is_empty());
+            diag::info("API/pick-file", &format!("kind={kind} {}", if chosen { "chosen" } else { "cancelled" }));
+            Ok(picked)
         }
         "pick-folder" => {
             let title = str_opt("title").unwrap_or_default();
@@ -1187,6 +1197,7 @@ fn handle_api(
                 "fps": sum.fps,
                 "sections": sum.sections,
                 "bytes": sum.bytes,
+                "conflicts": sum.conflicts,
             });
             push_progress(
                 proxy,
@@ -1528,6 +1539,7 @@ fn handle_api(
                 "fps": sum.fps,
                 "sections": sum.sections,
                 "bytes": sum.bytes,
+                "conflicts": sum.conflicts,
             }))
         }
         "remove-from-game" => {

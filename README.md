@@ -10,7 +10,7 @@
 
 本工具只產生 [WWMI](https://github.com/SpectrumQT/WWMI) 模組檔案並複製到 `Mods` 資料夾，由顯示卡在繪圖時改寫骨骼與變形頂點。它不讀寫遊戲行程、不修改遊戲檔案、不送按鍵。
 
-目前版本：1.2.7（原生 Rust + WebView2 單一執行檔架構，支援繁中／简中／English／日本語切換）。更新紀錄見 [docs/updateInfo.md](docs/updateInfo.md)。
+目前版本：1.2.8（原生 Rust + WebView2 單一執行檔架構，支援繁中／简中／English／日本語切換）。更新紀錄見 [docs/updateInfo.md](docs/updateInfo.md)。
 
 **第一次使用請看 [新手教學（圖文）](docs/新手教學.md)｜[English guide](docs/guide.en.md)｜[日本語ガイド](docs/guide.ja.md)。**
 
@@ -99,7 +99,7 @@
 - **自動日誌檔位置**：`userdata\logs\wai.log`（每次啟動、嚴重錯誤、WebView2 前端異常、缺失 Pak 金鑰的 32 碼 GUID 與 Rust崩潰資訊皆會自動寫入，上限 `512 KB` 自動保留最新 `256 KB`）。
 - **如何開啟或匯出給作者／AI 排錯**：
   1. 在啟動器左側欄、底部狀態列或「⚙ 物理與系統設定 → Pak 解密金鑰與錯誤診斷日誌」皆有 **「開啟 Log」** 與 **「📋 匯出診斷 Log…」** 按鈕。
-  2. 匯出的 `WAI-Diagnostic-Report.log` 會**自動將個人 Windows 帳號與路徑遮罩為 `<USER>` / `<USERPROFILE>`**，並整合系統環境摘要、遊戲端 `WWMI\d3dx_log.txt` 關鍵錯誤與 `wai.log`。
+  2. 匯出的 `WAI-Diagnostic-Report.log` 會**自動將個人 Windows 帳號與路徑遮罩為 `<USER>` / `<USERPROFILE>`**，並整合系統環境摘要、遊戲端 `WWMI\d3d11_log.txt` 關鍵錯誤與 `wai.log`。
   3. 需要請其他 AI 助手協助排查時，可將匯出的 `.log` 檔案連同隨附文件 **[docs/AI排錯與架構指南.md](docs/AI排錯與架構指南.md)**（打包發布包內附有 `AI排錯與架構指南.md`）一併提供給 AI 閱讀。
 
 ## 頭髮、衣襬、胸部重力與系統設定
@@ -122,7 +122,7 @@
 | 遊戲改版後直讀 Pak 解不開新角色 | 在「設定 → Pak 解密金鑰」按「🌐 線上同步最新金鑰」；若遠端尚未更新，也可透過「📂 匯入金鑰檔」或「✏️ 手動貼上金鑰」匯入新 `wuwa_keys.json`、FModel `AppSettings.json` 或 `GUID=0xKEY` 到 `userdata\wuwa_keys.json`（缺失的 GUID 會記在 `wai.log`）。 |
 | 角色模型破碎或貼圖錯亂 | 遊戲大更新後宿主雜湊可能變動，重新萃取或更新 WWMI 套件；貼圖已自動支援 `.uptnl`／`.ubulk`／`.uexp` 三層下載包。 |
 | 生成的角色不見了 | 宿主被鏡頭裁切時夥伴會跟著消失，將宿主留在畫面內即可。 |
-| 遇到錯誤、閃退或要回報問題 | 點左側欄或設定頁的「**📋 匯出診斷 Log…**」產生 `WAI-Diagnostic-Report.log`（已自動把個人電腦使用者帳號遮罩為 `<USER>`，並附帶系統環境、遊戲端 `d3dx_log.txt` 摘要與 `userdata\logs\wai.log`），附上該檔案回報即可快速定位。 |
+| 遇到錯誤、閃退或要回報問題 | 點左側欄或設定頁的「**📋 匯出診斷 Log…**」產生 `WAI-Diagnostic-Report.log`（已自動把個人電腦使用者帳號遮罩為 `<USER>`，並附帶系統環境、玩家填寫的症狀、`WWMI\Mods` 裡的 Mod 清單、遊戲端 `d3d11_log.txt` 摘要與 `userdata\logs\wai.log`），附上該檔案回報即可快速定位。 |
 
 ## 限制與風險
 

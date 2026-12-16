@@ -188,7 +188,7 @@ To change only the host's own appearance, use "Host Appearance…" next to "Host
 ### When a community model has wrong textures
 
 1. Update to the latest version, **import the mod again**, and apply the stage again.
-2. Make sure `WWMI\Mods` contains no other active appearance mod for the same character.
+2. Make sure `WWMI\Mods` contains no other active appearance mod for the same character. If there is a conflict, the program lists the mods when you apply the stage. To switch one off, add `DISABLED_` to the front of its folder name and press F10 in the game.
 3. Import the official version of the same character with "Import from Game". If that one looks right, the community model is most likely incompatible.
 4. When reporting it, include the mod's name and download page, a screenshot, and the file from "Export Diagnostic Log…".
 
@@ -222,4 +222,4 @@ To change only the host's own appearance, use "Host Appearance…" next to "Host
 | "Import from Game" finds no characters | Check the game folder in "Physics & Settings", then click "Sync Latest Keys Online" |
 | It stopped working after restarting the game | Start the game from this program or XXMI, not from the official launcher |
 
-If nothing helps, click "Export Diagnostic Log…" on the left and send the file to the author together with a screenshot. Your Windows user name is masked automatically.
+If nothing helps, click "Export Diagnostic Log…" on the left, tick what went wrong, save, and send the file to the author together with a screenshot. Your Windows user name is masked automatically.

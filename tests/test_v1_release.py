@@ -1,4 +1,4 @@
-"""Standalone release verification suite for WavesAnimationImporter v1.2.7.
+"""Standalone release verification suite for WavesAnimationImporter v1.2.8.
 
 Tests ONLY the compiled single-executable binary and release package with zero
 imports from legacy Python modules.
@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RUST_EXE = ROOT / "target" / "release" / "WavesAnimationImporter.exe"
-DIST_ZIP = ROOT / "dist" / "WavesAnimationImporter-1.2.7.zip"
+DIST_ZIP = ROOT / "dist" / "WavesAnimationImporter-1.2.8.zip"
 VMD_FIXTURE = ROOT / "tests" / "data" / "synthetic.vmd"
 FBX_FIXTURE = ROOT / "tests" / "data" / "synthetic_mixamo.fbx"
 PRESET_KEYS = [
@@ -235,7 +235,7 @@ class V1ReleaseTests(unittest.TestCase):
     def test_02_info_and_gui_smoke(self) -> None:
         res_info = run_rust(["info"])
         self.assertEqual(res_info.returncode, 0, res_info.stderr)
-        self.assertIn("WavesAnimationImporter 1.2.7", res_info.stdout)
+        self.assertIn("WavesAnimationImporter 1.2.8", res_info.stdout)
         self.assertIn("UI=", res_info.stdout)
 
         res_smoke = run_rust(["gui-smoke", "--window"])
@@ -647,7 +647,7 @@ class V1ReleaseTests(unittest.TestCase):
 
         log_file = standalone / "userdata" / "logs" / "wai.log"
         self.assertTrue(log_file.is_file(), "userdata/logs/wai.log should be created automatically")
-        self.assertIn("WAI v1.2.7 Session", log_file.read_text(encoding="utf-8", errors="replace"))
+        self.assertIn("WAI v1.2.8 Session", log_file.read_text(encoding="utf-8", errors="replace"))
 
         custom_guid = "AABBCCDDEEFF00112233445566778899"
         custom_key = "0x11223344556677889900AABBCCDDEEFF11223344556677889900AABBCCDDEEFF"
@@ -680,8 +680,9 @@ class V1ReleaseTests(unittest.TestCase):
         self.assertTrue(diag_out.is_file())
         rep_text = diag_out.read_text(encoding="utf-8", errors="replace")
         self.assertIn("[1] WAI 診斷報告與系統環境摘要", rep_text)
-        self.assertIn("[2] 遊戲端 WWMI / 3DMigoto (d3dx_log.txt) 摘要", rep_text)
-        self.assertIn("[3] WAI 執行與錯誤日誌 (userdata/logs/wai.log)", rep_text)
+        self.assertIn("[2] WWMI\\Mods 裡的其他 Mod", rep_text)
+        self.assertIn("[3] 遊戲端 WWMI / 3DMigoto (d3d11_log.txt) 摘要", rep_text)
+        self.assertIn("[4] WAI 執行與錯誤日誌 (userdata/logs/wai.log)", rep_text)
         user_prof = os.environ.get("USERPROFILE", "")
         if user_prof and len(user_prof) > 4:
             self.assertNotIn(user_prof.lower(), rep_text.lower())

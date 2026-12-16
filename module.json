@@ -3,7 +3,7 @@
   "id": "local.wuwa.animation-importer",
   "name": "WavesAnimationImporter",
   "author": "Local Research",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "entry": "WavesAnimationImporter.exe",
   "loader": "XXMI Launcher + WWMI (DirectX 11)",
   "dependencies": ["Microsoft Edge WebView2 Runtime (Windows 10/11 built-in)"],

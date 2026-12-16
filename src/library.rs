@@ -633,47 +633,14 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-fn mod_ini_contains_hash(mod_dir: &Path, hashes_lower: &[String]) -> bool {
-    if hashes_lower.is_empty() || !mod_dir.is_dir() {
-        return false;
-    }
-    let Ok(rd) = fs::read_dir(mod_dir) else {
-        return false;
-    };
-    for ent in rd.flatten() {
-        let p = ent.path();
-        if p.is_file()
-            && p.extension()
-                .and_then(|s| s.to_str())
-                .map(|e| e.eq_ignore_ascii_case("ini"))
-                .unwrap_or(false)
-        {
-            if let Ok(txt) = fs::read_to_string(&p) {
-                let low = txt.to_ascii_lowercase();
-                if hashes_lower.iter().any(|h| low.contains(h)) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
 pub fn deploy(
     build_dir: &Path,
     mods_dir: &Path,
     active_mod_name: &str,
-    mutual_vb0_hashes: &[String],
 ) -> Result<PathBuf> {
     if !mods_dir.is_dir() {
         fs::create_dir_all(mods_dir)?;
     }
-
-    let hashes_low: Vec<String> = mutual_vb0_hashes
-        .iter()
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
 
     if let Ok(rd) = fs::read_dir(mods_dir) {
         for ent in rd.flatten() {
@@ -759,7 +726,8 @@ pub struct ApplySummary {
     pub fps: f64,
     pub sections: usize,
     pub bytes: u64,
-    pub disabled_conflicts: Vec<String>,
+    /// Mods by others that change the same on-field character; they are only reported.
+    pub conflicts: Vec<String>,
 }
 
 pub struct Library {
@@ -2594,20 +2562,17 @@ impl Library {
         Ok((imported_pairs, imported_clips))
     }
 
-    pub fn mutual_vb0_hashes_for_host(&self, host_id: &str) -> Vec<String> {
-        let Ok(host) = load_host_by_id(host_id, Some(&self.skeletons_write_dir)) else {
-            return Vec::new();
-        };
-        let mut hashes = Vec::new();
-        if !host.vb0_hash.is_empty() {
-            hashes.push(host.vb0_hash.clone());
-        }
-        for h in &host.skip_vb0_hashes {
-            if !h.is_empty() {
-                hashes.push(h.clone());
-            }
-        }
-        hashes
+    /// Index ranges of the on-field model that the stage of `host_id` takes over.
+    pub fn host_part_ranges(&self, host_id: &str) -> Vec<crate::mod_scan::PartRange> {
+        load_host_by_id(host_id, Some(&self.skeletons_write_dir))
+            .map(|h| h.sections.iter().map(|s| (s.first_index, s.index_count)).collect())
+            .unwrap_or_default()
+    }
+
+    /// Active mods made by others that change the same on-field character.
+    pub fn conflicting_mods(&self, host_id: &str) -> Vec<String> {
+        let mods_dir = Path::new(&self.settings.wwmi_mods_dir);
+        crate::mod_scan::find_conflicts(mods_dir, &self.host_part_ranges(host_id))
     }
 
     /// Makes sure there is a usable Mods folder. The status bar shows the detected one, so
@@ -2924,9 +2889,14 @@ impl Library {
             &live_opts,
         )?;
 
-        let hashes = self.mutual_vb0_hashes_for_host(&host_id);
-        // Track before deploy which mods will be disabled so caller knows
-        let deployed = deploy(&build_dir, &mods_dir, &mod_name, &hashes)?;
+        let deployed = deploy(&build_dir, &mods_dir, &mod_name)?;
+        let conflicts = self.conflicting_mods(&host_id);
+        if !conflicts.is_empty() {
+            crate::diag::warn(
+                "CONFLICT",
+                &format!("other active mods change the on-field character '{host_id}': {}", conflicts.join(" | ")),
+            );
+        }
 
         let target_host = self.target_host_of(&cid);
         let all_chars = self.characters.clone();
@@ -2952,7 +2922,7 @@ impl Library {
             fps: first_clip.map(|c| c.fps).unwrap_or(30.0),
             sections: sk.sections.len(),
             bytes: dir_size_bytes(&deployed),
-            disabled_conflicts: Vec::new(),
+            conflicts,
         };
         Ok((summary, deployed))
     }

@@ -15,6 +15,7 @@ mod interaction;
 mod library;
 mod live_bridge;
 mod math;
+mod mod_scan;
 mod paired;
 mod pak_reader;
 mod physics;
@@ -1240,6 +1241,7 @@ fn cmd_library_cmd(args: &[String]) -> Result<()> {
                 "fps": sum.fps,
                 "sections": sum.sections,
                 "bytes": sum.bytes,
+                "conflicts": sum.conflicts,
             })
         }
         "apply" => {
@@ -1255,6 +1257,7 @@ fn cmd_library_cmd(args: &[String]) -> Result<()> {
                 "fps": sum.fps,
                 "sections": sum.sections,
                 "bytes": sum.bytes,
+                "conflicts": sum.conflicts,
             })
         }
         "update-spawn-config" => {
@@ -1292,7 +1295,13 @@ fn cmd_library_cmd(args: &[String]) -> Result<()> {
         }
         "export-diag" => {
             let p = str_arg("path").context("path required")?;
-            let saved = diag::export_diagnostic_report(&lib, &PathBuf::from(&p))?;
+            let note = diag::ReportNote {
+                symptoms: serde_json::from_value(
+                    json_args.get("symptoms").cloned().unwrap_or(serde_json::json!([])),
+                )?,
+                text: str_arg("note").unwrap_or_default(),
+            };
+            let saved = diag::export_diagnostic_report(&lib, &PathBuf::from(&p), &note)?;
             serde_json::json!({"path": saved.to_string_lossy()})
         }
         "set-bone-rot-offset" => {

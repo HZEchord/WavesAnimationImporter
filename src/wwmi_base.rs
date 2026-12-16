@@ -55,43 +55,50 @@ pub struct ModComponent {
 /// Reads the parts from `[TextureOverride*]` sections, ordered as in the original model.
 pub fn read_mod_components<'a>(ini_texts: impl IntoIterator<Item = &'a str>) -> Vec<ModComponent> {
     let mut out: Vec<ModComponent> = Vec::new();
-    for text in ini_texts {
-        let mut first: Option<usize> = None;
-        let mut count: Option<usize> = None;
-        let mut vg: Option<usize> = None;
-        let mut in_override = false;
-        let mut flush = |first: &mut Option<usize>, count: &mut Option<usize>, vg: &mut Option<usize>| {
-            if let (Some(first_index), Some(index_count)) = (first.take(), count.take()) {
-                if !out.iter().any(|c| c.first_index == first_index) {
-                    out.push(ModComponent { first_index, index_count, vg_count: *vg });
-                }
-            }
-            *vg = None;
-        };
-        for line in text.lines() {
-            let line = line.trim();
-            if line.starts_with('[') {
-                flush(&mut first, &mut count, &mut vg);
-                in_override = line.to_ascii_lowercase().starts_with("[textureoverride");
-                continue;
-            }
-            if !in_override || line.starts_with(';') {
-                continue;
-            }
-            let Some((k, v)) = line.split_once('=') else { continue };
-            let Ok(n) = v.trim().parse::<usize>() else { continue };
-            let k = k.trim().to_ascii_lowercase();
-            if k == "match_first_index" {
-                first = Some(n);
-            } else if k == "match_index_count" {
-                count = Some(n);
-            } else if k.ends_with("vg_count") && vg.is_none() {
-                vg = Some(n);
-            }
+    for c in ini_texts.into_iter().flat_map(read_all_components) {
+        if !out.iter().any(|o| o.first_index == c.first_index) {
+            out.push(c);
         }
-        flush(&mut first, &mut count, &mut vg);
     }
     out.sort_by_key(|c| c.first_index);
+    out
+}
+
+/// Every part named in one .ini, in file order, including the ones listed several times.
+pub fn read_all_components(text: &str) -> Vec<ModComponent> {
+    let mut out: Vec<ModComponent> = Vec::new();
+    let mut first: Option<usize> = None;
+    let mut count: Option<usize> = None;
+    let mut vg: Option<usize> = None;
+    let mut in_override = false;
+    let mut flush = |first: &mut Option<usize>, count: &mut Option<usize>, vg: &mut Option<usize>| {
+        if let (Some(first_index), Some(index_count)) = (first.take(), count.take()) {
+            out.push(ModComponent { first_index, index_count, vg_count: *vg });
+        }
+        *vg = None;
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            flush(&mut first, &mut count, &mut vg);
+            in_override = line.to_ascii_lowercase().starts_with("[textureoverride");
+            continue;
+        }
+        if !in_override || line.starts_with(';') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let Ok(n) = v.trim().parse::<usize>() else { continue };
+        let k = k.trim().to_ascii_lowercase();
+        if k == "match_first_index" {
+            first = Some(n);
+        } else if k == "match_index_count" {
+            count = Some(n);
+        } else if k.ends_with("vg_count") && vg.is_none() {
+            vg = Some(n);
+        }
+    }
+    flush(&mut first, &mut count, &mut vg);
     out
 }
 
