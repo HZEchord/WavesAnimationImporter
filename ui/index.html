@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
-<title>鳴潮動畫匯入器 1.2.4</title>
+<title>鳴潮動畫匯入器 1.2.5</title>
 <link rel="icon" type="image/png" href="/icon.png" />
 <style>
   :root {
@@ -260,7 +260,7 @@
       <img src="/icon.png" alt="WAI" style="width:40px;height:40px;border-radius:9px;flex-shrink:0" />
       <div style="min-width:0">
         <div class="brand-logo" style="font-size:24px;line-height:1">WAI</div>
-        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter<br>v1.2.4</div>
+        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter<br>v1.2.5</div>
       </div>
     </div>
     <div class="row" id="langSwitch" style="gap:4px;margin-bottom:8px">
@@ -311,7 +311,7 @@
         <!-- Host bar -->
         <div class="actor-bar row-wrap">
           <span style="color:#7ee0d8;font-weight:700">&#x1F3AE; 場上主控</span>
-          <select id="stageHostChar"></select>
+          <select id="stageHostChar"></select><button id="btnHostSkin">&#x1F457; 主控外觀…</button>
           <span style="color:#7ee0d8;font-weight:700">主控動作</span>
           <select id="stageHostMotion" class="grow"></select>
           <button id="btnPickHostMotion">&#x1F4C1; 挑動作…</button>
@@ -870,11 +870,44 @@ async function refreshState(reset = false) {
   updateClimaxUi(APP.climax_status);
 }
 
+function resolveBoundBgmPath(motTok) {
+  if (!APP || !APP.settings || !APP.settings.bgm_map) return '';
+  const map = APP.settings.bgm_map;
+  const tok = String(motTok || '');
+  const raw = tok.replace(/^(clip:|file:|reuse:)/, '').trim();
+  const candidates = [];
+  if (raw) {
+    candidates.push(raw);
+    const base = raw.split(/[\\/]/).pop();
+    if (base) candidates.push(base);
+  }
+  if (tok.startsWith('clip:') && APP.index && APP.index.clips) {
+    const clip = APP.index.clips.find(c => c.id === raw);
+    if (clip) {
+      if (clip.source) {
+        candidates.push(clip.source);
+        const sb = clip.source.split(/[\\/]/).pop();
+        if (sb) candidates.push(sb);
+      }
+      if (clip.name) candidates.push(clip.name);
+    }
+  }
+  for (const k of candidates) {
+    const v = map[k.toLowerCase()];
+    if (v === '__none__') return '';
+    if (v) return v;
+  }
+  return '';
+}
+
 function updateBgmUi(bgm) {
-  if (!bgm) return;
-  const txt = bgm.file_name
-    ? `\u{1F3B5} ${bgm.playing ? (bgm.paused ? '已暫停' : '播放中') : '就緒'}：${bgm.file_name}`
-    : '\u{1F3B5} 音樂：未綁定';
+  const st = bgm || APP?.bgm_status;
+  const pMot = document.getElementById('partnerMotion')?.value || document.getElementById('stageHostMotion')?.value || '';
+  const boundPath = resolveBoundBgmPath(pMot);
+  const boundName = boundPath ? boundPath.split(/[\\/]/).pop() : '';
+  const activeName = st?.file_name || boundName;
+  const stateWord = st?.file_name ? (st.playing ? (st.paused ? '已暫停' : '播放中') : '就緒') : '就緒';
+  const txt = activeName ? `\u{1F3B5} ${stateWord}：${activeName}` : '\u{1F3B5} 音樂：未綁定';
   const el = document.getElementById('bgmLabel');
   if (el) el.textContent = txt;
   const ov = document.getElementById('ovBgmLabel');
@@ -1180,6 +1213,7 @@ function renderPartnerControls() {
   document.getElementById('stageSummary').textContent =
     `主控：${hName} ｜ 生成：` + (activeList.length ? activeList.join('、') : '(未選擇)');
   document.getElementById('stageSummary').title = document.getElementById('stageSummary').textContent;
+  updateBgmUi(APP.bgm_status);
 }
 
 // Matches a canvas to its size on screen so it is neither stretched nor blurry.
@@ -1223,7 +1257,7 @@ function drawRadar() {
 
   const drawMarker = (x, y, yawDeg, color, r, filled) => {
     const rad = yawDeg * Math.PI / 180;
-    const dx = -Math.sin(rad), dy = -Math.cos(rad);
+    const dx = Math.sin(rad), dy = -Math.cos(rad);
     ctx.fillStyle = filled ? color : '#141c26';
     ctx.strokeStyle = color; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
@@ -1940,33 +1974,122 @@ async function openPakModal() {
   } finally { setPakBusy(false); }
 }
 
-async function openWwmiModModal() {
-  const path = await POST('pick-file', { kind: 'wwmi_mod_zip' });
-  if (!path || !path.path) return;
-  const guess = await POST('guess-base-char', { source: path.path });
+async function openWwmiModModal(opts = {}) {
+  const forHost = Boolean(opts && opts.forHost);
   const charOpts = (APP.characters || []).map(c => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.id)})</option>`).join('');
   const hostOpts = (APP.hosts || []).map(h => `<option value="${esc(h.id)}">${esc(h.name)}</option>`).join('');
   showModal('匯入外部 WWMI 外觀 Mod', `
-    <div class="row"><span style="width:95px">來源檔案：</span><span class="muted grow">${esc(path.path)}</span></div>
+    <div class="row">
+      <input type="text" id="wmSource" class="grow" placeholder="選擇 WWMI Mod .zip 或資料夾…" />
+      <button id="btnWmPickZip">選 .zip…</button>
+      <button id="btnWmPickDir">選資料夾…</button>
+    </div>
     <div class="row"><span style="width:95px">基底骨架：</span><select id="wmBase" class="grow">${charOpts}</select></div>
     <div class="row"><span style="width:95px">顯示名稱：</span><input type="text" id="wmName" class="grow" placeholder="留空自動命名" /></div>
     <div class="row"><span style="width:95px">英文代號：</span><input type="text" id="wmId" class="grow" placeholder="小寫英數字底線（留空自動產生）" /></div>
     <div class="row"><span style="width:95px">替換宿主：</span><select id="wmHost" class="grow">${hostOpts}</select></div>
+    <div id="wmTogglesWrap" class="hidden" style="margin-top:6px;border-top:1px solid var(--border);padding-top:8px">
+      <div class="muted" style="margin-bottom:4px">服裝部件開關：</div>
+      <div id="wmToggles" class="row-wrap" style="max-height:130px;overflow-y:auto;gap:10px"></div>
+    </div>
   `, [
     { label: '取消', onClick: closeModal },
     { label: '開始轉換', cls: 'primary', onClick: async () => {
+      const source = document.getElementById('wmSource').value.trim();
+      if (!source) { alert('請先選擇 WWMI Mod .zip 或資料夾。'); return; }
       const base = document.getElementById('wmBase').value;
       const name = document.getElementById('wmName').value;
       const char_id = document.getElementById('wmId').value;
       const host = document.getElementById('wmHost').value;
-      closeModal();
-      const added = await POST('import-wwmi-mod', { source: path.path, base, name, char_id, host });
-      await refreshState();
-      stageImported(added);
-      warnUntextured([added], '請確認外觀 Mod 內含這些部位的貼圖。目前只支援 .dds 格式。');
+      const vars = {};
+      document.querySelectorAll('#wmToggles input[data-var]').forEach(el => {
+        vars[el.dataset.var] = el.checked ? 1 : 0;
+      });
+      const prevPartners = DRAFT_PARTNERS.map(p => p ? { ...p } : null);
+      const prevHostMotion = DRAFT_HOST_MOTION;
+      const win = showBusy('匯入外部 WWMI 外觀 Mod', '正在轉換外部 WWMI Mod…');
+      try {
+        const added = await POST('import-wwmi-mod', { source, base, name, char_id, host, vars });
+        if (forHost && added?.character?.id) {
+          const newHost = added.character.id;
+          await POST('set-settings', { character: newHost });
+          await refreshState();
+          DRAFT_PARTNERS = prevPartners.map(p => p && p.character !== newHost ? p : null);
+          const s = APP.settings;
+          const hasSavedMotion = Boolean((s.applied && s.applied[newHost]) || (s.host_pose_action && s.host_pose_action[newHost]));
+          if (!hasSavedMotion && prevHostMotion) {
+            DRAFT_HOST_MOTION = prevHostMotion.startsWith('clip:') ? ('reuse:' + prevHostMotion.slice(5)) : prevHostMotion;
+          }
+          renderMain();
+        } else {
+          await refreshState();
+          stageImported(added);
+        }
+        if (win.isConnected) closeModal();
+        warnUntextured([added], '請確認外觀 Mod 內含這些部位的貼圖。目前只支援 .dds 格式。');
+      } catch (err) {
+        if (win.isConnected) closeModal();
+        logLine('操作失敗：' + err.message);
+        alert('操作失敗：' + err.message);
+        await refreshState();
+      }
     }}
   ]);
-  if (guess.base_character) document.getElementById('wmBase').value = guess.base_character;
+
+  const syncHostFromBase = (baseVal) => {
+    const bc = (APP.characters || []).find(c => c.id === baseVal);
+    const candHost = (bc && bc.host) || baseVal;
+    const wmHostEl = document.getElementById('wmHost');
+    if (wmHostEl && [...wmHostEl.options].some(o => o.value === candHost)) wmHostEl.value = candHost;
+  };
+  const probeWwmiSource = async (srcPath) => {
+    if (!srcPath) return;
+    try {
+      const guess = await POST('guess-base-char', { source: srcPath });
+      const wmBase = document.getElementById('wmBase');
+      if (!wmBase || !wmBase.isConnected) return;
+      if (guess.base_character && [...wmBase.options].some(o => o.value === guess.base_character)) {
+        wmBase.value = guess.base_character;
+        if (!forHost) syncHostFromBase(guess.base_character);
+      }
+      const toggles = Array.isArray(guess.toggles) ? guess.toggles : [];
+      const wrap = document.getElementById('wmTogglesWrap');
+      const box = document.getElementById('wmToggles');
+      box.innerHTML = '';
+      wrap.classList.toggle('hidden', !toggles.length);
+      for (const t of toggles) {
+        const lbl = document.createElement('label');
+        lbl.className = 'chk';
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.dataset.var = t.name;
+        chk.checked = Number(t.default) !== 0;
+        const sp = document.createElement('span');
+        sp.textContent = String(t.name || '').replace(/^\$/, '');
+        lbl.appendChild(chk);
+        lbl.appendChild(sp);
+        box.appendChild(lbl);
+      }
+    } catch (_) {}
+  };
+
+  if (forHost) {
+    const curChar = (APP.characters || []).find(c => c.id === APP.settings.character);
+    const basePref = curChar?.base_character || APP.settings.character;
+    const wmBase = document.getElementById('wmBase');
+    if ([...wmBase.options].some(o => o.value === basePref)) wmBase.value = basePref;
+    syncHostFromBase(wmBase.value);
+  }
+  document.getElementById('wmBase').onchange = (e) => { if (!forHost) syncHostFromBase(e.target.value); };
+  document.getElementById('wmSource').onchange = (e) => probeWwmiSource(e.target.value.trim());
+  document.getElementById('btnWmPickZip').onclick = async () => {
+    const r = await POST('pick-file', { kind: 'wwmi_mod_zip' });
+    if (r?.path) { document.getElementById('wmSource').value = r.path; await probeWwmiSource(r.path); }
+  };
+  document.getElementById('btnWmPickDir').onclick = async () => {
+    const d = await POST('pick-folder', { title: '選擇 WWMI 外觀 Mod 資料夾' });
+    if (d?.path) { document.getElementById('wmSource').value = d.path; await probeWwmiSource(d.path); }
+  };
 }
 
 async function openHostModModal() {
@@ -2148,9 +2271,10 @@ function wireMainEvents() {
   document.getElementById('btnSidePak').onclick = openPakModal;
   document.getElementById('btnStagePak').onclick = openPakModal;
   document.getElementById('btnLibPak').onclick = openPakModal;
-  document.getElementById('btnSideMod').onclick = openWwmiModModal;
-  document.getElementById('btnStageMod').onclick = openWwmiModModal;
-  document.getElementById('btnLibMod').onclick = openWwmiModModal;
+  document.getElementById('btnSideMod').onclick = () => openWwmiModModal();
+  document.getElementById('btnStageMod').onclick = () => openWwmiModModal();
+  document.getElementById('btnLibMod').onclick = () => openWwmiModModal();
+  document.getElementById('btnHostSkin').onclick = () => openWwmiModModal({ forHost: true });
   document.getElementById('btnSideSetup').onclick = openSetupWizard;
   document.getElementById('btnCheckUpdate').onclick = () => openUpdateModal(false);
   document.getElementById('btnUpdateTop').onclick = () => openUpdateModal(false);
@@ -2301,16 +2425,23 @@ function wireMainEvents() {
   document.getElementById('btnLaunchGame').onclick = () => POST('launch-game').then(r => logLine(r.message || '已透過 XXMI 啟動鳴潮')).catch(e => alert(e.message));
 
   document.getElementById('stageHostChar').onchange = async (e) => {
-    await POST('set-settings', { character: e.target.value });
+    const newHost = e.target.value;
+    const prevMotion = DRAFT_HOST_MOTION;
+    await POST('set-settings', { character: newHost });
     await refreshState();
-    const p = DRAFT_PARTNERS[ACTIVE_P_IDX];
-    if (p && p.character && recallPairCalibration(e.target.value, p.character)) {
-      renderPartnerControls(); drawRadar();
+    const s = APP.settings;
+    const hasSavedMotion = Boolean((s.applied && s.applied[newHost]) || (s.host_pose_action && s.host_pose_action[newHost]));
+    if (!hasSavedMotion && prevMotion) {
+      DRAFT_HOST_MOTION = prevMotion.startsWith('clip:') ? ('reuse:' + prevMotion.slice(5)) : prevMotion;
     }
+    const p = DRAFT_PARTNERS[ACTIVE_P_IDX];
+    if (p && p.character) recallPairCalibration(newHost, p.character);
+    renderMain();
   };
   document.getElementById('stageHostMotion').onchange = (e) => {
     DRAFT_HOST_MOTION = e.target.value;
     document.getElementById('contactOffsetRow').classList.toggle('hidden', !DRAFT_HOST_MOTION.startsWith('pose:'));
+    updateBgmUi(APP?.bgm_status);
   };
   document.getElementById('partnerFilter').oninput = renderPartnerControls;
   document.getElementById('partnerChar').onchange = (e) => {
@@ -2320,7 +2451,10 @@ function wireMainEvents() {
     else recallPairCalibration(APP.settings.character, p.character);
     renderPartnerControls(); drawRadar();
   };
-  document.getElementById('partnerMotion').onchange = (e) => { DRAFT_MOTIONS[partnerMotionKey()] = e.target.value; };
+  document.getElementById('partnerMotion').onchange = (e) => {
+    DRAFT_MOTIONS[partnerMotionKey()] = e.target.value;
+    updateBgmUi(APP?.bgm_status);
+  };
   document.getElementById('partnerSlot').onchange = () => renderPartnerControls();
   document.getElementById('partnerMode').onchange = (e) => {
     ensureActivePartner().mode = e.target.value;
@@ -2368,6 +2502,7 @@ function wireMainEvents() {
     if (r.path) {
       DRAFT_MOTIONS[partnerMotionKey()] = 'file:' + r.path;
       selectMotion(document.getElementById('partnerMotion'), 'file:' + r.path);
+      updateBgmUi(APP?.bgm_status);
     }
   };
   document.getElementById('btnPickHostMotion').onclick = async () => {
@@ -2375,6 +2510,7 @@ function wireMainEvents() {
     if (r.path) {
       DRAFT_HOST_MOTION = 'file:' + r.path;
       selectMotion(document.getElementById('stageHostMotion'), DRAFT_HOST_MOTION);
+      updateBgmUi(APP?.bgm_status);
     }
   };
 
@@ -2382,16 +2518,21 @@ function wireMainEvents() {
   document.getElementById('btnBindBgm').onclick = async () => {
     const r = await POST('pick-file', { kind: 'bgm' });
     if (!r.path) return;
-    const pMot = document.getElementById('partnerMotion').value;
-    const src = pMot.replace(/^(clip:|file:)/, '');
+    const pMot = document.getElementById('partnerMotion').value || document.getElementById('stageHostMotion').value;
+    const src = pMot.replace(/^(clip:|file:|reuse:)/, '');
     await POST('set-bgm', { source: src, path: r.path });
+    await refreshState();
     logLine('已綁定舞蹈 BGM：' + r.path);
   };
   document.getElementById('btnClearBgm').onclick = async () => {
-    const pMot = document.getElementById('partnerMotion').value;
-    await POST('set-bgm', { source: pMot.replace(/^(clip:|file:)/, ''), path: '' });
+    const pMot = document.getElementById('partnerMotion').value || document.getElementById('stageHostMotion').value;
+    await POST('set-bgm', { source: pMot.replace(/^(clip:|file:|reuse:)/, ''), path: '' });
+    await refreshState();
   };
-  document.getElementById('btnBgmPlay').onclick = () => POST('bgm-play-slot', { slot: Number(document.getElementById('partnerSlot').value || 1), toggle: true });
+  document.getElementById('btnBgmPlay').onclick = () => {
+    const pMot = document.getElementById('partnerMotion').value || document.getElementById('stageHostMotion').value;
+    return POST('bgm-play-slot', { slot: Number(document.getElementById('partnerSlot').value || 1), toggle: true, path: resolveBoundBgmPath(pMot) });
+  };
   document.getElementById('btnBgmRestart').onclick = () => POST('bgm-restart');
   document.getElementById('btnBgmStop').onclick = () => POST('bgm-stop');
   document.getElementById('bgmVol').onchange = (e) => POST('bgm-volume', { volume: Number(e.target.value) });

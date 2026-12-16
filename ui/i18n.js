@@ -428,6 +428,10 @@ Z 滾轉¦Z roll¦Z ロール
 請確認 .glb 旁邊有從 FModel 一起匯出的 .png 貼圖與 .json 材質檔。¦Check that the .png textures and .json materials exported by FModel are next to the .glb file.¦FModel で一緒に書き出した .png テクスチャと .json マテリアルが .glb と同じ場所にあるか確認してください。
 匯入角色失敗：{0}¦Importing the character failed: {0}¦キャラの読込に失敗：{0}
 操作失敗：{0}¦That did not work: {0}¦処理に失敗しました：{0}
+主控外觀…¦Host Appearance…¦操作キャラ外見…
+服裝部件開關：¦Outfit / part toggles:¦衣装・パーツ切替：
+請先選擇 WWMI Mod .zip 或資料夾。¦Please choose a WWMI mod .zip or folder first.¦先に WWMI Mod の .zip またはフォルダを選択してください。
+正在轉換外部 WWMI Mod…¦Converting the WWMI mod…¦WWMI Mod を変換中…
 WAI 遊戲懸浮面板¦WAI Overlay¦WAI ゲーム内パネル
 鳴潮動畫匯入器 {0}¦Waves Animation Importer {0}¦鳴潮アニメーションインポーター {0}
 `);

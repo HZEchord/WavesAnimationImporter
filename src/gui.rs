@@ -9,7 +9,7 @@ use crate::library::{Library, PairCalibration, PartnerConfigEntry};
 use crate::paired::INTERACTION_PRESETS;
 use crate::preview::{build_preview_payload, PreviewRequest};
 use crate::wwmi_loader;
-use crate::wwmi_mod_import::guess_base_character;
+use crate::wwmi_mod_import::{guess_base_character, inspect_wwmi_mod_toggles};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -1253,14 +1253,17 @@ fn handle_api(
             let src = str_req("source")?;
             let path = str_opt("path").filter(|s| !s.is_empty());
             st.lib.set_bgm_for_source(&src, path.as_deref())?;
-            Ok(serde_json::json!({ "ok": true }))
+            push_state(proxy);
+            Ok(serde_json::json!({ "ok": true, "bgm_map": st.lib.settings.bgm_map }))
         }
         "bgm-play-slot" => {
             let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
             let slot = body.get("slot").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
             let toggle = body.get("toggle").and_then(|v| v.as_bool()).unwrap_or(true);
+            let explicit_path = str_opt("path").filter(|s| !s.trim().is_empty());
             let cid = st.lib.settings.character.clone();
-            let (bgm_opt, loop_anim) = st.lib.bgm_for_slot(&cid, slot);
+            let (slot_bgm, loop_anim) = st.lib.bgm_for_slot(&cid, slot);
+            let bgm_opt = explicit_path.or(slot_bgm);
             let vol = st.lib.settings.bgm_volume;
             if let Some(p) = bgm_opt {
                 let path = Path::new(&p);
@@ -1382,7 +1385,8 @@ fn handle_api(
             let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
             let src = PathBuf::from(str_req("source")?);
             let guess = guess_base_character(&src, &st.lib.characters);
-            Ok(serde_json::json!({ "base_character": guess }))
+            let toggles = inspect_wwmi_mod_toggles(&src);
+            Ok(serde_json::json!({ "base_character": guess, "toggles": toggles }))
         }
         "import-wwmi-mod" => {
             let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
@@ -1391,14 +1395,19 @@ fn handle_api(
             let char_id = str_opt("char_id").filter(|s| !s.is_empty());
             let name = str_opt("name").filter(|s| !s.is_empty());
             let host = str_opt("host").filter(|s| !s.is_empty());
+            let vars: Option<std::collections::HashMap<String, f64>> = body
+                .get("vars")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .filter(|m: &std::collections::HashMap<String, f64>| !m.is_empty());
             push_progress(proxy, &format!("正在轉換外部 WWMI Mod：{}…", src.display()));
             let p_clone = proxy.clone();
-            let entry = st.lib.import_wwmi_mod_character(
+            let entry = st.lib.import_wwmi_mod_character_with_vars(
                 &src,
                 base.as_deref(),
                 char_id.as_deref(),
                 name.as_deref(),
                 host.as_deref(),
+                vars.as_ref(),
                 &move |m| push_progress(&p_clone, m),
             )?;
             push_progress(

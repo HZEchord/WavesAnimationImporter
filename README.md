@@ -4,7 +4,7 @@
 
 本工具只產生 [WWMI](https://github.com/SpectrumQT/WWMI) 模組檔案並複製到 `Mods` 資料夾，由顯示卡在繪圖時改寫骨骼與變形頂點。它不讀寫遊戲行程、不修改遊戲檔案、不送按鍵。
 
-目前版本：1.2.4（原生 Rust + WebView2 單一執行檔架構，支援繁中／简中／English／日本語切換）。更新紀錄見 [docs/updateInfo.md](docs/updateInfo.md)。
+目前版本：1.2.5（原生 Rust + WebView2 單一執行檔架構，支援繁中／简中／English／日本語切換）。更新紀錄見 [docs/updateInfo.md](docs/updateInfo.md)。
 
 ## 需要準備
 

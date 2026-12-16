@@ -1,3 +1,16 @@
+## 1.2.5（2026-12-16）
+
+- **大幅相容現代 GameBanana WWMI Mod（v1.3 / v1.7+ 多層切換與 SkeletonMerger 格式）**（`src/wwmi_mod_import.rs`）：
+  - 支援 `global $mod_enabled = 0`、`$state_id == 0`、`===` / `!== null` 資源判斷、`$\WWMIv1\` 命名空間變數與 `ResourceBlendBufferOverride` 骨架重映射。
+  - 支援內含多份 `mod.ini` 的整合包（自動優先挑選主整合 INI）、`SkeletonMerger` 多組網格合併、外觀變體（`Md20011`）Pak 骨權比對，以及多部位共用線性／sRGB DDS 貼圖辨識與依分段索引排序，修復匯入時出現 `找不到任何有效的 drawindexed 繪製區段` 的問題。
+  - 匯入外部 WWMI 外觀 Mod 視窗新增 `.zip` 與已解壓資料夾雙重選擇（支援 `.rar` / `.7z` 解壓後匯入），並自動解析 `[Constants]` 中的服裝部件開關勾選匯入。
+- **支援分別配置主控角色與生成角色外觀 Mod**（`ui/index.html`、`src/gui.rs`、`src/library.rs`）：
+  - 場上主控列新增「主控外觀…」按鈕，匯入時自動對齊目前主控骨架與替換宿主、套用為主控外觀並保留現有生成搭檔與主控動作；切換場上主控時亦保留未儲存的主控動作。
+- **修復舞蹈音樂 (BGM) 綁定狀態顯示與尋找**（`src/library.rs`、`src/gui.rs`、`ui/index.html`）：
+  - 修復自動轉檔後以 `clip_id` 綁定音樂導致播放器與套用時找不到對應來源檔名、`\\?\` 長路徑前綴及 `motions/` 子目錄同名音訊未被掃描的問題，且未按播放時也能正確顯示已綁定的「就緒」曲目名稱。
+- **修復 2D 站位雷達圖角色朝向箭頭左右鏡像**（`ui/index.html`）：
+  - 修正 `drawRadar()` 水平方向分量符號，使「面對朝向」角度與實際 3D 預覽／遊戲內朝向一致。
+
 ## 1.2.4（2026-12-16）
 
 - **修復少數角色從遊戲直讀時部分部位缺少貼圖或誤報白模**（`src/pak_reader.rs`、`src/library.rs`、`src/main.rs`、`src/fmodel_char.rs`）：

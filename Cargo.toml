@@ -1,6 +1,6 @@
 [package]
 name = "waves-animation-importer"
-version = "1.2.4"
+version = "1.2.5"
 edition = "2021"
 description = "Native single-executable WWMI animation baker and launcher for Wuthering Waves"
 

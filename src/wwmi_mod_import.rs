@@ -4,7 +4,7 @@ use crate::fmodel_char::{
     CharacterEntry, CharactersFile, PrimCloud, KNOWN_FMODEL_NAMES,
 };
 use crate::pak_reader::{
-    discover_pak_characters, parse_skeletal_mesh, AssetStore, KuroPakStore, ROLE_PREFIX,
+    discover_pak_characters, parse_skeletal_mesh, AssetStore, KuroPakStore, CHARACTER_PREFIX,
 };
 use crate::skeleton::{BoneJson, SectionDef};
 use anyhow::{bail, Context, Result};
@@ -157,6 +157,13 @@ pub fn classify_dds_role(
         if info.dxgi_format == 83 {
             return "normal";
         }
+        if !slot_hint.eq_ignore_ascii_case("ps-t0") {
+            return if matches!(comp_kind, "bangs" | "hair") {
+                "hair_mask"
+            } else {
+                "type_mask"
+            };
+        }
     }
     if slot_hint.eq_ignore_ascii_case("ps-t0") {
         return "diffuse";
@@ -169,6 +176,21 @@ pub fn classify_dds_role(
         };
     }
     "diffuse"
+}
+
+fn dds_component_indices(stem: &str) -> Option<Vec<i32>> {
+    let re = Regex::new(r"(?i)(?:components?|part)[\s_\-]*(\d+(?:[\s_\-]+\d+)*)").unwrap();
+    let caps = re.captures(stem)?;
+    let list: Vec<i32> = caps[1]
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<i32>().ok())
+        .collect();
+    if list.is_empty() {
+        None
+    } else {
+        Some(list)
+    }
 }
 
 // ---- Recursive-descent WWMI .ini condition evaluator ----
@@ -204,6 +226,19 @@ fn tokenize_cond(expr: &str) -> Vec<Tok> {
         if c.is_ascii_whitespace() {
             i += 1;
             continue;
+        }
+        if i + 2 < bytes.len() {
+            let three = &expr[i..i + 3];
+            let matched3 = match three {
+                "===" => Some(Tok::Eq),
+                "!==" => Some(Tok::Ne),
+                _ => None,
+            };
+            if let Some(t) = matched3 {
+                toks.push(t);
+                i += 3;
+                continue;
+            }
         }
         if i + 1 < bytes.len() {
             let two = &expr[i..i + 2];
@@ -447,6 +482,9 @@ impl<'a> CondParser<'a> {
         match self.next() {
             Some(Tok::Num(v)) => v,
             Some(Tok::Ident(s)) => {
+                if s == "null" {
+                    return 0.0;
+                }
                 if let Some(&v) = self.env.get(&s) {
                     return v;
                 }
@@ -459,6 +497,9 @@ impl<'a> CondParser<'a> {
                     if let Some(&v) = self.env.get(&key) {
                         return v;
                     }
+                }
+                if s.starts_with("resource") {
+                    return if s.contains("override") { 0.0 } else { 1.0 };
                 }
                 0.0
             }
@@ -539,7 +580,7 @@ pub fn guess_base_character(mod_source: &Path, existing_chars: &[CharacterEntry]
         .to_ascii_lowercase();
 
     if mod_source.is_dir() {
-        for ini in find_mod_ini_files(mod_source).into_iter().take(3) {
+        for ini in find_mod_ini_files(mod_source).into_iter().take(6) {
             if let Ok(raw) = fs::read(&ini) {
                 let lim = raw.len().min(8000);
                 probe_text.push('\n');
@@ -557,7 +598,7 @@ pub fn guess_base_character(mod_source: &Path, existing_chars: &[CharacterEntry]
             if let Ok(mut za) = ZipArchive::new(f) {
                 let mut count = 0usize;
                 for i in 0..za.len() {
-                    if count >= 3 {
+                    if count >= 6 {
                         break;
                     }
                     if let Ok(entry) = za.by_index(i) {
@@ -615,7 +656,7 @@ pub fn guess_base_character(mod_source: &Path, existing_chars: &[CharacterEntry]
     } else {
         "rover_male"
     };
-    let aliases: [(&str, &str); 27] = [
+    let aliases: [(&str, &str); 31] = [
         ("shorekeeper", "shouanren"),
         ("changli", "changli"),
         ("camellya", "chun"),
@@ -643,6 +684,10 @@ pub fn guess_base_character(mod_source: &Path, existing_chars: &[CharacterEntry]
         ("chixia", pick_either("maxiaofang", "chixia")),
         ("danjin", pick_either("taidaonv", "danjin")),
         ("taoqi", pick_either("taohua", "taoqi")),
+        ("denia", "daniya"),
+        ("mrover", "rover_male"),
+        ("frover", "rover_female"),
+        ("mornye", "mone"),
     ];
     for (kw, target) in aliases {
         if probe_text.contains(kw) && existing_ids.contains(target) {
@@ -686,6 +731,164 @@ pub struct VgMerge {
     pub vg_count: usize,
 }
 
+fn is_internal_wwmi_var(name_low: &str) -> bool {
+    matches!(
+        name_low,
+        "$required_wwmi_version"
+            | "$object_guid"
+            | "$mesh_vertex_count"
+            | "$mod_id"
+            | "$state_id"
+            | "$mod_enabled"
+            | "$object_detected"
+            | "$custom_mesh_scale"
+            | "$vg_offset"
+            | "$vg_count"
+    ) || name_low.starts_with("$shapekey")
+        || name_low.starts_with("$merge_status")
+        || name_low.starts_with("$blend_remap")
+}
+
+fn parse_toggles_from_ini_text(raw_text: &str, out: &mut Vec<(String, f64)>) {
+    let re_const =
+        Regex::new(r"(?i)^(?:global\s+)?(?:persist\s+)?(\$[A-Za-z0-9_]+)\s*=\s*([-+]?\d+(?:\.\d+)?)")
+            .unwrap();
+    let mut in_constants = false;
+    for raw_line in raw_text.lines() {
+        let stripped = raw_line.trim();
+        if stripped.is_empty() || stripped.starts_with(';') {
+            continue;
+        }
+        if stripped.starts_with('[') && stripped.ends_with(']') {
+            in_constants = stripped[1..stripped.len() - 1]
+                .trim()
+                .eq_ignore_ascii_case("constants");
+            continue;
+        }
+        if in_constants {
+            if let Some(caps) = re_const.captures(stripped) {
+                let name = caps[1].to_string();
+                let low = name.to_ascii_lowercase();
+                if !is_internal_wwmi_var(&low) && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(&low)) {
+                    if let Ok(v) = caps[2].parse::<f64>() {
+                        out.push((name, v));
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn inspect_wwmi_mod_toggles(mod_source: &Path) -> Vec<serde_json::Value> {
+    let mut found: Vec<(String, f64)> = Vec::new();
+    if mod_source.is_dir() {
+        let (_, inis) = select_active_mod_root_and_inis(mod_source);
+        for ini in inis {
+            if let Ok(raw) = fs::read(&ini) {
+                parse_toggles_from_ini_text(&String::from_utf8_lossy(&raw), &mut found);
+            }
+        }
+    } else if mod_source.is_file()
+        && mod_source
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|e| e.eq_ignore_ascii_case("zip"))
+            .unwrap_or(false)
+    {
+        if let Ok(f) = File::open(mod_source) {
+            if let Ok(mut za) = ZipArchive::new(f) {
+                let mut candidates: Vec<(usize, String, u64, String)> = Vec::new();
+                for i in 0..za.len() {
+                    if let Ok(mut entry) = za.by_index(i) {
+                        let ename = entry.name().replace('\\', "/");
+                        let low = ename.to_ascii_lowercase();
+                        let has_disabled = low.split('/').any(|seg| seg.starts_with("disabled"));
+                        if !has_disabled && low.ends_with(".ini") {
+                            let mut buf = Vec::new();
+                            if entry.read_to_end(&mut buf).is_ok() {
+                                let txt = String::from_utf8_lossy(&buf).into_owned();
+                                let merger = usize::from(txt.to_ascii_lowercase().contains("skeletonmerger"));
+                                candidates.push((merger, ename.clone(), txt.len() as u64, txt));
+                            }
+                        }
+                    }
+                }
+                candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.2.cmp(&a.2)).then_with(|| a.1.cmp(&b.1)));
+                if let Some((_, _, _, txt)) = candidates.first() {
+                    parse_toggles_from_ini_text(txt, &mut found);
+                }
+            }
+        }
+    }
+    found
+        .into_iter()
+        .map(|(name, default)| serde_json::json!({ "name": name, "default": default }))
+        .collect()
+}
+
+fn select_active_mod_root_and_inis(mod_root: &Path) -> (PathBuf, Vec<PathBuf>) {
+    let all_inis = find_mod_ini_files(mod_root);
+    let mut by_dir: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    for ini in &all_inis {
+        let dir = ini.parent().unwrap_or(mod_root).to_path_buf();
+        by_dir.entry(dir).or_default().push(ini.clone());
+    }
+    if by_dir.len() <= 1 {
+        return (mod_root.to_path_buf(), all_inis);
+    }
+
+    let mut scored: Vec<(u8, u64, usize, PathBuf, Vec<PathBuf>)> = Vec::new();
+    for (dir, inis) in by_dir {
+        let mut has_pos = false;
+        let mut has_idx = false;
+        let mut has_blend = false;
+        let mut has_merger = false;
+        let mut pos_size = 0u64;
+        for ini in &inis {
+            let Ok(raw) = fs::read(ini) else { continue };
+            let txt = String::from_utf8_lossy(&raw);
+            if txt.to_ascii_lowercase().contains("skeletonmerger") {
+                has_merger = true;
+            }
+            for ln in txt.lines() {
+                let t = ln.trim();
+                if t.starts_with(';') {
+                    continue;
+                }
+                if let Some((k, v)) = t.split_once('=') {
+                    if k.trim().eq_ignore_ascii_case("filename") {
+                        let rel = v.trim().replace('\\', "/");
+                        let fpath = dir.join(&rel);
+                        if fpath.is_file() {
+                            let low = rel.to_ascii_lowercase();
+                            if low.contains("position") && low.ends_with(".buf") {
+                                has_pos = true;
+                                pos_size = pos_size.max(fs::metadata(&fpath).map(|m| m.len()).unwrap_or(0));
+                            } else if (low.contains("index") || low.ends_with(".ib")) && low.ends_with(".buf") {
+                                has_idx = true;
+                            } else if low.contains("blend") && !low.contains("remap") && low.ends_with(".buf") {
+                                has_blend = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if has_pos && has_idx && has_blend {
+            scored.push((u8::from(has_merger), pos_size, inis.len(), dir, inis));
+        }
+    }
+
+    if let Some((_, _, _, best_dir, best_inis)) = scored
+        .into_iter()
+        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)))
+    {
+        (best_dir, best_inis)
+    } else {
+        (mod_root.to_path_buf(), all_inis)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WwmiDrawCall {
     pub index_count: usize,
@@ -693,7 +896,8 @@ pub struct WwmiDrawCall {
     pub base_vertex: usize,
     pub match_first_index: i64,
     pub mesh_label: String,
-    pub blend_remap_id: usize,
+    pub section_name: String,
+    pub blend_remap_id: Option<usize>,
     pub custom_mesh_scale: f64,
     pub textures: BTreeMap<String, IniResource>,
 }
@@ -710,7 +914,7 @@ pub fn parse_wwmi_mod_folder(
     mod_root: &Path,
     var_overrides: Option<&HashMap<String, f64>>,
 ) -> Result<ParsedWwmiMod> {
-    let inis = find_mod_ini_files(mod_root);
+    let (active_root, inis) = select_active_mod_root_and_inis(mod_root);
     if inis.is_empty() {
         bail!("在 {} 找不到任何有效的 .ini 設定檔", mod_root.display());
     }
@@ -745,6 +949,7 @@ pub fn parse_wwmi_mod_folder(
     constants.insert("$custom_mesh_scale".to_string(), 1.0);
     let mut resources: HashMap<String, IniResource> = HashMap::new();
     let mut section_map: HashMap<String, Vec<String>> = HashMap::new();
+    let mut remap_buf_to_id: HashMap<String, usize> = HashMap::new();
 
     let re_const =
         Regex::new(r"(?i)^(?:global\s+)?(?:persist\s+)?(\$[A-Za-z0-9_]+)\s*=\s*([-+]?\d+(?:\.\d+)?)")
@@ -754,6 +959,25 @@ pub fn parse_wwmi_mod_folder(
     for (ini_path, sname, lines) in &sections_raw {
         let slow = sname.to_ascii_lowercase();
         section_map.insert(slow.clone(), lines.clone());
+        let mut last_remap_id: Option<usize> = None;
+        for ln in lines {
+            if ln.starts_with(';') {
+                continue;
+            }
+            if let Some((k, v)) = ln.split_once('=') {
+                let kl = k.trim().to_ascii_lowercase();
+                let tail = kl.rsplit('\\').next().unwrap_or(&kl);
+                if tail == "$blend_remap_id" || tail == "blend_remap_id" {
+                    if let Ok(rid) = v.trim().parse::<usize>() {
+                        last_remap_id = Some(rid);
+                    }
+                } else if kl.starts_with("resourceremappedblendbuffer") && kl != "resourceremappedblendbufferrw" {
+                    if let Some(rid) = last_remap_id {
+                        remap_buf_to_id.insert(kl, rid);
+                    }
+                }
+            }
+        }
         if slow == "constants" {
             for ln in lines {
                 if ln.starts_with(';') {
@@ -791,7 +1015,7 @@ pub fn parse_wwmi_mod_folder(
                 let rel_clean = rel_file.replace('\\', "/");
                 let fpath = ini_path
                     .parent()
-                    .unwrap_or(mod_root)
+                    .unwrap_or(&active_root)
                     .join(rel_clean);
                 if fpath.is_file() {
                     info.abs_path = fs::canonicalize(&fpath).unwrap_or(fpath);
@@ -800,6 +1024,12 @@ pub fn parse_wwmi_mod_folder(
             }
         }
     }
+
+    // WWMI Mods start disabled at init until RegisterMod runs in-game; simulate active runtime state.
+    constants.insert("$mod_enabled".to_string(), 1.0);
+    constants.insert("$object_detected".to_string(), 1.0);
+    constants.insert("$state_id".to_string(), 1.0);
+    constants.insert("$enable_ib_callbacks".to_string(), 1.0);
 
     if let Some(ov) = var_overrides {
         for (k, &v) in ov {
@@ -921,6 +1151,7 @@ pub fn parse_wwmi_mod_folder(
         state: &mut WalkState,
         section_map: &HashMap<String, Vec<String>>,
         resources: &HashMap<String, IniResource>,
+        remap_buf_to_id: &HashMap<String, usize>,
         vg_merges: &mut Vec<VgMerge>,
         draws: &mut Vec<WwmiDrawCall>,
         re_mesh: &Regex,
@@ -995,7 +1226,30 @@ pub fn parse_wwmi_mod_folder(
                 }
             } else if kl.starts_with('$') {
                 if let Ok(val) = v.parse::<f64>() {
+                    if let Some(tail) = kl.rsplit('\\').next() {
+                        let short_k = if tail.starts_with('$') {
+                            tail.to_string()
+                        } else {
+                            format!("${tail}")
+                        };
+                        if short_k == "$blend_remap_id" {
+                            state.env.insert("$has_blend_remap".into(), 1.0);
+                        }
+                        state.env.insert(short_k, val);
+                    }
                     state.env.insert(kl, val);
+                }
+            } else if kl == "resourceblendbufferoverride" {
+                let rref = re_ref_prefix.replace(&vl, "").trim().to_string();
+                if rref == "null" {
+                    state.env.insert(kl, 0.0);
+                    state.env.insert("$has_blend_remap".into(), 0.0);
+                } else {
+                    state.env.insert(kl, 1.0);
+                    if let Some(&rid) = remap_buf_to_id.get(&rref) {
+                        state.env.insert("$blend_remap_id".into(), rid as f64);
+                        state.env.insert("$has_blend_remap".into(), 1.0);
+                    }
                 }
             } else if kl.starts_with("ps-t") || kl.starts_with("resource") || kl == "this" {
                 let rref = re_ref_prefix.replace(&vl, "").trim().to_string();
@@ -1012,19 +1266,27 @@ pub fn parse_wwmi_mod_folder(
                 }
             } else if kl == "run" {
                 if vl.contains("skeletonmerger") {
-                    vg_merges.push(VgMerge {
+                    let vm = VgMerge {
                         match_first_index: state.match_first_index,
                         vg_offset: state.env.get("$vg_offset").copied().unwrap_or(0.0).round()
                             as usize,
                         vg_count: state.env.get("$vg_count").copied().unwrap_or(0.0).round()
                             as usize,
-                    });
+                    };
+                    if !vg_merges.iter().any(|e| {
+                        e.match_first_index == vm.match_first_index
+                            && e.vg_offset == vm.vg_offset
+                            && e.vg_count == vm.vg_count
+                    }) {
+                        vg_merges.push(vm);
+                    }
                 } else if let Some(sub_lines) = section_map.get(&vl) {
                     walk_lines(
                         sub_lines,
                         state,
                         section_map,
                         resources,
+                        remap_buf_to_id,
                         vg_merges,
                         draws,
                         re_mesh,
@@ -1046,18 +1308,26 @@ pub fn parse_wwmi_mod_folder(
                             } else {
                                 state.section_name.clone()
                             };
+                            let blend_remap_id = if state.env.get("$has_blend_remap").copied().unwrap_or(0.0) > 0.5 {
+                                Some(
+                                    state
+                                        .env
+                                        .get("$blend_remap_id")
+                                        .copied()
+                                        .unwrap_or(0.0)
+                                        .round() as usize,
+                                )
+                            } else {
+                                None
+                            };
                             draws.push(WwmiDrawCall {
                                 index_count: icnt,
                                 first_index: fidx,
                                 base_vertex: bvert,
                                 match_first_index: state.match_first_index,
                                 mesh_label: label,
-                                blend_remap_id: state
-                                    .env
-                                    .get("$blend_remap_id")
-                                    .copied()
-                                    .unwrap_or(0.0)
-                                    .round() as usize,
+                                section_name: state.section_name.clone(),
+                                blend_remap_id,
                                 custom_mesh_scale: state
                                     .env
                                     .get("$custom_mesh_scale")
@@ -1086,6 +1356,7 @@ pub fn parse_wwmi_mod_folder(
                 &mut st,
                 &section_map,
                 &resources,
+                &remap_buf_to_id,
                 &mut vg_merges,
                 &mut draws,
                 &re_mesh,
@@ -1108,13 +1379,13 @@ pub fn parse_wwmi_mod_folder(
     }
 
     let mut all_dds = Vec::new();
-    let mut stack = vec![mod_root.to_path_buf()];
+    let mut stack = vec![active_root.clone()];
     while let Some(dir) = stack.pop() {
         if let Ok(rd) = fs::read_dir(&dir) {
             for ent in rd.flatten() {
                 let p = ent.path();
                 let rel_disabled = p
-                    .strip_prefix(mod_root)
+                    .strip_prefix(&active_root)
                     .ok()
                     .map(|r| {
                         r.components().any(|c| {
@@ -1158,7 +1429,7 @@ fn build_vg_to_skeleton_map(
     vg_merges: &[VgMerge],
     skeleton_dir: &Path,
     game_dir: Option<&Path>,
-) -> HashMap<usize, usize> {
+) -> (HashMap<usize, usize>, Vec<serde_json::Value>) {
     let num_bones = bones.len().max(1);
     let base_sections = base_bone_map
         .get("sections")
@@ -1171,6 +1442,7 @@ fn build_vg_to_skeleton_map(
         .any(|s| s.get("ue4_bone_map").is_some());
     let mut ue4_sections_by_first_idx: HashMap<i64, Vec<usize>> = HashMap::new();
     let mut ue4_sections_list: Vec<Vec<usize>> = Vec::new();
+    let mut matched_pak_secs: Vec<serde_json::Value> = Vec::new();
 
     if has_ue4_bmap {
         for s in &base_sections {
@@ -1195,53 +1467,149 @@ fn build_vg_to_skeleton_map(
                 ue4_sections_list.push(bm);
             }
         }
-    } else if let Some(gdir) = game_dir.filter(|d| d.is_dir()) {
-        if let Ok(cands) = discover_pak_characters(gdir, skeleton_dir, &[], None, &|_| {}) {
-            let hit = cands.into_iter().find(|c| {
-                c.char_id == base_char_id
-                    || (base_char_id == "yangyang" && c.char_id == "yangyang_fmodel")
-                    || (base_char_id == "rover_male" && c.char_id == "rover_male_fmodel")
-            });
-            if let Some(h) = hit {
+    }
+
+    let base_merge_score = if !has_ue4_bmap || vg_merges.is_empty() {
+        0usize
+    } else {
+        vg_merges
+            .iter()
+            .enumerate()
+            .filter(|&(ci, vm)| {
+                ue4_sections_by_first_idx
+                    .get(&vm.match_first_index)
+                    .map(|b| b.len() == vm.vg_count)
+                    .unwrap_or(false)
+                    || ue4_sections_list
+                        .get(ci)
+                        .map(|b| b.len() == vm.vg_count)
+                        .unwrap_or(false)
+            })
+            .count()
+    };
+
+    if (!has_ue4_bmap || (!vg_merges.is_empty() && base_merge_score < vg_merges.len()))
+        && game_dir.map(|d| d.is_dir()).unwrap_or(false)
+    {
+        let gdir = game_dir.unwrap();
+        let tools_dir = skeleton_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.join("tools"))
+            .filter(|d| d.is_dir());
+        let base_root = base_char_id.strip_suffix("_fmodel").unwrap_or(base_char_id);
+        let skin_pfx = format!("{base_root}_skin");
+        let fmodel_skin_pfx = format!("{base_root}_fmodel_skin");
+        if let Ok(cands) = discover_pak_characters(gdir, skeleton_dir, &[], tools_dir.as_deref(), &|_| {}) {
+            let matching_cands: Vec<_> = cands
+                .into_iter()
+                .filter(|c| {
+                    c.char_id == base_char_id
+                        || c.char_id == base_root
+                        || c.char_id == format!("{base_root}_fmodel")
+                        || c.char_id.starts_with(&skin_pfx)
+                        || c.char_id.starts_with(&fmodel_skin_pfx)
+                })
+                .collect();
+            if !matching_cands.is_empty() {
                 if let Ok(mut store) = KuroPakStore::new(
                     gdir,
                     skeleton_dir,
-                    None,
+                    tools_dir.as_deref(),
                     None,
                     false,
-                    ROLE_PREFIX,
+                    CHARACTER_PREFIX,
                     &|_| {},
                 ) {
-                    if let (Ok(ua), Ok(ue)) = (
-                        store.read_file(&format!("{}.uasset", h.vfs_path), 0, -1, &|_| {}),
-                        store.read_file(&format!("{}.uexp", h.vfs_path), 0, -1, &|_| {}),
-                    ) {
-                        if let Ok(sk) = parse_skeletal_mesh(&ua, &ue) {
-                            let base_name_to_idx: HashMap<&str, usize> = bones
-                                .iter()
-                                .enumerate()
-                                .map(|(i, b)| (b.name.as_str(), b.index.unwrap_or(i)))
-                                .collect();
-                            for sec in &sk.sections {
-                                if sec.disabled {
-                                    continue;
+                    let base_name_to_idx: HashMap<&str, usize> = bones
+                        .iter()
+                        .enumerate()
+                        .map(|(i, b)| (b.name.as_str(), b.index.unwrap_or(i)))
+                        .collect();
+                    let mut best_score = base_merge_score;
+                    let mut best_fi_bonus = 0usize;
+                    let mut best_by_fi: HashMap<i64, Vec<usize>> = HashMap::new();
+                    let mut best_list: Vec<Vec<usize>> = Vec::new();
+                    let mut best_secs: Vec<serde_json::Value> = Vec::new();
+
+                    for h in matching_cands {
+                        if let (Ok(ua), Ok(ue)) = (
+                            store.read_file(&format!("{}.uasset", h.vfs_path), 0, -1, &|_| {}),
+                            store.read_file(&format!("{}.uexp", h.vfs_path), 0, -1, &|_| {}),
+                        ) {
+                            if let Ok(sk) = parse_skeletal_mesh(&ua, &ue) {
+                                let mut cand_by_fi: HashMap<i64, Vec<usize>> = HashMap::new();
+                                let mut cand_list: Vec<Vec<usize>> = Vec::new();
+                                let mut cand_secs: Vec<serde_json::Value> = Vec::new();
+                                for sec in &sk.sections {
+                                    if sec.disabled {
+                                        continue;
+                                    }
+                                    let remapped: Vec<usize> = sec
+                                        .bone_map
+                                        .iter()
+                                        .map(|&bi| {
+                                            sk.bones
+                                                .get(bi as usize)
+                                                .and_then(|b| base_name_to_idx.get(b.name.as_str()))
+                                                .copied()
+                                                .unwrap_or(0)
+                                        })
+                                        .collect();
+                                    let idx = cand_secs.len();
+                                    let mat_name = sk
+                                        .materials
+                                        .get(sec.mat_idx)
+                                        .map(|m| m.name.as_str())
+                                        .unwrap_or("");
+                                    cand_by_fi.insert(sec.base_index as i64, remapped.clone());
+                                    cand_list.push(remapped);
+                                    cand_secs.push(serde_json::json!({
+                                        "section": idx,
+                                        "ue4_base_index": sec.base_index as i64,
+                                        "material": mat_name,
+                                        "kind": classify_primitive(mat_name, 0),
+                                    }));
                                 }
-                                let remapped: Vec<usize> = sec
-                                    .bone_map
-                                    .iter()
-                                    .map(|&bi| {
-                                        sk.bones
-                                            .get(bi as usize)
-                                            .and_then(|b| base_name_to_idx.get(b.name.as_str()))
-                                            .copied()
-                                            .unwrap_or(0)
-                                    })
-                                    .collect();
-                                ue4_sections_by_first_idx
-                                    .insert(sec.base_index as i64, remapped.clone());
-                                ue4_sections_list.push(remapped);
+                                let (score, fi_bonus) = if vg_merges.is_empty() {
+                                    (usize::from(!has_ue4_bmap), 0)
+                                } else {
+                                    let mut sc = 0usize;
+                                    let mut fb = 0usize;
+                                    for (ci, vm) in vg_merges.iter().enumerate() {
+                                        let exact_fi = cand_by_fi
+                                            .get(&vm.match_first_index)
+                                            .map(|b| b.len() == vm.vg_count)
+                                            .unwrap_or(false);
+                                        let exact_ci = cand_list
+                                            .get(ci)
+                                            .map(|b| b.len() == vm.vg_count)
+                                            .unwrap_or(false);
+                                        if exact_fi || exact_ci || cand_list.iter().any(|b| b.len() == vm.vg_count) {
+                                            sc += 1;
+                                        }
+                                        if exact_fi {
+                                            fb += 2;
+                                        } else if exact_ci {
+                                            fb += 1;
+                                        }
+                                    }
+                                    (sc, fb)
+                                };
+                                if score > best_score || (score == best_score && fi_bonus > best_fi_bonus) {
+                                    best_score = score;
+                                    best_fi_bonus = fi_bonus;
+                                    best_by_fi = cand_by_fi;
+                                    best_list = cand_list;
+                                    best_secs = cand_secs;
+                                }
                             }
                         }
+                    }
+                    if !best_list.is_empty() {
+                        ue4_sections_by_first_idx = best_by_fi;
+                        ue4_sections_list = best_list;
+                        matched_pak_secs = best_secs;
                     }
                 }
             }
@@ -1277,6 +1645,9 @@ fn build_vg_to_skeleton_map(
     for (ci, vm) in vg_merges.iter().enumerate() {
         let bm = ue4_sections_by_first_idx
             .get(&vm.match_first_index)
+            .filter(|c| c.len() == vm.vg_count)
+            .or_else(|| ue4_sections_list.get(ci).filter(|c| c.len() == vm.vg_count))
+            .or_else(|| ue4_sections_by_first_idx.get(&vm.match_first_index))
             .or_else(|| ue4_sections_list.iter().find(|c| c.len() == vm.vg_count))
             .or_else(|| ue4_sections_list.get(ci));
         if let Some(bm) = bm {
@@ -1289,7 +1660,7 @@ fn build_vg_to_skeleton_map(
     for b in 0..num_bones {
         vg_map.entry(b).or_insert(b);
     }
-    vg_map
+    (vg_map, matched_pak_secs)
 }
 
 struct TempDirGuard(Option<PathBuf>);
@@ -1406,7 +1777,7 @@ pub fn import_wwmi_mod(
     progress(&format!("解析 WWMI 外觀設定與網格緩衝區：{mod_label}…"));
     let parsed = parse_wwmi_mod_folder(&mod_root, var_overrides)?;
     let bufs = &parsed.buffers;
-    let vg_to_skel = build_vg_to_skeleton_map(
+    let (vg_to_skel, mut matched_pak_secs) = build_vg_to_skeleton_map(
         &base_char_id,
         &base_bone_map,
         &bones,
@@ -1563,13 +1934,31 @@ pub fn import_wwmi_mod(
         .join("meshes")
         .join(&base_char_id)
         .join("Textures");
-    let base_secs = base_bone_map
+    let raw_base_secs = base_bone_map
         .get("sections")
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
+    let base_secs: Vec<serde_json::Value> = if !matched_pak_secs.is_empty() {
+        for ps in &mut matched_pak_secs {
+            let p_kind = ps.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(src) = raw_base_secs.iter().find(|bs| {
+                let bk = bs.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                let bm = bs.get("material").and_then(|v| v.as_str()).unwrap_or("");
+                bk == p_kind || (!bk.is_empty() && bk == p_kind) || classify_primitive(bm, 0) == p_kind
+            }) {
+                if let Some(tex) = src.get("textures") {
+                    ps["textures"] = tex.clone();
+                }
+            }
+        }
+        matched_pak_secs
+    } else {
+        raw_base_secs
+    };
     let mut base_sec_by_mfi: HashMap<i64, serde_json::Value> = HashMap::new();
-    for bs in &base_secs {
+    let mut base_sec_by_comp: HashMap<i32, serde_json::Value> = HashMap::new();
+    for (bi, bs) in base_secs.iter().enumerate() {
         let key = bs
             .get("ue4_base_index")
             .or_else(|| bs.get("first_index"))
@@ -1578,6 +1967,12 @@ pub fn import_wwmi_mod(
         if key >= 0 {
             base_sec_by_mfi.insert(key, bs.clone());
         }
+        let sec_num = bs
+            .get("section")
+            .and_then(|v| v.as_i64())
+            .map(|v| v as i32)
+            .unwrap_or(bi as i32);
+        base_sec_by_comp.insert(sec_num, bs.clone());
     }
 
     let tex_dir = skeleton_dir.join("meshes").join(&char_id).join("Textures");
@@ -1707,13 +2102,17 @@ pub fn import_wwmi_mod(
                     w_row[..w_cnt].to_vec(),
                 )
             } else if let Some(ref fm) = fwd_map {
-                if fm.len() >= (d.blend_remap_id + 1) * 512 {
-                    let rid_off = d.blend_remap_id * 512;
-                    let ids = blend_j[v]
-                        .iter()
-                        .map(|&j| fm[rid_off + j.min(511)])
-                        .collect();
-                    (ids, w_row.clone())
+                if let Some(rid) = d.blend_remap_id {
+                    if fm.len() >= (rid + 1) * 512 {
+                        let rid_off = rid * 512;
+                        let ids = blend_j[v]
+                            .iter()
+                            .map(|&j| fm[rid_off + j.min(511)])
+                            .collect();
+                        (ids, w_row.clone())
+                    } else {
+                        (blend_j[v].clone(), w_row.clone())
+                    }
                 } else {
                     (blend_j[v].clone(), w_row.clone())
                 }
@@ -1749,7 +2148,16 @@ pub fn import_wwmi_mod(
             b16_bytes.extend_from_slice(&[0u8; 4]);
         }
 
+        let label_comp = re_comp
+            .captures(&d.mesh_label)
+            .or_else(|| re_comp.captures(&d.section_name))
+            .and_then(|caps| caps[1].parse::<i32>().ok());
         let mut base_sec = base_sec_by_mfi.get(&d.match_first_index).cloned();
+        if base_sec.is_none() {
+            if let Some(ci) = label_comp {
+                base_sec = base_sec_by_comp.get(&ci).cloned();
+            }
+        }
         if base_sec.is_none() && d.match_first_index < 0 {
             base_sec = base_secs.get(di).cloned();
         }
@@ -1764,9 +2172,10 @@ pub fn import_wwmi_mod(
             format!("Part{di}")
         };
         let label_low = label.to_ascii_lowercase();
-        let mut kind: &'static str = if ["bang", "hair", "face", "eye", "alpha"]
-            .iter()
-            .any(|k| label_low.contains(k))
+        let mut kind: &'static str = if !d.mesh_label.is_empty()
+            && ["bang", "hair", "face", "eye", "alpha", "body", "cloth", "up", "down", "skirt"]
+                .iter()
+                .any(|k| label_low.contains(k))
         {
             classify_primitive(&label, 0)
         } else if let Some(ref bs) = base_sec {
@@ -1781,7 +2190,14 @@ pub fn import_wwmi_mod(
                 "alpha" => "alpha",
                 "star" => "star",
                 "hidden" => "hidden",
-                _ => classify_primitive(&label, 0),
+                _ => {
+                    let src_name = if !d.mesh_label.is_empty() {
+                        label.as_str()
+                    } else {
+                        bs.get("material").and_then(|v| v.as_str()).unwrap_or(&label)
+                    };
+                    classify_primitive(src_name, 0)
+                }
             }
         } else {
             classify_primitive(&label, 0)
@@ -1808,21 +2224,42 @@ pub fn import_wwmi_mod(
             .and_then(|bs| bs.get("section").and_then(|v| v.as_i64()))
             .map(|v| v as i32)
             .unwrap_or(-1);
-        if let Some(caps) = re_comp.captures(&label) {
-            if let Ok(ci) = caps[1].parse::<i32>() {
-                comp_idx = ci;
-            }
+        if let Some(ci) = label_comp {
+            comp_idx = ci;
         }
         if comp_idx >= 0 {
-            let pat = Regex::new(&format!(r"(?i)(?:components?|part)[\s_\-]*0*{comp_idx}(?:\D|$)"))
-                .unwrap();
+            let mut comp_cands: Vec<(usize, u8, u8, u64, &PathBuf)> = Vec::new();
             for p_dds in &parsed.all_dds {
                 let stem = p_dds.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                if pat.is_match(stem) {
-                    let role = classify_dds_role(p_dds, stem, kind, "");
-                    if !role_dds.contains_key(role) {
-                        role_dds.insert(role.to_string(), stage_dds(p_dds)?);
+                if let Some(list) = dds_component_indices(stem) {
+                    if list.contains(&comp_idx) {
+                        let hdr = inspect_dds_header(p_dds);
+                        let is_srgb = hdr.as_ref().map(|h| h.is_srgb).unwrap_or(false);
+                        let is_small_lut = u8::from(
+                            hdr.as_ref()
+                                .map(|h| h.dxgi_format == 78 && h.width <= 512)
+                                .unwrap_or(false),
+                        );
+                        let area = hdr
+                            .as_ref()
+                            .map(|h| (h.width as u64) * (h.height as u64))
+                            .unwrap_or(0);
+                        comp_cands.push((list.len(), is_small_lut, u8::from(!is_srgb), area, p_dds));
                     }
+                }
+            }
+            comp_cands.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| b.3.cmp(&a.3))
+                    .then_with(|| a.4.cmp(b.4))
+            });
+            for (_, _, _, _, p_dds) in comp_cands {
+                let stem = p_dds.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                let role = classify_dds_role(p_dds, stem, kind, "");
+                if !role_dds.contains_key(role) {
+                    role_dds.insert(role.to_string(), stage_dds(p_dds)?);
                 }
             }
         }
@@ -2011,7 +2448,8 @@ pub fn import_host_from_wwmi_mod(
     let mut vb0_hash = String::new();
     let mut cb_hash = "f02baf77".to_string();
     let re_comp_sec = Regex::new(r"(?i)^\[TextureOverride(?:Component\d+|ShapeKey.*)\]").unwrap();
-    for ini_p in find_mod_ini_files(&mod_root) {
+    let (_, primary_inis) = select_active_mod_root_and_inis(&mod_root);
+    for ini_p in primary_inis {
         let txt = String::from_utf8_lossy(&fs::read(&ini_p)?).into_owned();
         let mut cur_sec = String::new();
         for line in txt.lines() {
@@ -2082,4 +2520,95 @@ pub fn import_host_from_wwmi_mod(
     hosts_doc["hosts"][&host_id] = entry.clone();
     crate::bake::write_atomic(&hosts_path, serde_json::to_string_pretty(&hosts_doc)?.as_bytes())?;
     Ok(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_modern_wwmi_ini_conditions_and_dds_component_indices() {
+        assert_eq!(dds_component_indices("Components-0-2-6 t=deadbeef.dds"), Some(vec![0, 2, 6]));
+        assert_eq!(dds_component_indices("Component3Diffuse.dds"), Some(vec![3]));
+
+        let tmp = std::env::temp_dir().join(format!("wai_wwmi_ini_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let meshes = tmp.join("Meshes");
+        let textures = tmp.join("Textures");
+        fs::create_dir_all(&meshes).unwrap();
+        fs::create_dir_all(&textures).unwrap();
+
+        fs::write(meshes.join("Position.buf"), vec![0u8; 3 * 12]).unwrap();
+        fs::write(meshes.join("Blend.buf"), vec![0u8; 3 * 8]).unwrap();
+        fs::write(meshes.join("Vector.buf"), vec![0u8; 3 * 8]).unwrap();
+        fs::write(meshes.join("TexCoord.buf"), vec![0u8; 3 * 8]).unwrap();
+        fs::write(meshes.join("Index.buf"), vec![0u8; 3 * 2]).unwrap();
+
+        let ini = r#"
+[Constants]
+global $mod_enabled = 0
+global $state_id = 0
+global $dress = 1
+global $bra = 0
+
+[ResourcePositionBuffer]
+type = Buffer
+stride = 12
+filename = Meshes\Position.buf
+
+[ResourceBlendBuffer]
+type = Buffer
+stride = 8
+filename = Meshes\Blend.buf
+
+[ResourceVectorBuffer]
+type = Buffer
+stride = 8
+filename = Meshes\Vector.buf
+
+[ResourceTexCoordBuffer]
+type = Buffer
+stride = 8
+filename = Meshes\TexCoord.buf
+
+[ResourceIndexBuffer]
+type = Buffer
+format = DXGI_FORMAT_R16_UINT
+filename = Meshes\Index.buf
+
+[ResourceShapeKeyCBRW]
+type = RWBuffer
+
+[ResourceBlendBufferOverride]
+type = Buffer
+stride = 8
+filename = Meshes\Blend.buf
+
+[TextureOverrideComponent0]
+hash = deadbeef
+match_first_index = 0
+match_index_count = 3
+ib = ResourceIndexBuffer
+if $mod_enabled
+  if ResourceBlendBuffer !== null && $\WWMIv1\enable_ib_callbacks == 1
+    if $dress == 1
+      drawindexed = 3, 0, 0
+    endif
+    if $bra == 1
+      drawindexed = 3, 0, 0
+    endif
+  endif
+endif
+
+[CustomShaderSkeletonOverride0]
+vb0 = ResourceBlendBufferOverride
+"#;
+        fs::write(tmp.join("mod.ini"), ini).unwrap();
+
+        let parsed = parse_wwmi_mod_folder(&tmp, None).expect("modern WWMI ini should parse");
+        assert_eq!(parsed.draws.len(), 1, "only $dress == 1 draw should be active");
+        assert_eq!(parsed.draws[0].index_count, 3);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

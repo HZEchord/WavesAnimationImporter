@@ -465,11 +465,26 @@ pub fn load_characters(
         .collect()
 }
 
+fn strip_motion_prefix(raw: &str) -> &str {
+    let s = raw.trim();
+    for pfx in ["clip:", "file:", "reuse:"] {
+        if let Some(rest) = s.strip_prefix(pfx) {
+            return rest.trim();
+        }
+    }
+    s
+}
+
+fn strip_verbatim_prefix(raw: &str) -> String {
+    raw.strip_prefix(r"\\?\").unwrap_or(raw).to_string()
+}
+
 pub fn normalize_bgm_key(name: &str) -> String {
-    Path::new(name.trim())
+    let cleaned = strip_motion_prefix(name);
+    Path::new(cleaned)
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or(name.trim())
+        .unwrap_or(cleaned)
         .to_ascii_lowercase()
 }
 
@@ -501,6 +516,19 @@ pub fn find_matching_bgm(source_name: &str, dirs: &[PathBuf]) -> Option<PathBuf>
     for dir in dirs {
         if dir.is_dir() && !search.iter().any(|d| d == dir) {
             search.push(dir.clone());
+            if let Ok(rd) = fs::read_dir(dir) {
+                let mut subdirs: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|d| d.is_dir())
+                    .collect();
+                subdirs.sort();
+                for sub in subdirs {
+                    if !search.iter().any(|d| d == &sub) {
+                        search.push(sub);
+                    }
+                }
+            }
         }
     }
 
@@ -1224,6 +1252,27 @@ impl Library {
         host_id: Option<&str>,
         progress: &dyn Fn(&str),
     ) -> Result<BundleSummary> {
+        self.import_wwmi_mod_character_with_vars(
+            source_path,
+            base_character,
+            char_id,
+            display_name,
+            host_id,
+            None,
+            progress,
+        )
+    }
+
+    pub fn import_wwmi_mod_character_with_vars(
+        &mut self,
+        source_path: &Path,
+        base_character: Option<&str>,
+        char_id: Option<&str>,
+        display_name: Option<&str>,
+        host_id: Option<&str>,
+        var_overrides: Option<&HashMap<String, f64>>,
+        progress: &dyn Fn(&str),
+    ) -> Result<BundleSummary> {
         let eff_base = match base_character.filter(|s| !s.trim().is_empty()) {
             Some(b) => b.to_string(),
             None => guess_base_character(source_path, &self.characters),
@@ -1238,7 +1287,7 @@ impl Library {
             display_name,
             host_id,
             gdir.as_deref(),
-            None,
+            var_overrides,
             progress,
         )?;
         self.reload_characters();
@@ -2087,27 +2136,71 @@ impl Library {
                 return None;
             }
             if !mapped.is_empty() && Path::new(mapped).is_file() {
-                return Some(mapped.clone());
+                return Some(strip_verbatim_prefix(mapped));
             }
         }
-        find_matching_bgm(source, &self.motion_dirs()).map(|p| p.to_string_lossy().into_owned())
+        find_matching_bgm(strip_motion_prefix(source), &self.motion_dirs())
+            .map(|p| strip_verbatim_prefix(&p.to_string_lossy()))
+    }
+
+    pub fn bgm_for_clip_or_source(&self, clip_id: &str, source: &str) -> Option<String> {
+        let clean_id = strip_motion_prefix(clip_id);
+        let id_key = normalize_bgm_key(clean_id);
+        if !id_key.is_empty() {
+            if let Some(mapped) = self.settings.bgm_map.get(&id_key) {
+                if mapped == "__none__" {
+                    return None;
+                }
+                if !mapped.is_empty() && Path::new(mapped).is_file() {
+                    return Some(strip_verbatim_prefix(mapped));
+                }
+            }
+        }
+        if !source.trim().is_empty() {
+            if let Some(hit) = self.bgm_for_source(source) {
+                return Some(hit);
+            }
+        }
+        if !clean_id.is_empty() {
+            if let Ok(entry) = self.get_entry(clean_id) {
+                let src = if entry.source.is_empty() {
+                    entry.name.as_str()
+                } else {
+                    entry.source.as_str()
+                };
+                if !src.is_empty() {
+                    return self.bgm_for_source(src);
+                }
+            }
+        }
+        None
     }
 
     pub fn set_bgm_for_source(&mut self, source: &str, audio_path: Option<&str>) -> Result<()> {
-        let key = normalize_bgm_key(source);
+        let clean_src = strip_motion_prefix(source);
+        let key = normalize_bgm_key(clean_src);
         if key.is_empty() {
             return Ok(());
         }
-        match audio_path.filter(|s| !s.trim().is_empty()) {
-            None => {
-                self.settings.bgm_map.insert(key, "__none__".to_string());
-            }
+        let val = match audio_path.filter(|s| !s.trim().is_empty()) {
+            None => "__none__".to_string(),
             Some(p) => {
                 let resolved = fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
-                self.settings
-                    .bgm_map
-                    .insert(key, resolved.to_string_lossy().into_owned());
+                strip_verbatim_prefix(&resolved.to_string_lossy())
             }
+        };
+        self.settings.bgm_map.insert(key.clone(), val.clone());
+        // 若前端傳入的是 clip_id（例如自動轉檔後選單值），同步綁定到 entry.source 與 entry.name 方便跨槽位共用
+        let aliases: Vec<String> = self
+            .get_entry(clean_src)
+            .ok()
+            .into_iter()
+            .flat_map(|entry| [entry.id.clone(), entry.source.clone(), entry.name.clone()])
+            .map(|a| normalize_bgm_key(&a))
+            .filter(|ak| !ak.is_empty() && ak != &key)
+            .collect();
+        for ak in aliases {
+            self.settings.bgm_map.insert(ak, val.clone());
         }
         self.save()
     }
@@ -2141,7 +2234,7 @@ impl Library {
                 } else {
                     entry.source.as_str()
                 };
-                if let Some(bgm) = self.bgm_for_source(src) {
+                if let Some(bgm) = self.bgm_for_clip_or_source(clip_id, src) {
                     return (Some(bgm), entry.loop_anim);
                 }
             }
@@ -3033,5 +3126,57 @@ mod import_sanitize_tests {
         assert_eq!(source_file_name_only("dance.vmd"), "dance.vmd");
         assert_eq!(source_file_name_only(r"..\.."), "");
         assert_eq!(source_file_name_only(""), "");
+    }
+
+    #[test]
+    fn bgm_binding_by_clip_id_resolves_for_slot_and_source() {
+        let tmp = std::env::temp_dir().join(format!("wai_bgm_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("motions")).unwrap();
+        let wav = tmp.join("motions").join("Welcome - Blowjob.wav");
+        fs::write(&wav, b"RIFF....WAVEfmt ").unwrap();
+
+        let mut lib = Library::open(Some(&tmp), Some(&tmp.join("userdata"))).unwrap();
+        let clip_id = "ce81ca1427".to_string();
+        let src_name = "Welcome - Blowjob V2 - Izumi.vmd".to_string();
+        lib.index.clips.push(ClipEntry {
+            id: clip_id.clone(),
+            name: "Welcome - Blowjob V2 - Izumi".to_string(),
+            character: "daniya".to_string(),
+            kind: "VMD".to_string(),
+            source: src_name.clone(),
+            frames: 100,
+            fps: 30.0,
+            duration: 3.33,
+            loop_anim: true,
+            in_place: false,
+            paired_1to1: false,
+            detail: String::new(),
+            imported: String::new(),
+            trim: None,
+            extra: BTreeMap::new(),
+        });
+        lib.settings.character = "rover_male".to_string();
+        lib.settings.partners.insert(
+            "rover_male".to_string(),
+            vec![PartnerConfigEntry {
+                character: "daniya".to_string(),
+                ..PartnerConfigEntry::default()
+            }],
+        );
+        lib.settings.slots.insert(
+            "daniya".to_string(),
+            BTreeMap::from([("1".to_string(), clip_id.clone())]),
+        );
+        lib.set_bgm_for_source(&format!("clip:{clip_id}"), Some(&wav.to_string_lossy()))
+            .unwrap();
+
+        let (found_slot, _) = lib.bgm_for_slot("rover_male", 1);
+        assert!(found_slot.as_deref().unwrap_or("").ends_with("Welcome - Blowjob.wav"));
+        assert!(!found_slot.as_deref().unwrap_or("").starts_with(r"\\?\"));
+        assert_eq!(lib.bgm_for_source(&src_name), found_slot);
+        assert_eq!(lib.bgm_for_clip_or_source(&clip_id, ""), found_slot);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
