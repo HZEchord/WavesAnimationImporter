@@ -27,6 +27,11 @@ $ReadmeText = @'
 鳴潮動畫匯入器 (WavesAnimationImporter) v__VERSION__ 完整使用手冊
 ==================================================================
 
+本專案目前仍在早期開發階段，功能還在持續調整。
+使用時如果遇到不穩定或顯示異常，多半是我們正在改進的地方，還請多多包涵。
+歡迎附上診斷 Log 回報，修正可能需要一些時間，感謝您的耐心與支持。
+圖文教學：https://github.com/HZEchord/WavesAnimationImporter/blob/main/docs/新手教學.md
+
 【一、安全架構與基本需求】
 1. 純原生單一執行檔（Rust + Windows WebView2），免安裝 Python、PySide6 或 Blender 4.2，雙擊「WavesAnimationImporter.exe」即可啟動。
 2. 純 WWMI 著色器架構（零風險）：本工具只產生 WWMI (3DMigoto) 模組檔案並寫入 `WWMI\Mods\WuWaBodyAnim\`，不讀寫遊戲行程記憶體、不注入遊戲 DLL、不修改遊戲本體檔案，也不送出模擬按鍵。

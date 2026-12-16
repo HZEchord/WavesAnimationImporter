@@ -29,7 +29,8 @@ use crate::pak_reader::{
 use crate::retarget::{leg_height_scale, retarget, MotionSource, RetargetOptions};
 use crate::skeleton::{Clip, SectionDef, Skeleton, FORMAT_NAME};
 use crate::vmd::VmdMotion;
-use crate::wwmi_mod_import::{guess_base_character, import_host_from_wwmi_mod, import_wwmi_mod};
+use crate::wwmi_base::PakSource;
+use crate::wwmi_mod_import::{import_host_from_wwmi_mod, import_wwmi_mod};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -476,6 +477,13 @@ fn strip_motion_prefix(raw: &str) -> &str {
 }
 
 fn strip_verbatim_prefix(raw: &str) -> String {
+    // `\\?\UNC\server\share` is the long form of `\\server\share`. Versions 1.2.5 and 1.2.6
+    // saved it without the prefix, so that form is repaired too.
+    for unc in [r"\\?\UNC\", r"UNC\"] {
+        if let Some(rest) = raw.strip_prefix(unc) {
+            return format!(r"\\{rest}");
+        }
+    }
     raw.strip_prefix(r"\\?\").unwrap_or(raw).to_string()
 }
 
@@ -1243,6 +1251,15 @@ impl Library {
         })
     }
 
+    /// The game's files, when the game can be found.
+    pub fn pak_source(&self) -> Option<PakSource> {
+        Some(PakSource {
+            game_dir: self.resolved_game_dir()?,
+            tools_dir: Some(self.app_root.join("tools")),
+            user_keys: Some(self.user_keys_path()),
+        })
+    }
+
     pub fn import_wwmi_mod_character(
         &mut self,
         source_path: &Path,
@@ -1273,20 +1290,17 @@ impl Library {
         var_overrides: Option<&HashMap<String, f64>>,
         progress: &dyn Fn(&str),
     ) -> Result<BundleSummary> {
-        let eff_base = match base_character.filter(|s| !s.trim().is_empty()) {
-            Some(b) => b.to_string(),
-            None => guess_base_character(source_path, &self.characters),
-        };
-        self.ensure_writable_skeleton_seed(Some(&eff_base))?;
-        let gdir = self.resolved_game_dir();
+        let base = base_character.map(str::trim).filter(|s| !s.is_empty());
+        self.ensure_writable_skeleton_seed(base)?;
+        let pak = self.pak_source();
         let s = import_wwmi_mod(
             source_path,
-            Some(&eff_base),
+            base,
             &self.skeletons_write_dir,
             char_id,
             display_name,
             host_id,
-            gdir.as_deref(),
+            pak.as_ref(),
             var_overrides,
             progress,
         )?;
@@ -3176,6 +3190,11 @@ mod import_sanitize_tests {
         assert!(!found_slot.as_deref().unwrap_or("").starts_with(r"\\?\"));
         assert_eq!(lib.bgm_for_source(&src_name), found_slot);
         assert_eq!(lib.bgm_for_clip_or_source(&clip_id, ""), found_slot);
+
+        // network drives
+        assert_eq!(strip_verbatim_prefix(r"\\?\UNC\nas\music\a.wav"), r"\\nas\music\a.wav");
+        assert_eq!(strip_verbatim_prefix(r"UNC\nas\music\a.wav"), r"\\nas\music\a.wav");
+        assert_eq!(strip_verbatim_prefix(r"\\?\D:\a.wav"), r"D:\a.wav");
 
         let _ = fs::remove_dir_all(&tmp);
     }

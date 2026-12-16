@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
-<title>鳴潮動畫匯入器 1.2.6</title>
+<title>鳴潮動畫匯入器 1.2.7</title>
 <link rel="icon" type="image/png" href="/icon.png" />
 <style>
   :root {
@@ -260,7 +260,7 @@
       <img src="/icon.png" alt="WAI" style="width:40px;height:40px;border-radius:9px;flex-shrink:0" />
       <div style="min-width:0">
         <div class="brand-logo" style="font-size:24px;line-height:1">WAI</div>
-        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter<br>v1.2.6</div>
+        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter<br>v1.2.7</div>
       </div>
     </div>
     <div class="row" id="langSwitch" style="gap:4px;margin-bottom:8px">
@@ -1979,12 +1979,16 @@ async function openWwmiModModal(opts = {}) {
   const charOpts = (APP.characters || []).map(c => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.id)})</option>`).join('');
   const hostOpts = (APP.hosts || []).map(h => `<option value="${esc(h.id)}">${esc(h.name)}</option>`).join('');
   showModal('匯入外部 WWMI 外觀 Mod', `
+    <div class="card" style="border-color:#8a3b3b;background:#2a1719;color:#ffc9c9;line-height:1.55;padding:8px 11px">
+      <b>匯入官方以外的社群模型，目前仍有貼圖錯誤的風險。</b><br>
+      <span>想要穩定的效果，請用「從遊戲直讀角色」匯入官方角色。</span>
+    </div>
     <div class="row">
       <input type="text" id="wmSource" class="grow" placeholder="選擇 WWMI Mod .zip 或資料夾…" />
       <button id="btnWmPickZip">選 .zip…</button>
       <button id="btnWmPickDir">選資料夾…</button>
     </div>
-    <div class="row"><span style="width:95px">基底骨架：</span><select id="wmBase" class="grow">${charOpts}</select></div>
+    <div class="row"><span style="width:95px">基底骨架：</span><select id="wmBase" class="grow"><option value="">自動辨識（建議）</option>${charOpts}</select></div>
     <div class="row"><span style="width:95px">顯示名稱：</span><input type="text" id="wmName" class="grow" placeholder="留空自動命名" /></div>
     <div class="row"><span style="width:95px">英文代號：</span><input type="text" id="wmId" class="grow" placeholder="小寫英數字底線（留空自動產生）" /></div>
     <div class="row"><span style="width:95px">替換宿主：</span><select id="wmHost" class="grow">${hostOpts}</select></div>
@@ -2002,8 +2006,10 @@ async function openWwmiModModal(opts = {}) {
       const char_id = document.getElementById('wmId').value;
       const host = document.getElementById('wmHost').value;
       const vars = {};
+      // Only what was changed here: everything else keeps the default of the mod.
       document.querySelectorAll('#wmToggles [data-var]').forEach(el => {
-        vars[el.dataset.var] = el.tagName === 'SELECT' ? Number(el.value) : (el.checked ? 1 : 0);
+        const value = el.tagName === 'SELECT' ? Number(el.value) : (el.checked ? 1 : 0);
+        if (value !== Number(el.dataset.default)) vars[el.dataset.var] = value;
       });
       const prevPartners = DRAFT_PARTNERS.map(p => p ? { ...p } : null);
       const prevHostMotion = DRAFT_HOST_MOTION;
@@ -2048,10 +2054,8 @@ async function openWwmiModModal(opts = {}) {
       const guess = await POST('guess-base-char', { source: srcPath });
       const wmBase = document.getElementById('wmBase');
       if (!wmBase || !wmBase.isConnected) return;
-      if (guess.base_character && [...wmBase.options].some(o => o.value === guess.base_character)) {
-        wmBase.value = guess.base_character;
-        if (!forHost) syncHostFromBase(guess.base_character);
-      }
+      // The import itself recognises the character from the model; the name only suggests a host.
+      if (guess.base_character && !forHost) syncHostFromBase(guess.base_character);
       const toggles = Array.isArray(guess.toggles) ? guess.toggles : [];
       const wrap = document.getElementById('wmTogglesWrap');
       const box = document.getElementById('wmToggles');
@@ -2060,12 +2064,14 @@ async function openWwmiModModal(opts = {}) {
       for (const t of toggles) {
         const lbl = document.createElement('label');
         lbl.className = 'chk';
-        if (Array.isArray(t.values) && t.values.length > 2) {
+        const values = Array.isArray(t.values) ? t.values.map(Number) : [0, 1];
+        if (values.length !== 2 || !values.includes(0) || !values.includes(1)) {
           const sp = document.createElement('span');
           sp.textContent = String(t.name || '').replace(/^\$/, '') + ':';
           const sel = document.createElement('select');
           sel.dataset.var = t.name;
-          for (const v of t.values) {
+          sel.dataset.default = t.default;
+          for (const v of values) {
             const opt = new Option(String(v), String(v));
             if (Number(v) === Number(t.default)) opt.selected = true;
             sel.add(opt);
@@ -2076,6 +2082,7 @@ async function openWwmiModModal(opts = {}) {
           const chk = document.createElement('input');
           chk.type = 'checkbox';
           chk.dataset.var = t.name;
+          chk.dataset.default = t.default;
           chk.checked = Number(t.default) !== 0;
           const sp = document.createElement('span');
           sp.textContent = String(t.name || '').replace(/^\$/, '');
@@ -2090,11 +2097,9 @@ async function openWwmiModModal(opts = {}) {
   if (forHost) {
     const curChar = (APP.characters || []).find(c => c.id === APP.settings.character);
     const basePref = curChar?.base_character || APP.settings.character;
-    const wmBase = document.getElementById('wmBase');
-    if ([...wmBase.options].some(o => o.value === basePref)) wmBase.value = basePref;
-    syncHostFromBase(wmBase.value);
+    syncHostFromBase(basePref);
   }
-  document.getElementById('wmBase').onchange = (e) => { if (!forHost) syncHostFromBase(e.target.value); };
+  document.getElementById('wmBase').onchange = (e) => { if (!forHost && e.target.value) syncHostFromBase(e.target.value); };
   document.getElementById('wmSource').onchange = (e) => probeWwmiSource(e.target.value.trim());
   document.getElementById('btnWmPickZip').onclick = async () => {
     const r = await POST('pick-file', { kind: 'wwmi_mod_zip' });

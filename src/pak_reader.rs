@@ -3238,6 +3238,39 @@ fn resolve_store_material_textures(
     Ok((blend_mode, is_empty_material, found))
 }
 
+/// The slots a material fills (role to texture) and every texture it binds at all.
+pub(crate) fn material_texture_usage(
+    store: &mut dyn AssetStore,
+    model_dir_vfs: &str,
+    mat: &ParsedMaterial,
+    progress: &dyn Fn(&str),
+) -> Result<(HashMap<String, String>, Vec<String>)> {
+    let (_, _, roles) = resolve_store_material_textures(store, model_dir_vfs, mat, progress)?;
+    let mut start = if mat.package.is_empty() {
+        format!("{model_dir_vfs}/{}", mat.name)
+    } else {
+        mat.package.clone()
+    };
+    if !store.has_file(&format!("{start}.uasset")) {
+        start = format!("{model_dir_vfs}/{}", mat.name);
+    }
+    let mut all: Vec<String> = Vec::new();
+    for vfs in [start.clone(), format!("{start}_OL")] {
+        let (_, _, params) = load_material_chain(store, &vfs, model_dir_vfs, progress)?;
+        for t in params.into_values().filter(|t| !t.name.is_empty()) {
+            for cand in [t.package, format!("{model_dir_vfs}/{}", t.name)] {
+                if !cand.is_empty() && store.has_file(&format!("{cand}.uasset")) {
+                    all.push(cand);
+                    break;
+                }
+            }
+        }
+    }
+    all.sort();
+    all.dedup();
+    Ok((roles, all))
+}
+
 pub fn import_character_from_store(
     store: &mut dyn AssetStore,
     vfs_model_no_ext: &str,

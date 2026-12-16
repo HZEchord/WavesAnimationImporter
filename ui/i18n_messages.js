@@ -312,4 +312,13 @@ VMD 骨骼關鍵幀數量不合理¦The VMD has an implausible number of bone ke
 {0} 的關鍵幀含無效數值¦The keyframes of {0} contain invalid values¦{0} のキーフレームに無効な数値があります
 VMD 內沒有可用的身體骨骼動作（可能是鏡頭或表情檔）¦The VMD has no usable body motion (it may be a camera or facial file)¦VMD に使える体のモーションがありません（カメラや表情のファイルかもしれません）
 動作過長：{0} 幀，上限 {1}¦Motion too long: {0} frames, limit {1}¦モーションが長すぎます：{0} フレーム（上限 {1}）
+自動辨識（建議）¦Detect automatically (recommended)¦自動判別（推奨）
+正在比對遊戲模型，辨認這個外觀屬於哪位角色…¦Comparing with the game's models to find the character this mod is for…¦ゲームのモデルと照合し、どのキャラの外見かを調べています…
+辨認結果：這個外觀屬於「{0}」¦This mod was made for {0}¦この外見は「{0}」用です
+先從遊戲讀入「{0}」作為基底…¦Reading {0} from the game as the base…¦ベースとして「{0}」をゲームから読み込んでいます…
+正在分析外觀 Mod 的貼圖…¦Analysing the textures of the mod…¦外見 Mod のテクスチャを解析しています…
+無法辨認這個外觀 Mod 屬於哪位角色。¦Could not tell which character this appearance mod is for.¦この外見 Mod がどのキャラ用か判別できませんでした。
+請先用「從遊戲直讀角色」匯入那位角色，再於「基底骨架」選擇它。¦Import that character with "Import from Game" first, then choose it as the base skeleton.¦先に「ゲームから読込」でそのキャラを読み込み、「ベース骨格」で選択してください。
+匯入官方以外的社群模型，目前仍有貼圖錯誤的風險。¦Community models, as opposed to official ones, may still show wrong textures.¦公式以外のコミュニティ製モデルは、現在もテクスチャが崩れる可能性があります。
+想要穩定的效果，請用「從遊戲直讀角色」匯入官方角色。¦For reliable results, import official characters with "Import from Game".¦安定した結果を求める場合は「ゲームから読込」で公式キャラを読み込んでください。
 `);

@@ -1,16 +1,22 @@
 use crate::deps::safe_extract;
 use crate::fmodel_char::{
     classify_primitive, compact_primitive_bones, compute_rgba_dhash, decode_dds_rgba8,
-    write_character_bundle, BundleSummary, CharacterEntry, CharactersFile, PrimCloud,
+    write_character_bundle, write_dds_bc3, write_dds_rgba8, BundleSummary, CharacterEntry, CharactersFile, PrimCloud,
     KNOWN_FMODEL_NAMES,
 };
 use crate::pak_reader::{
-    discover_pak_characters, parse_skeletal_mesh, AssetStore, KuroPakStore, CHARACTER_PREFIX,
+    discover_store_characters, import_character_from_store, parse_skeletal_mesh, AssetStore,
+    KuroPakStore,
 };
 use crate::skeleton::{BoneJson, SectionDef};
+use crate::wwmi_base::{
+    find_base_in_game, plan_textures, read_mod_components, GameTextures, ModTexture, PakSource,
+    TexturePlan, Thumb,
+};
 use anyhow::{bail, Context, Result};
+use rayon::prelude::*;
 use regex::Regex;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -148,6 +154,7 @@ struct DdsProbe {
     is_zero_alpha_gray_id: bool,
     is_zero_alpha_color_mask: bool,
     dhash: Option<u64>,
+    thumb: Option<Thumb>,
 }
 
 fn probe_dds(path: &Path) -> Option<DdsProbe> {
@@ -240,6 +247,7 @@ fn probe_dds(path: &Path) -> Option<DdsProbe> {
             is_zero_alpha_gray_id,
             is_zero_alpha_color_mask,
             dhash,
+            thumb: Thumb::new(&dec.rgba, dec.width as usize, dec.height as usize),
         });
     }
 
@@ -255,6 +263,7 @@ fn probe_dds(path: &Path) -> Option<DdsProbe> {
         is_zero_alpha_gray_id: false,
         is_zero_alpha_color_mask: false,
         dhash: None,
+        thumb: None,
     })
 }
 
@@ -314,15 +323,17 @@ fn classify_dds_probe(
     }
 
     if let Some(p) = probe {
-        if (p.height > 0 && p.height <= 64 && p.width >= 128)
-            || (p.width == 512 && p.height == 512 && p.dxgi == 78)
-        {
+        if p.height > 0 && p.height <= 64 && p.width >= 128 {
             return "skin";
+        }
+        // A lighting texture shared by all characters.
+        if p.width == 512 && p.height == 512 && p.dxgi == 78 {
+            return "shared";
         }
         if p.dxgi == 61 || p.dxgi == 80 || p.is_zero_alpha_gray_id {
             return "region_id";
         }
-        if p.dxgi == 28 && !p.is_srgb && p.width >= 1024 && p.height >= 1024 {
+        if matches!(p.dxgi, 28 | 87) && !p.is_srgb && p.width >= 1024 && p.height >= 1024 {
             return if matches!(comp_kind, "face" | "eye") {
                 "hair_mask"
             } else {
@@ -429,10 +440,9 @@ fn tokenize_cond(expr: &str) -> Vec<Tok> {
             continue;
         }
         if i + 2 < bytes.len() {
-            let three = &expr[i..i + 3];
-            let matched3 = match three {
-                "===" => Some(Tok::Eq),
-                "!==" => Some(Tok::Ne),
+            let matched3 = match &bytes[i..i + 3] {
+                b"===" => Some(Tok::Eq),
+                b"!==" => Some(Tok::Ne),
                 _ => None,
             };
             if let Some(t) = matched3 {
@@ -442,14 +452,13 @@ fn tokenize_cond(expr: &str) -> Vec<Tok> {
             }
         }
         if i + 1 < bytes.len() {
-            let two = &expr[i..i + 2];
-            let matched = match two {
-                "||" => Some(Tok::Or),
-                "&&" => Some(Tok::And),
-                "==" => Some(Tok::Eq),
-                "!=" => Some(Tok::Ne),
-                "<=" => Some(Tok::Le),
-                ">=" => Some(Tok::Ge),
+            let matched = match &bytes[i..i + 2] {
+                b"||" => Some(Tok::Or),
+                b"&&" => Some(Tok::And),
+                b"==" => Some(Tok::Eq),
+                b"!=" => Some(Tok::Ne),
+                b"<=" => Some(Tok::Le),
+                b">=" => Some(Tok::Ge),
                 _ => None,
             };
             if let Some(t) = matched {
@@ -532,7 +541,7 @@ fn tokenize_cond(expr: &str) -> Vec<Tok> {
                 let mut seen_dash = false;
                 while i < bytes.len() {
                     let ch = bytes[i] as char;
-                    if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '\\' | '$' | '.') {
+                    if !ch.is_ascii() || ch.is_ascii_alphanumeric() || matches!(ch, '_' | '\\' | '$' | '.') {
                         i += 1;
                     } else if is_reg && ch == '-' && !seen_dash {
                         seen_dash = true;
@@ -799,7 +808,9 @@ fn find_mod_ini_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-pub fn guess_base_character(mod_source: &Path, existing_chars: &[CharacterEntry]) -> String {
+/// Base character by the names in the mod. `None` when nothing points to a character that is
+/// available: using another skeleton would tear the model apart.
+pub fn guess_base_character(mod_source: &Path, existing_chars: &[CharacterEntry]) -> Option<String> {
     let mut probe_text = mod_source
         .file_stem()
         .and_then(|s| s.to_str())
@@ -867,7 +878,7 @@ pub fn guess_base_character(mod_source: &Path, existing_chars: &[CharacterEntry]
         if (cid_low.len() >= 4 && probe_text.contains(&cid_low))
             || (cname.chars().count() >= 2 && probe_text.contains(&cname))
         {
-            return c.id.clone();
+            return Some(c.id.clone());
         }
     }
 
@@ -918,29 +929,22 @@ pub fn guess_base_character(mod_source: &Path, existing_chars: &[CharacterEntry]
     ];
     for (kw, target) in aliases {
         if probe_text.contains(kw) && existing_ids.contains(target) {
-            return target.to_string();
+            return Some(target.to_string());
         }
     }
     if probe_text.contains("rover") && existing_ids.contains(rover_pick) {
-        return rover_pick.to_string();
+        return Some(rover_pick.to_string());
     }
     if probe_text.contains("yangyang") && existing_ids.contains("yangyang") {
-        return "yangyang".to_string();
+        return Some("yangyang".to_string());
     }
 
     for &(raw_k, (cid, _)) in KNOWN_FMODEL_NAMES {
         if raw_k.len() >= 4 && probe_text.contains(raw_k) && existing_ids.contains(cid) {
-            return cid.to_string();
+            return Some(cid.to_string());
         }
     }
-
-    if existing_ids.contains("shouanren") {
-        "shouanren".to_string()
-    } else if let Some(first) = existing_chars.first() {
-        first.id.clone()
-    } else {
-        "yangyang".to_string()
-    }
+    None
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1055,11 +1059,24 @@ fn parse_toggles_from_ini_text(raw_text: &str, out: &mut Vec<ToggleEntry>) {
             continue;
         }
         if !out.iter().any(|t| t.name.eq_ignore_ascii_case(&low)) {
-            let values = key_cycles
-                .get(&low)
-                .filter(|v| v.len() >= 2)
-                .cloned()
-                .unwrap_or_else(|| vec![0.0, 1.0]);
+            let mut values: Vec<f64> = Vec::new();
+            match key_cycles.get(&low) {
+                // One key often steps several parts together, e.g. 0,1,1 and 0,0,1.
+                Some(cycle) => {
+                    for &v in std::iter::once(&default_val).chain(cycle) {
+                        if !values.contains(&v) {
+                            values.push(v);
+                        }
+                    }
+                    values.sort_by(f64::total_cmp);
+                }
+                None if default_val == 0.0 || default_val == 1.0 => values = vec![0.0, 1.0],
+                // A size, strength or the like: there is no telling which values are valid.
+                None => continue,
+            }
+            if values.len() < 2 {
+                continue;
+            }
             out.push(ToggleEntry {
                 name,
                 default: default_val,
@@ -1199,6 +1216,8 @@ pub struct ParsedWwmiMod {
     pub draws: Vec<WwmiDrawCall>,
     pub all_dds: Vec<PathBuf>,
     pub active_dds: HashSet<PathBuf>,
+    /// Texture hash of the game to the file that replaces it.
+    pub hash_files: HashMap<u32, PathBuf>,
 }
 
 pub fn parse_wwmi_mod_folder(
@@ -1483,6 +1502,7 @@ pub fn parse_wwmi_mod_folder(
     let mut vg_merges: Vec<VgMerge> = Vec::new();
     let mut draws: Vec<WwmiDrawCall> = Vec::new();
     let mut active_dds: HashSet<PathBuf> = HashSet::new();
+    let mut hash_files: HashMap<u32, PathBuf> = HashMap::new();
     let re_mesh = Regex::new(r"(?i)\[mesh:([^\]]+)\]").unwrap();
     let re_draw_comment = Regex::new(r"(?i)^;\s*draw\s+(.+)$").unwrap();
 
@@ -1760,6 +1780,16 @@ pub fn parse_wwmi_mod_folder(
                 &re_ref_prefix,
                 0,
             );
+            if let Some(tex) = st.textures.get("this") {
+                let hash = lines
+                    .iter()
+                    .filter_map(|l| l.split_once('='))
+                    .find(|(k, _)| k.trim().eq_ignore_ascii_case("hash"))
+                    .and_then(|(_, v)| u32::from_str_radix(v.trim(), 16).ok());
+                if let Some(h) = hash {
+                    hash_files.insert(h, tex.abs_path.clone());
+                }
+            }
         }
     }
 
@@ -1817,6 +1847,7 @@ pub fn parse_wwmi_mod_folder(
         draws: unique_draws,
         all_dds,
         active_dds,
+        hash_files,
     })
 }
 
@@ -1825,8 +1856,7 @@ fn build_vg_to_skeleton_map(
     base_bone_map: &serde_json::Value,
     bones: &[BoneJson],
     vg_merges: &[VgMerge],
-    skeleton_dir: &Path,
-    game_dir: Option<&Path>,
+    store: Option<&mut KuroPakStore>,
 ) -> (HashMap<usize, usize>, Vec<serde_json::Value>) {
     let num_bones = bones.len().max(1);
     let base_sections = base_bone_map
@@ -1886,20 +1916,14 @@ fn build_vg_to_skeleton_map(
             .count()
     };
 
-    if (!has_ue4_bmap || (!vg_merges.is_empty() && base_merge_score < vg_merges.len()))
-        && game_dir.map(|d| d.is_dir()).unwrap_or(false)
+    if let Some(store) =
+        store.filter(|_| !has_ue4_bmap || (!vg_merges.is_empty() && base_merge_score < vg_merges.len()))
     {
-        let gdir = game_dir.unwrap();
-        let tools_dir = skeleton_dir
-            .parent()
-            .and_then(|p| p.parent())
-            .map(|p| p.join("tools"))
-            .filter(|d| d.is_dir());
         let base_root = base_char_id.strip_suffix("_fmodel").unwrap_or(base_char_id);
         let skin_pfx = format!("{base_root}_skin");
         let fmodel_skin_pfx = format!("{base_root}_fmodel_skin");
-        if let Ok(cands) = discover_pak_characters(gdir, skeleton_dir, &[], tools_dir.as_deref(), &|_| {}) {
-            let matching_cands: Vec<_> = cands
+        {
+            let matching_cands: Vec<_> = discover_store_characters(store, &[])
                 .into_iter()
                 .filter(|c| {
                     c.char_id == base_char_id
@@ -1910,15 +1934,7 @@ fn build_vg_to_skeleton_map(
                 })
                 .collect();
             if !matching_cands.is_empty() {
-                if let Ok(mut store) = KuroPakStore::new(
-                    gdir,
-                    skeleton_dir,
-                    tools_dir.as_deref(),
-                    None,
-                    false,
-                    CHARACTER_PREFIX,
-                    &|_| {},
-                ) {
+                {
                     let base_name_to_idx: HashMap<&str, usize> = bones
                         .iter()
                         .enumerate()
@@ -2061,6 +2077,183 @@ fn build_vg_to_skeleton_map(
     (vg_map, matched_pak_secs)
 }
 
+/// Every .dds of the mod, also in folders that are not imported: unchanged copies there show
+/// what a texture was before the author edited it.
+fn all_dds_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for p in fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().map(|e| e.eq_ignore_ascii_case("dds")).unwrap_or(false) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Writes `<name>_opaque.dds` next to a texture and returns its name.
+fn opaque_copy(tex_dir: &Path, name: &str) -> Result<String> {
+    let out = format!("{}_opaque.dds", name.trim_end_matches(".dds"));
+    let dst = tex_dir.join(&out);
+    if dst.is_file() {
+        return Ok(out);
+    }
+    let Some(mut d) = decode_dds_rgba8(&tex_dir.join(name)) else {
+        return Ok(name.to_string());
+    };
+    for px in d.rgba.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    if d.width % 4 == 0 && d.height % 4 == 0 {
+        write_dds_bc3(&dst, d.width, d.height, &d.rgba, d.is_srgb)?;
+    } else {
+        write_dds_rgba8(&dst, d.width, d.height, &d.rgba, d.is_srgb)?;
+    }
+    Ok(out)
+}
+
+/// The mod's textures matched to the slots of the original materials.
+struct TextureLookup {
+    game: GameTextures,
+    plan: TexturePlan,
+    group_of: HashMap<PathBuf, usize>,
+    /// Best file per (part, slot).
+    files: BTreeMap<(usize, String), PathBuf>,
+}
+
+impl TextureLookup {
+    fn new(
+        game: GameTextures,
+        probes: &HashMap<PathBuf, DdsProbe>,
+        parsed: &ParsedWwmiMod,
+        part_of_draw: &dyn Fn(&WwmiDrawCall) -> Option<usize>,
+    ) -> Self {
+        let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let present: BTreeSet<usize> = parsed.draws.iter().filter_map(part_of_draw).collect();
+        // Textures the .ini binds to a part itself: more certain than the list in a file name.
+        let mut bound: HashMap<PathBuf, BTreeSet<usize>> = HashMap::new();
+        for d in &parsed.draws {
+            let Some(part) = part_of_draw(d) else { continue };
+            for (_, tex) in d.textures.iter().filter(|(slot, _)| slot.as_str() != "this") {
+                bound.entry(canon(&tex.abs_path)).or_default().insert(part);
+            }
+        }
+        let hash_of_file: HashMap<PathBuf, u32> =
+            parsed.hash_files.iter().map(|(h, p)| (canon(p), *h)).collect();
+        let active: HashSet<PathBuf> = parsed.active_dds.iter().map(|p| canon(p)).collect();
+        let usable: HashSet<PathBuf> = parsed
+            .all_dds
+            .iter()
+            .chain(parsed.hash_files.values())
+            .chain(parsed.draws.iter().flat_map(|d| d.textures.values()).map(|r| &r.abs_path))
+            .map(|p| canon(p))
+            .collect();
+        // The same file can be listed by two spellings of its path.
+        let mut files_seen: BTreeMap<PathBuf, &DdsProbe> = BTreeMap::new();
+        for (p, pr) in probes {
+            files_seen.insert(canon(p), pr);
+        }
+
+        let mut groups: Vec<ModTexture> = Vec::new();
+        let mut members: Vec<Vec<PathBuf>> = Vec::new();
+        let mut by_hash: HashMap<u32, usize> = HashMap::new();
+        let mut group_of = HashMap::new();
+        for (path, pr) in &files_seen {
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let hash = hash_of_file.get(path).copied().or_else(|| extract_t_hash_from_name(stem));
+            let fresh = groups.len();
+            let g = match hash {
+                Some(h) => *by_hash.entry(h).or_insert(fresh),
+                None => fresh,
+            };
+            if g == fresh {
+                groups.push(ModTexture { small: true, ..Default::default() });
+                members.push(Vec::new());
+            }
+            group_of.insert(path.clone(), g);
+            let tex = &mut groups[g];
+            tex.thumbs.extend(pr.thumb.clone());
+            if !usable.contains(path) {
+                continue;
+            }
+            members[g].push(path.clone());
+            tex.small &= pr.width.max(pr.height) <= 512;
+            for kind in ["cloth", "hair", "face"] {
+                tex.looks_like.insert(classify_dds_probe(Some(*pr), stem, kind, "").to_string());
+            }
+            for &c in pr.comp_indices.iter().flatten() {
+                tex.parts.insert(c as usize);
+            }
+        }
+        for (g, files) in members.iter().enumerate() {
+            if files.is_empty() {
+                groups[g] = ModTexture::default(); // nothing here to fill a slot with
+            }
+        }
+        for (g, files) in members.iter().enumerate() {
+            let parts: BTreeSet<usize> =
+                files.iter().filter_map(|f| bound.get(f)).flatten().copied().collect();
+            if !parts.is_empty() {
+                groups[g].parts = parts;
+            }
+        }
+        let plan = plan_textures(&game, &groups, &present);
+        let mut files = BTreeMap::new();
+        for (key, g) in &plan.slots {
+            let best = members[*g].iter().min_by_key(|p| {
+                let pr = files_seen[*p];
+                let lists_part =
+                    pr.comp_indices.as_ref().map(|l| l.contains(&(key.0 as i32))).unwrap_or(true);
+                (
+                    !lists_part,
+                    !active.contains(*p),
+                    !pr.is_author_modified,
+                    std::cmp::Reverse(pr.width as u64 * pr.height as u64),
+                    (*p).clone(),
+                )
+            });
+            let Some(file) = best else { continue };
+            let how = match plan.identity.get(g) {
+                Some(same) => format!("= {}", game.textures[same[0]].name),
+                None => "edited, by elimination".to_string(),
+            };
+            crate::diag::info(
+                "WWMI_MOD",
+                &format!(
+                    "part {} {}: {} ({how})",
+                    key.0,
+                    key.1,
+                    file.file_name().and_then(|s| s.to_str()).unwrap_or("")
+                ),
+            );
+            files.insert(key.clone(), file.clone());
+        }
+        Self { game, plan, group_of, files }
+    }
+
+    /// Slot of a texture on a part, see [`TexturePlan::known_role`].
+    fn role_of(&self, file: &Path, part: usize) -> Option<Option<&str>> {
+        let canon = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+        let g = *self.group_of.get(&canon)?;
+        let planned = self.plan.slots.iter().find(|((p, _), t)| *p == part && **t == g);
+        if let Some(((_, role), _)) = planned {
+            return Some(Some(role));
+        }
+        self.plan.known_role(&self.game, part, g)
+    }
+
+    fn files_for(&self, part: usize) -> impl Iterator<Item = (&str, &PathBuf)> {
+        self.files
+            .iter()
+            .filter(move |((p, _), _)| *p == part)
+            .map(|((_, role), f)| (role.as_str(), f))
+    }
+}
+
 struct TempDirGuard(Option<PathBuf>);
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
@@ -2078,37 +2271,18 @@ pub fn import_wwmi_mod(
     char_id_in: Option<&str>,
     display_name_in: Option<&str>,
     host_id_in: Option<&str>,
-    game_dir: Option<&Path>,
+    pak: Option<&PakSource>,
     var_overrides: Option<&HashMap<String, f64>>,
     progress: &dyn Fn(&str),
 ) -> Result<BundleSummary> {
     let chars_path = skeleton_dir.join("characters.json");
-    let chars_data: CharactersFile = if chars_path.is_file() {
-        serde_json::from_str(&fs::read_to_string(&chars_path)?)?
-    } else {
+    if !chars_path.is_file() {
         bail!("找不到 characters.json：{}", chars_path.display());
+    }
+    let read_chars = || -> Result<CharactersFile> {
+        Ok(serde_json::from_str(&fs::read_to_string(&chars_path)?)?)
     };
-
-    let base_char_id = match base_char_id_in.filter(|s| !s.trim().is_empty()) {
-        Some(s) => s.to_string(),
-        None => guess_base_character(mod_source, &chars_data.characters),
-    };
-    let base_entry = chars_data
-        .characters
-        .iter()
-        .find(|c| c.id == base_char_id)
-        .with_context(|| format!("找不到基底角色：{base_char_id}"))?
-        .clone();
-    let base_bmap_path = skeleton_dir.join(&base_entry.bone_map);
-    let base_bone_map: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&base_bmap_path)?)?;
-    let bones: Vec<BoneJson> = serde_json::from_value(
-        base_bone_map
-            .get("bones")
-            .cloned()
-            .context("基底角色 bone_map 缺少 bones")?,
-    )?;
-    let parents: Vec<i32> = bones.iter().map(|b| b.parent).collect();
+    let mut chars_data = read_chars()?;
 
     let mut _tmp_guard = TempDirGuard(None);
     let is_zip = mod_source.is_file()
@@ -2146,6 +2320,83 @@ pub fn import_wwmi_mod(
         bail!("找不到外部 WWMI Mod：{}", mod_source.display());
     };
 
+    // The .ini records where each part of the original model starts and how many bones it has,
+    // which tells the characters apart reliably. Names in the mod are only the second choice.
+    let (_, ini_files) = select_active_mod_root_and_inis(&mod_root);
+    let ini_texts: Vec<String> = ini_files
+        .iter()
+        .filter_map(|p| fs::read(p).ok())
+        .map(|raw| String::from_utf8_lossy(&raw).into_owned())
+        .collect();
+    let mod_parts = read_mod_components(ini_texts.iter().map(String::as_str));
+    let mut store = match pak.map(|src| src.open(skeleton_dir, true, progress)) {
+        Some(Ok(s)) => Some(s),
+        Some(Err(e)) => {
+            crate::diag::warn("WWMI_MOD", &format!("game files not available: {e:#}"));
+            None
+        }
+        None => None,
+    };
+    let original = store.as_mut().and_then(|s| {
+        progress("正在比對遊戲模型，辨認這個外觀屬於哪位角色…");
+        find_base_in_game(s, &mod_parts)
+    });
+    let chosen = base_char_id_in.map(str::trim).filter(|s| !s.is_empty());
+    let base_char_id = if let (Some(cand), Some(store)) = (&original, store.as_mut()) {
+        progress(&format!("辨認結果：這個外觀屬於「{}」", cand.name));
+        let usable = chars_data.characters.iter().any(|c| {
+            c.id == cand.char_id
+                && fs::read_to_string(skeleton_dir.join(&c.bone_map))
+                    .map(|t| t.contains("ue4_bone_map"))
+                    .unwrap_or(false)
+        });
+        if !usable {
+            progress(&format!("先從遊戲讀入「{}」作為基底…", cand.name));
+            import_character_from_store(
+                store,
+                &cand.vfs_path,
+                &cand.char_id,
+                &cand.name,
+                skeleton_dir,
+                host_id_in.filter(|s| !s.trim().is_empty()).unwrap_or("yangyang"),
+                progress,
+            )?;
+            chars_data = read_chars()?;
+        }
+        cand.char_id.clone()
+    } else if let Some(s) = chosen {
+        s.to_string()
+    } else {
+        guess_base_character(mod_source, &chars_data.characters).context(
+            "無法辨認這個外觀 Mod 屬於哪位角色。\n請先用「從遊戲直讀角色」匯入那位角色，再於「基底骨架」選擇它。",
+        )?
+    };
+    crate::diag::info(
+        "WWMI_MOD",
+        &format!(
+            "base={base_char_id} chosen={} recognised={} parts={}",
+            chosen.unwrap_or("auto"),
+            original.is_some(),
+            mod_parts.len()
+        ),
+    );
+    let base_entry = chars_data
+        .characters
+        .iter()
+        .find(|c| c.id == base_char_id)
+        .with_context(|| format!("找不到基底角色：{base_char_id}"))?
+        .clone();
+    let base_bmap_path = skeleton_dir.join(&base_entry.bone_map);
+    let base_bone_map: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&base_bmap_path)?)?;
+    let bones: Vec<BoneJson> = serde_json::from_value(
+        base_bone_map
+            .get("bones")
+            .cloned()
+            .context("基底角色 bone_map 缺少 bones")?,
+    )?;
+    let parents: Vec<i32> = bones.iter().map(|b| b.parent).collect();
+
     let mod_label = mod_source
         .file_stem()
         .and_then(|s| s.to_str())
@@ -2180,8 +2431,7 @@ pub fn import_wwmi_mod(
         &base_bone_map,
         &bones,
         &parsed.vg_merges,
-        skeleton_dir,
-        game_dir,
+        store.as_mut(),
     );
 
     // Position
@@ -2375,6 +2625,14 @@ pub fn import_wwmi_mod(
 
     let tex_dir = skeleton_dir.join("meshes").join(&char_id).join("Textures");
     fs::create_dir_all(&tex_dir)?;
+    if char_id != base_char_id {
+        // Pictures of an earlier import under the same name must not mix with the new ones.
+        for p in fs::read_dir(&tex_dir)?.flatten().map(|e| e.path()) {
+            if p.extension().map(|e| e.eq_ignore_ascii_case("dds")).unwrap_or(false) {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
     let mut copied_dds: HashMap<PathBuf, String> = HashMap::new();
     let mut shared_skin_dds = String::new();
 
@@ -2401,21 +2659,44 @@ pub fn import_wwmi_mod(
         Ok(dst_name)
     };
 
-    let mut probes: HashMap<PathBuf, DdsProbe> = HashMap::new();
-    for p_dds in &parsed.all_dds {
-        if let Some(pr) = probe_dds(p_dds) {
-            probes.insert(p_dds.clone(), pr);
-        }
-    }
-    for d in &parsed.draws {
-        for rinfo in d.textures.values() {
-            if !probes.contains_key(&rinfo.abs_path) {
-                if let Some(pr) = probe_dds(&rinfo.abs_path) {
-                    probes.insert(rinfo.abs_path.clone(), pr);
-                }
+    progress("正在分析外觀 Mod 的貼圖…");
+    let mut to_probe: BTreeSet<PathBuf> = all_dds_files(&mod_root).into_iter().collect();
+    to_probe.extend(parsed.all_dds.iter().cloned());
+    to_probe.extend(parsed.draws.iter().flat_map(|d| d.textures.values()).map(|r| r.abs_path.clone()));
+    to_probe.extend(parsed.hash_files.values().cloned());
+    let to_probe: Vec<PathBuf> = to_probe.into_iter().collect();
+    // 4K textures need about 100 MB each while decoding, so only a few at a time.
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
+    let probes: HashMap<PathBuf, DdsProbe> = pool.install(|| {
+        to_probe
+            .par_iter()
+            .filter_map(|p| probe_dds(p).map(|pr| (p.clone(), pr)))
+            .collect()
+    });
+
+    // With the original model at hand, look the textures up instead of guessing.
+    let re_comp = Regex::new(r"(?i)component[\s_\-]*(\d+)").unwrap();
+    let part_of_draw = |d: &WwmiDrawCall| -> Option<usize> {
+        mod_parts
+            .iter()
+            .position(|c| c.first_index as i64 == d.match_first_index)
+            .or_else(|| {
+                let caps = re_comp
+                    .captures(&d.section_name)
+                    .or_else(|| re_comp.captures(&d.mesh_label))?;
+                caps[1].parse().ok()
+            })
+    };
+    let lookup: Option<TextureLookup> = match (&original, store.as_mut()) {
+        (Some(cand), Some(store)) => match GameTextures::load(store, &cand.vfs_path, progress) {
+            Ok(game) => Some(TextureLookup::new(game, &probes, &parsed, &part_of_draw)),
+            Err(e) => {
+                crate::diag::warn("WWMI_MOD", &format!("original materials not readable: {e:#}"));
+                None
             }
-        }
-    }
+        },
+        _ => None,
+    };
 
     // Build reference dhash anchors from base character textures for exact unedited DDS matching
     let mut ref_dhashes: Vec<(i32, String, u64)> = Vec::new();
@@ -2486,7 +2767,7 @@ pub fn import_wwmi_mod(
 
     for dds_cand in &parsed.all_dds {
         let stem = dds_cand.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        if classify_dds_probe(probes.get(dds_cand), stem, "cloth", "") == "skin" {
+        if lookup.is_none() && classify_dds_probe(probes.get(dds_cand), stem, "cloth", "") == "skin" {
             shared_skin_dds = stage_dds(dds_cand)?;
             break;
         }
@@ -2523,7 +2804,6 @@ pub fn import_wwmi_mod(
     let mut vertex_offset = 0u32;
     let mut index_offset = 0usize;
 
-    let re_comp = Regex::new(r"(?i)component[\s_\-]*(\d+)").unwrap();
 
     for (di, d) in parsed.draws.iter().enumerate() {
         let (fidx, icnt, bvert) = (d.first_index, d.index_count, d.base_vertex);
@@ -2634,6 +2914,11 @@ pub fn import_wwmi_mod(
             .or_else(|| re_comp.captures(&d.section_name))
             .and_then(|caps| caps[1].parse::<i32>().ok());
         let mut base_sec = base_sec_by_mfi.get(&d.match_first_index).cloned();
+        let part = part_of_draw(d);
+        if original.is_some() {
+            // The original model decides; labels such as "dress" or "hand" are the author's.
+            base_sec = part.and_then(|p| base_secs.get(p)).cloned();
+        }
         if base_sec.is_none() {
             if let Some(ci) = label_comp {
                 base_sec = base_sec_by_comp.get(&ci).cloned();
@@ -2657,7 +2942,8 @@ pub fn import_wwmi_mod(
             .and_then(|bs| bs.get("kind").and_then(|v| v.as_str()))
             .unwrap_or("");
         let label_low = label.to_ascii_lowercase();
-        let mut kind: &'static str = if !d.mesh_label.is_empty()
+        let mut kind: &'static str = if original.is_none()
+            && !d.mesh_label.is_empty()
             && !matches!(base_kind, "up" | "down" | "cloth" | "alpha")
             && ["bang", "hair", "face", "eye", "alpha", "body", "cloth", "up", "down", "skirt"]
                 .iter()
@@ -2700,7 +2986,16 @@ pub fn import_wwmi_mod(
         let mut role_dds: HashMap<String, String> = HashMap::new();
         let has_pst3 = d.textures.contains_key("ps-t3");
         for (slot_k, rinfo) in &d.textures {
-            let role = if has_pst3 {
+            let known = lookup
+                .as_ref()
+                .zip(part)
+                .and_then(|(l, p)| l.role_of(&rinfo.abs_path, p));
+            let role = if let Some(known) = known {
+                match known {
+                    Some(r) => r,
+                    None => continue, // an effect texture without a slot here
+                }
+            } else if has_pst3 {
                 match slot_k.to_ascii_lowercase().as_str() {
                     "ps-t0" => {
                         if matches!(kind, "hair" | "bangs") {
@@ -2723,7 +3018,7 @@ pub fn import_wwmi_mod(
                 let tag = format!("{} {stem}", rinfo.name);
                 classify_dds_probe(probes.get(&rinfo.abs_path), &tag, kind, slot_k)
             };
-            if !role_dds.contains_key(role) {
+            if role != "shared" && !role_dds.contains_key(role) {
                 role_dds.insert(role.to_string(), stage_dds(&rinfo.abs_path)?);
             }
         }
@@ -2736,7 +3031,15 @@ pub fn import_wwmi_mod(
         if let Some(ci) = label_comp {
             comp_idx = ci;
         }
-        if comp_idx >= 0 {
+        let looked_up = lookup.as_ref().zip(part);
+        if let Some((l, p)) = looked_up {
+            for (role, file) in l.files_for(p) {
+                if !role_dds.contains_key(role) {
+                    role_dds.insert(role.to_string(), stage_dds(file)?);
+                }
+            }
+        }
+        if looked_up.is_none() && comp_idx >= 0 {
             let mut matched: Vec<(&PathBuf, &DdsProbe, &'static str)> = Vec::new();
             for p_dds in &parsed.all_dds {
                 let Some(pr) = probes.get(p_dds) else { continue };
@@ -2846,7 +3149,7 @@ pub fn import_wwmi_mod(
             }
         }
 
-        if !role_dds.contains_key("diffuse") {
+        if looked_up.is_none() && !role_dds.contains_key("diffuse") {
             let kws: &[&str] = match kind {
                 "bangs" => &["bang"],
                 "hair" => &["hair"],
@@ -2869,7 +3172,7 @@ pub fn import_wwmi_mod(
             }
         }
 
-        if !role_dds.contains_key("diffuse") && parsed.draws.len() == 1 {
+        if looked_up.is_none() && !role_dds.contains_key("diffuse") && parsed.draws.len() == 1 {
             for p_dds in &parsed.all_dds {
                 let stem = p_dds.file_stem().and_then(|s| s.to_str()).unwrap_or("");
                 let role = classify_dds_probe(probes.get(p_dds), stem, kind, "");
@@ -2877,6 +3180,24 @@ pub fn import_wwmi_mod(
                     role_dds.insert(role.to_string(), stage_dds(p_dds)?);
                 }
             }
+        }
+
+        // Where the original blends, the alpha channel of the colour texture holds shading data.
+        // Other shaders would take it for transparency; imports from the game drop it as well.
+        let blends = base_sec
+            .as_ref()
+            .and_then(|bs| bs.get("blend_mode").and_then(|v| v.as_i64()))
+            == Some(1);
+        if blends {
+            for role in ["diffuse", "outline_diffuse"] {
+                if let Some(name) = role_dds.get(role).cloned() {
+                    role_dds.insert(role.to_string(), opaque_copy(&tex_dir, &name)?);
+                }
+            }
+        }
+        // The outline takes its colour from the same picture as the surface.
+        if let Some(d_tex) = role_dds.get("diffuse").cloned() {
+            role_dds.entry("outline_diffuse".to_string()).or_insert(d_tex);
         }
 
         if let Some(ref bs) = base_sec {
@@ -2901,6 +3222,13 @@ pub fn import_wwmi_mod(
         }
         if !shared_skin_dds.is_empty() && !role_dds.contains_key("skin") {
             role_dds.insert("skin".to_string(), shared_skin_dds.clone());
+        }
+
+        // Faces have either an _ID or an _FTM texture, both for the same slot of the material.
+        if kind == "face" && !role_dds.contains_key("type_mask") {
+            if let Some(id) = role_dds.get("id_mask").cloned() {
+                role_dds.insert("type_mask".to_string(), id);
+            }
         }
 
         // Prevent `kind` unused assignment warning when only alpha check differs
@@ -3309,6 +3637,7 @@ endif
             is_zero_alpha_gray_id: false,
             is_zero_alpha_color_mask: false,
             dhash: None,
+            thumb: None,
         };
         assert_eq!(
             classify_dds_probe(Some(&normal_probe), "components-0-3 t=75173227", "down", ""),
@@ -3326,6 +3655,7 @@ endif
             is_zero_alpha_gray_id: false,
             is_zero_alpha_color_mask: true,
             dhash: None,
+            thumb: None,
         };
         assert_eq!(
             classify_dds_probe(Some(&mask_probe), "components-0-3 t=dc98d804", "down", ""),
@@ -3472,6 +3802,25 @@ endif
         assert!(!names.contains(&"$slots_saved"), "unexpected $slots_saved in {names:?}");
         let heels = toggles.iter().find(|v| v["name"] == "$heels").unwrap();
         assert_eq!(heels["values"], serde_json::json!([0.0, 1.0, 2.0]));
+
+        let mut found = Vec::new();
+        parse_toggles_from_ini_text(
+            "[Constants]\nglobal persist $size = 3\nglobal persist $style = 2\nglobal persist $ring = 0\nglobal persist $coat = 1\n\
+             [KeyStyle]\n$style = 1,2\n$ring = 0,1,1\n",
+            &mut found,
+        );
+        let listed: Vec<(&str, &[f64])> =
+            found.iter().map(|t| (t.name.as_str(), t.values.as_slice())).collect();
+        assert_eq!(
+            listed,
+            [("$style", &[1.0, 2.0][..]), ("$ring", &[0.0, 1.0]), ("$coat", &[0.0, 1.0])]
+        );
+
+        // Names and comments in other languages must not stop the program.
+        let env = HashMap::from([("$x".to_string(), 1.0), ("$裙子".to_string(), 2.0)]);
+        assert!(eval_ini_cond("$x == 1 && $裙子 == 2", &env));
+        assert!(eval_ini_cond("$x === 1 ; 裙子", &env));
+        assert_eq!(eval_ini_num("$裙子", &env), Some(2.0));
 
         let parsed = parse_wwmi_mod_folder(&tmp, None).expect("rfx-less ini should parse");
         assert_eq!(parsed.draws.len(), 2);

@@ -22,6 +22,7 @@ mod preview;
 mod retarget;
 mod skeleton;
 mod vmd;
+mod wwmi_base;
 mod wwmi_loader;
 mod wwmi_mod_import;
 
@@ -931,6 +932,11 @@ fn cmd_import_wwmi_mod(args: &[String]) -> Result<()> {
 
     let app_root = library::resolve_default_app_root();
     let sdir = skel_dir.unwrap_or_else(|| app_root.join("skeletons"));
+    let pak = game_dir.map(|game_dir| wwmi_base::PakSource {
+        game_dir,
+        tools_dir: Some(app_root.join("tools")).filter(|d| d.is_dir()),
+        user_keys: None,
+    });
     let summary = wwmi_mod_import::import_wwmi_mod(
         &source.context("--source is required")?,
         base.as_deref(),
@@ -938,7 +944,7 @@ fn cmd_import_wwmi_mod(args: &[String]) -> Result<()> {
         char_id.as_deref(),
         name.as_deref(),
         host.as_deref(),
-        game_dir.as_deref(),
+        pak.as_ref(),
         None,
         &|m| eprintln!("{m}"),
     )?;

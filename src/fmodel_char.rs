@@ -502,7 +502,14 @@ pub(crate) fn decode_dds_rgba8(path: &Path) -> Option<DecodedDds> {
             b"DXT5" => 77,
             b"ATI1" | b"BC4U" => 80,
             b"ATI2" | b"BC5U" => 83,
-            _ => 28,
+            // Legacy headers describe uncompressed pixels with a bit count and channel masks.
+            [0, 0, 0, 0] => match u32::from_le_bytes(raw[88..92].try_into().ok()?) {
+                8 => 61,
+                32 if raw[92..96] == 0x00ff_0000u32.to_le_bytes() => 87,
+                32 => 28,
+                _ => return None,
+            },
+            _ => return None,
         }
     };
     let is_srgb = matches!(dxgi, 29 | 72 | 75 | 78 | 91 | 99);

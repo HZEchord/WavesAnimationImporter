@@ -1,0 +1,225 @@
+# WavesAnimationImporter Beginner's Guide
+
+[繁體中文](新手教學.md) | English | [日本語](guide.ja.md)
+
+> This project is still at an early stage, and features continue to change.
+> If something is unstable or does not look right, it is most likely an area we are still improving. Thank you for bearing with us.
+> Reports with a diagnostic log are welcome. Fixes may take some time, and we appreciate your patience and support.
+
+By the end of this guide, another Wuthering Waves character will be standing in front of your Rover and performing a motion, on your own screen.
+
+What you need:
+
+- A PC with Windows 10 or 11
+- Wuthering Waves installed, **opened at least once, with all resources downloaded**
+- A motion file (`.vmd`, `.fbx` or `.glb`). If you have none, start with the built-in idle motion
+
+> Only you can see it. Other players cannot.
+> Third-party mods may violate the game's terms of service. Use them at your own risk.
+
+There are five steps:
+
+1. First-time setup (only once)
+2. Import characters from the game
+3. Build the stage
+4. Choose a motion
+5. Apply it and check the result in the game
+
+---
+
+## Step 1: First-time setup
+
+1. **Extract** the downloaded ZIP to a normal folder such as `D:\WAI`. Do not run it from inside the ZIP, and do not put it in `C:\Program Files`.
+2. Run `WavesAnimationImporter.exe`. If Windows shows a blue warning, click "More info", then "Run anyway".
+3. To switch the language, click **EN** at the top left.
+4. Click "Setup Wizard…" at the lower left.
+
+![Setup Wizard](images/guide/en/01-setup.png)
+
+| No. | Button | When to use it |
+|---|---|---|
+| 1 | Download XXMI | You do not have XXMI |
+| 2 | Choose XXMI / WWMI Folder… | XXMI is installed but was not found |
+| 3 | Open XXMI | Click the Wuthering Waves icon there and install WWMI |
+| 4 | Check Again | After installing, to confirm the result |
+
+When items 1 to 3 have all been found, click "Close".
+
+If item 3 does not show your game, open "Physics & Settings", click "Browse…" next to "Game folder:", choose the `Wuthering Waves Game` folder, then click "Save Settings".
+
+![Check that everything is ready, then start the game](images/guide/en/02-ready.png)
+
+Once setup is complete:
+
+- "Loader ready" appears at number 2.
+- From now on, start the game with "Launch WuWa (WWMI)" at number 3. **Mods do not work when you start the game from the official launcher.**
+- The game must run in DirectX 11.
+
+---
+
+## Step 2: Import characters from the game
+
+A fresh installation has no characters to spawn. Read them from your own game files first. This also works for characters you do not own.
+
+### Find the button
+
+![Where to find Import from Game](images/guide/en/03-button.png)
+
+| No. | Button | What it does |
+|---|---|---|
+| 1 | **Import from Game** | Reads the game files on your PC and imports **official characters**. **Start with this one** |
+| 2 | Import Appearance Mod… | Imports **community models** you downloaded. Textures may be wrong, see "Advanced" below |
+
+"Import from Game" only reads the game files and never changes them. "Import from WuWa Pak…" in the left menu does the same thing.
+
+### Import a character
+
+Click button 1 and wait for the scan to finish.
+
+![Import characters](images/guide/en/03-import.png)
+
+1. Type the character's name to search.
+2. Tick the characters you want. You can pick several at once.
+3. Click "Import Selected".
+
+The first import downloads a small component (about 0.5 MB), so stay online. The character is then placed in the first free slot of the stage.
+
+If you are not sure about "Host" at the top right, leave it as it is.
+
+---
+
+## Step 3: Build the stage
+
+The stage decides who is on the field, who stands in front of them, and where.
+
+![The stage](images/guide/en/04-stage.png)
+
+1. **Host Actor**: the character you actually control in the game. **If this is wrong, nothing appears in the game.** Rover (Male) and Yangyang are built in.
+2. **Slots #1 to #6**: up to six characters. Click a slot, then choose a character.
+3. **Character**: the character you just imported.
+4. **Motion**: explained in the next step.
+5. **Position map**: the blue dot is the host, the orange dot is the selected character.
+6. **Apply Stage to Game**: press this when everything is set.
+
+For "Host Motion" next to number 1, we recommend "**Keep the game's own motion**" so you can still walk around. With any other choice, your character plays that motion instead.
+
+### Adjust the position
+
+![Adjust the position](images/guide/en/06-position.png)
+
+1. Click or drag on the map to move the character.
+2. Forward distance, in centimetres.
+3. Facing: 180 faces the host, 0 looks the same way as the host.
+4. Common positions, applied with one click. Try "Face to face 120cm" first.
+
+---
+
+## Step 4: Choose a motion
+
+![Choose a motion](images/guide/en/05-motion.png)
+
+1. **Motion**: pick one from the list. "Breathing idle" is built in and good for a first test.
+2. **Pick Motion File…**: choose a `.vmd`, `.fbx` or `.glb` you downloaded. You can also put files in the `motions` folder next to the program. They appear in the list after a restart.
+3. **Slot**: each character can have up to nine motions. Choose slot 2 and pick another motion, then switch between them with hotkeys in the game.
+4. **In place**: keeps the character from moving away during the motion. Recommended for dances.
+5. **No-numpad mode**: required if your keyboard has no number pad. Most laptops need it.
+
+"converted on apply" is normal and handled automatically. Motions marked "shared" were imported for another character and can be used directly.
+
+To check the result first, click "3D Stage Preview" at the bottom. It only shows bones and outline points, so missing textures are normal there. Drag with the left button to rotate, use the wheel to zoom.
+
+![3D preview](images/guide/en/08-preview.png)
+
+---
+
+## Step 5: Apply and return to the game
+
+![Apply to the game](images/guide/en/07-apply.png)
+
+1. Click "Apply Stage to Game".
+2. Later, if you **only changed positions**, "Update Placement Only" is faster.
+3. "Applied" means it worked. The next steps are listed right below it.
+
+Back in the game:
+
+1. Switch to the character you chose as "Host Actor".
+2. Press **F10** to reload.
+3. If the spawned character is not visible, press **Alt + Insert**.
+
+Press F10 in the game again every time you apply the stage or update the placement.
+
+### Common hotkeys
+
+| Key | Action |
+|---|---|
+| F10 | Reload. Always press it after changing anything |
+| Alt + Insert | Show or hide the spawned characters |
+| Alt + Numpad 1 to 9 | Play the motion in that slot, press again to stop |
+| Ctrl + Alt + 1 to 9 | The same, for No-numpad mode |
+| F5 | Restart the motion |
+| F7 | Turn the motion on or off. When off, the host returns to normal |
+| Alt + ↑ / ↓ | Faster or slower |
+| Alt + Home / End | Choose which spawned character is shown |
+| Alt + Numpad 0 | Open the in-game overlay. Ctrl + Alt + 0 also works |
+
+---
+
+## Advanced: Using a downloaded appearance mod
+
+> **Warning: community models, as opposed to official ones, may still show wrong textures.**
+> Every mod author works differently. You may see misplaced textures, wrong colours, white parts or a stretched body.
+> For reliable results, import official characters with "Import from Game".
+
+To give a spawned character a WWMI appearance you downloaded, click "Import Appearance Mod…".
+
+![Import an appearance mod](images/guide/en/09-mod.png)
+
+1. For a `.zip` file, click here.
+2. For `.rar` or `.7z`, extract it yourself first, then choose the folder here.
+3. Leave "Base skeleton" on "**Detect automatically**". The program compares the mod with the game's models to find the right character, and reads that character from the game if needed.
+4. Click "Convert". This takes about 5 to 15 seconds.
+
+If "Outfit / part toggles" appears, leaving it untouched keeps the mod author's default outfit.
+
+After importing, **do not put the same appearance mod in `WWMI\Mods` as well**. The two would interfere with each other.
+
+To change only the host's own appearance, use "Host Appearance…" next to "Host Actor". This is also a community model and carries the same risk.
+
+### When a community model has wrong textures
+
+1. Update to the latest version, **import the mod again**, and apply the stage again.
+2. Make sure `WWMI\Mods` contains no other active appearance mod for the same character.
+3. Import the official version of the same character with "Import from Game". If that one looks right, the community model is most likely incompatible.
+4. When reporting it, include the mod's name and download page, a screenshot, and the file from "Export Diagnostic Log…".
+
+---
+
+## Saving, disabling and updating
+
+**Save a stage**: click "Save Current…" at the top of the first page. Next time, choose it from the list and click "Load".
+
+**Pause all mods**: press F6 in the game. Press it again to bring them back.
+
+**Remove it completely**: click "Open Mods Folder" on the left, delete the folders starting with `WuWaBodyAnim`, then press F10 in the game. Your game files were never changed, so no repair is needed.
+
+**Update the program**: it tells you about new versions when it starts. Click "Download, Update and Restart". Your characters, motions and settings are kept.
+
+**After a big game update**: update WWMI in XXMI first. If new characters cannot be read, open "Physics & Settings" and click "Sync Latest Keys Online".
+
+---
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| Nothing appears in the game | Check in this order: the game was started from this program or XXMI, the character on the field matches "Host Actor", you pressed F10, you pressed Alt + Insert |
+| The character appears, then vanishes | Spawned characters disappear when the host leaves the screen. Turn the camera back to the host |
+| The character is completely white | No textures were read. Download all resources in the game, then **import the character again** and apply |
+| A community model has broken textures or a stretched body | This risk still exists for community models. Follow "When a community model has wrong textures" |
+| The character does not move | Press Alt + Numpad 1. On a laptop, tick "No-numpad mode", apply again, then press Ctrl + Alt + 1 |
+| The host cannot walk | Set "Host Motion" to "Keep the game's own motion" and apply again |
+| Ankles or hands look wrong | Click "3D Bone Studio", select the joint in the picture, move the sliders, and apply again |
+| "Import from Game" finds no characters | Check the game folder in "Physics & Settings", then click "Sync Latest Keys Online" |
+| It stopped working after restarting the game | Start the game from this program or XXMI, not from the official launcher |
+
+If nothing helps, click "Export Diagnostic Log…" on the left and send the file to the author together with a screenshot. Your Windows user name is masked automatically.

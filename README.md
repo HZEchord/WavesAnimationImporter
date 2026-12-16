@@ -1,10 +1,18 @@
 # WavesAnimationImporter 使用手冊
 
+> 本專案目前仍在早期開發階段，功能還在持續調整。使用時如果遇到不穩定或顯示異常，多半是我們正在改進的地方，還請多多包涵。歡迎附上診斷 Log 回報，修正可能需要一些時間，感謝您的耐心與支持。
+>
+> This project is still at an early stage, and features continue to change. If something is unstable or does not look right, it is most likely an area we are still improving. Thank you for bearing with us. Reports with a diagnostic log are welcome. Fixes may take some time, and we appreciate your patience and support.
+>
+> 本プロジェクトはまだ開発の初期段階にあり、機能の調整を続けています。動作が不安定だったり表示に乱れがあったりする場合、その多くは現在改善を進めている部分です。ご理解いただけますと幸いです。診断ログを添えたご報告を歓迎します。修正にはお時間をいただくことがありますが、あたたかく見守っていただけるとうれしいです。
+
 把 FBX、VMD、GLB／glTF 動作套到《鳴潮》的角色上，只在自己的畫面看得到。靈感來自 [EndfieldAnimationImporter](https://github.com/kevindaze/EndfieldAnimationImporter)。
 
 本工具只產生 [WWMI](https://github.com/SpectrumQT/WWMI) 模組檔案並複製到 `Mods` 資料夾，由顯示卡在繪圖時改寫骨骼與變形頂點。它不讀寫遊戲行程、不修改遊戲檔案、不送按鍵。
 
-目前版本：1.2.6（原生 Rust + WebView2 單一執行檔架構，支援繁中／简中／English／日本語切換）。更新紀錄見 [docs/updateInfo.md](docs/updateInfo.md)。
+目前版本：1.2.7（原生 Rust + WebView2 單一執行檔架構，支援繁中／简中／English／日本語切換）。更新紀錄見 [docs/updateInfo.md](docs/updateInfo.md)。
+
+**第一次使用請看 [新手教學（圖文）](docs/新手教學.md)｜[English guide](docs/guide.en.md)｜[日本語ガイド](docs/guide.ja.md)。**
 
 ## 需要準備
 

@@ -1,0 +1,537 @@
+//! Works out which game character a WWMI appearance mod was made for, and what each of its
+//! textures is used for, by comparing the mod with the game's own files.
+//!
+//! A mod only says "replace the texture with hash X": which slot that is gets decided by the
+//! game while it draws. Guessing it from the picture goes wrong easily (effect masks look like
+//! type masks, several parts share one atlas), so the original materials are read instead.
+
+use crate::fmodel_char::decode_dds_rgba8;
+use crate::pak_reader::{
+    discover_store_characters, export_texture_to_dds, material_texture_usage, parse_skeletal_mesh,
+    AssetStore, KuroPakStore, PakCharacterCandidate, ParsedMaterial, CHARACTER_PREFIX,
+};
+use anyhow::Result;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// Where and how to open the game's files.
+pub struct PakSource {
+    pub game_dir: PathBuf,
+    pub tools_dir: Option<PathBuf>,
+    pub user_keys: Option<PathBuf>,
+}
+
+impl PakSource {
+    pub fn open(
+        &self,
+        skeleton_dir: &Path,
+        with_textures: bool,
+        progress: &dyn Fn(&str),
+    ) -> Result<KuroPakStore> {
+        KuroPakStore::new(
+            &self.game_dir,
+            skeleton_dir,
+            self.tools_dir.as_deref(),
+            self.user_keys.as_deref(),
+            with_textures,
+            CHARACTER_PREFIX,
+            progress,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Which character
+// ---------------------------------------------------------------------------
+
+/// One part of the original model as the mod's .ini describes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModComponent {
+    pub first_index: usize,
+    pub index_count: usize,
+    pub vg_count: Option<usize>,
+}
+
+/// Reads the parts from `[TextureOverride*]` sections, ordered as in the original model.
+pub fn read_mod_components<'a>(ini_texts: impl IntoIterator<Item = &'a str>) -> Vec<ModComponent> {
+    let mut out: Vec<ModComponent> = Vec::new();
+    for text in ini_texts {
+        let mut first: Option<usize> = None;
+        let mut count: Option<usize> = None;
+        let mut vg: Option<usize> = None;
+        let mut in_override = false;
+        let mut flush = |first: &mut Option<usize>, count: &mut Option<usize>, vg: &mut Option<usize>| {
+            if let (Some(first_index), Some(index_count)) = (first.take(), count.take()) {
+                if !out.iter().any(|c| c.first_index == first_index) {
+                    out.push(ModComponent { first_index, index_count, vg_count: *vg });
+                }
+            }
+            *vg = None;
+        };
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('[') {
+                flush(&mut first, &mut count, &mut vg);
+                in_override = line.to_ascii_lowercase().starts_with("[textureoverride");
+                continue;
+            }
+            if !in_override || line.starts_with(';') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let Ok(n) = v.trim().parse::<usize>() else { continue };
+            let k = k.trim().to_ascii_lowercase();
+            if k == "match_first_index" {
+                first = Some(n);
+            } else if k == "match_index_count" {
+                count = Some(n);
+            } else if k.ends_with("vg_count") && vg.is_none() {
+                vg = Some(n);
+            }
+        }
+        flush(&mut first, &mut count, &mut vg);
+    }
+    out.sort_by_key(|c| c.first_index);
+    out
+}
+
+/// (first index, index count, bone count) of every drawn part of a game model.
+pub type MeshParts = Vec<(usize, usize, usize)>;
+
+/// 0.0 to 1.0: how well the mod's parts fit a game model.
+fn match_score(mod_parts: &[ModComponent], mesh: &MeshParts) -> f64 {
+    if mod_parts.is_empty() {
+        return 0.0;
+    }
+    let mut points = 0usize;
+    for (i, c) in mod_parts.iter().enumerate() {
+        let exact = mesh.iter().any(|&(f, n, b)| {
+            f == c.first_index && n == c.index_count && c.vg_count.map(|v| v == b).unwrap_or(true)
+        });
+        // After a game update the triangle count may change while the bones stay the same.
+        let same_bones = c.vg_count.is_some() && mesh.get(i).map(|m| m.2) == c.vg_count;
+        points += if exact { 3 } else if same_bones { 2 } else { 0 };
+    }
+    points as f64 / (mod_parts.len() * 3) as f64
+}
+
+/// Index of the only model that clearly fits.
+pub fn pick_best_match(mod_parts: &[ModComponent], meshes: &[MeshParts]) -> Option<usize> {
+    let mut scored: Vec<(f64, usize)> = meshes
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (match_score(mod_parts, m), i))
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let &(best, idx) = scored.first()?;
+    let second = scored.get(1).map(|s| s.0).unwrap_or(0.0);
+    let needed = if mod_parts.len() >= 3 { 0.6 } else { 1.0 };
+    (best >= needed && best - second >= 0.2).then_some(idx)
+}
+
+pub fn find_base_in_game(
+    store: &mut KuroPakStore,
+    mod_parts: &[ModComponent],
+) -> Option<PakCharacterCandidate> {
+    if mod_parts.is_empty() {
+        return None;
+    }
+    let candidates = discover_store_characters(store, &[]);
+    let mut found = Vec::new();
+    let mut meshes: Vec<MeshParts> = Vec::new();
+    for c in candidates {
+        let quiet = |_: &str| {};
+        let (Ok(ua), Ok(ue)) = (
+            store.read_file(&format!("{}.uasset", c.vfs_path), 0, -1, &quiet),
+            store.read_file(&format!("{}.uexp", c.vfs_path), 0, -1, &quiet),
+        ) else {
+            continue;
+        };
+        let Ok(mesh) = parse_skeletal_mesh(&ua, &ue) else { continue };
+        meshes.push(
+            mesh.sections
+                .iter()
+                .filter(|s| !s.disabled && s.num_vertices > 0 && s.index_count > 0)
+                .map(|s| (s.base_index, s.index_count, s.bone_map.len()))
+                .collect(),
+        );
+        found.push(c);
+    }
+    pick_best_match(mod_parts, &meshes).map(|i| found.swap_remove(i))
+}
+
+// ---------------------------------------------------------------------------
+// Which texture is what
+// ---------------------------------------------------------------------------
+
+const THUMB: usize = 32;
+
+/// A tiny averaged copy of a picture. The game's current files are compressed differently from
+/// the ones mods were made with, so the bytes differ while the picture stays the same.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Thumb(Vec<f32>);
+
+impl Thumb {
+    pub fn new(rgba: &[u8], width: usize, height: usize) -> Option<Self> {
+        if width == 0 || height == 0 || rgba.len() < width * height * 4 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(THUMB * THUMB * 4);
+        for ty in 0..THUMB {
+            let y0 = ty * height / THUMB;
+            let y1 = ((ty + 1) * height / THUMB).clamp(y0 + 1, height.max(y0 + 1));
+            for tx in 0..THUMB {
+                let x0 = tx * width / THUMB;
+                let x1 = ((tx + 1) * width / THUMB).clamp(x0 + 1, width.max(x0 + 1));
+                let mut sum = [0u64; 4];
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let o = (y * width + x) * 4;
+                        for (s, &v) in sum.iter_mut().zip(&rgba[o..o + 4]) {
+                            *s += v as u64;
+                        }
+                    }
+                }
+                let n = ((y1 - y0) * (x1 - x0)) as f32;
+                out.extend(sum.iter().map(|&s| s as f32 / n));
+            }
+        }
+        Some(Self(out))
+    }
+
+    /// Normal maps point mostly straight up, so red and green stay around the middle.
+    fn could_be_normal_map(&self) -> bool {
+        let mean = |c: usize| {
+            self.0.iter().skip(c).step_by(4).sum::<f32>() / (THUMB * THUMB) as f32
+        };
+        (95.0..=160.0).contains(&mean(0)) && (95.0..=160.0).contains(&mean(1))
+    }
+
+    /// Average difference per channel, 0 to 255.
+    pub fn distance(&self, other: &Self) -> f32 {
+        let sum: f32 = self.0.iter().zip(&other.0).map(|(a, b)| (a - b).abs()).sum();
+        sum / self.0.len() as f32
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GameTexture {
+    pub name: String,
+    /// Parts whose material uses it, in any slot.
+    pub parts: BTreeSet<usize>,
+    pub thumb: Option<Thumb>,
+}
+
+/// The textures of a game character and the slot each has on each part.
+#[derive(Debug, Clone, Default)]
+pub struct GameTextures {
+    pub textures: Vec<GameTexture>,
+    pub roles: HashMap<(usize, String), usize>,
+}
+
+impl GameTextures {
+    pub fn load(
+        store: &mut KuroPakStore,
+        model_vfs: &str,
+        progress: &dyn Fn(&str),
+    ) -> Result<Self> {
+        let model_dir = model_vfs.rsplit_once('/').map(|(d, _)| d).unwrap_or("").to_string();
+        let mesh = parse_skeletal_mesh(
+            &store.read_file(&format!("{model_vfs}.uasset"), 0, -1, progress)?,
+            &store.read_file(&format!("{model_vfs}.uexp"), 0, -1, progress)?,
+        )?;
+        let mut out = Self::default();
+        let mut index: HashMap<String, usize> = HashMap::new();
+        let mut paths: Vec<String> = Vec::new();
+        let mut add = |out: &mut Self, vfs: &str| -> usize {
+            *index.entry(vfs.to_ascii_lowercase()).or_insert_with(|| {
+                paths.push(vfs.to_string());
+                out.textures.push(GameTexture {
+                    name: vfs.rsplit('/').next().unwrap_or(vfs).to_string(),
+                    parts: BTreeSet::new(),
+                    thumb: None,
+                });
+                out.textures.len() - 1
+            })
+        };
+        let drawn = mesh
+            .sections
+            .iter()
+            .filter(|s| !s.disabled && s.num_vertices > 0 && s.index_count > 0);
+        for (part, sec) in drawn.enumerate() {
+            let Some(mat) = mesh.materials.get(sec.mat_idx) else { continue };
+            let mat = ParsedMaterial { name: mat.name.clone(), package: mat.package.clone() };
+            let (roles, all) = material_texture_usage(store, &model_dir, &mat, progress)?;
+            for vfs in all {
+                let t = add(&mut out, &vfs);
+                out.textures[t].parts.insert(part);
+            }
+            for (role, vfs) in roles {
+                let t = add(&mut out, &vfs);
+                if role != "outline_diffuse" {
+                    out.textures[t].parts.insert(part);
+                    out.roles.insert((part, role), t);
+                }
+            }
+        }
+        // Other looks of the same model, so they are recognised instead of mistaken.
+        let prefix = format!("{model_dir}/").to_ascii_lowercase();
+        let mut siblings: Vec<String> = store
+            .list_files()
+            .into_iter()
+            .filter(|f| f.to_ascii_lowercase().starts_with(&prefix) && f.ends_with(".uasset"))
+            .map(|f| f[..f.len() - 7].to_string())
+            .filter(|f| f.rsplit('/').next().unwrap_or("").starts_with("T_"))
+            .collect();
+        siblings.sort();
+        for vfs in siblings {
+            add(&mut out, &vfs);
+        }
+
+        let tmp = std::env::temp_dir().join(format!("wai_ref_tex_{}.dds", std::process::id()));
+        for (t, vfs) in out.textures.iter_mut().zip(&paths) {
+            let ok = export_texture_to_dds(store, vfs, &tmp, false, false, 256, &|_| {});
+            if matches!(ok, Ok(true)) {
+                t.thumb = decode_dds_rgba8(&tmp)
+                    .and_then(|d| Thumb::new(&d.rgba, d.width as usize, d.height as usize));
+            }
+        }
+        let _ = std::fs::remove_file(&tmp);
+        Ok(out)
+    }
+
+    fn role_on(&self, part: usize, textures: &[usize]) -> Option<&str> {
+        self.roles
+            .iter()
+            .filter(|((p, _), t)| *p == part && textures.contains(t))
+            .map(|((_, role), _)| role.as_str())
+            .min()
+    }
+}
+
+/// What is known about one texture of the mod. Files replacing the same game texture (same
+/// hash) belong together even when the author changed the picture in some of them.
+#[derive(Debug, Clone, Default)]
+pub struct ModTexture {
+    /// Parts listed in the file name; empty when unknown.
+    pub parts: BTreeSet<usize>,
+    pub thumbs: Vec<Thumb>,
+    /// Slot guessed from the picture, per part kind it may be used on.
+    pub looks_like: HashSet<String>,
+    pub small: bool,
+}
+
+/// Result: which mod texture goes into each (part, slot).
+#[derive(Debug, Default)]
+pub struct TexturePlan {
+    /// Mod texture index → game textures it is a copy of (several when they look the same).
+    pub identity: HashMap<usize, Vec<usize>>,
+    pub slots: HashMap<(usize, String), usize>,
+}
+
+const SAME_PICTURE: f32 = 0.7;
+
+fn identify(game: &GameTextures, tex: &ModTexture) -> Vec<usize> {
+    let mut near: Vec<(f32, usize)> = Vec::new();
+    for (i, g) in game.textures.iter().enumerate() {
+        let Some(ref gt) = g.thumb else { continue };
+        if let Some(d) = tex.thumbs.iter().map(|t| t.distance(gt)).min_by(f32::total_cmp) {
+            near.push((d, i));
+        }
+    }
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let Some(&(best, _)) = near.first() else { return Vec::new() };
+    if best > SAME_PICTURE {
+        return Vec::new();
+    }
+    let limit = (best * 1.5).max(best + 0.1);
+    near.into_iter().take_while(|n| n.0 <= limit).map(|n| n.1).collect()
+}
+
+fn looks_compatible(tex: &ModTexture, role: &str) -> bool {
+    tex.looks_like.contains(role)
+        || (role == "normal" && tex.thumbs.iter().any(Thumb::could_be_normal_map))
+        || (role == "diffuse" && tex.looks_like.contains("shared"))
+        // Masks are easily confused with one another, colour and normal maps are not.
+        || (matches!(role, "type_mask" | "id_mask" | "region_id" | "hair_mask")
+            && tex
+                .looks_like
+                .iter()
+                .any(|r| matches!(r.as_str(), "type_mask" | "id_mask" | "region_id" | "hair_mask")))
+}
+
+/// `present` lists the parts the mod draws.
+pub fn plan_textures(
+    game: &GameTextures,
+    textures: &[ModTexture],
+    present: &BTreeSet<usize>,
+) -> TexturePlan {
+    let mut plan = TexturePlan::default();
+    for (i, t) in textures.iter().enumerate() {
+        let same = identify(game, t);
+        if !same.is_empty() {
+            plan.identity.insert(i, same);
+        }
+    }
+    let mut roles: Vec<(&(usize, String), &usize)> = game.roles.iter().collect();
+    roles.sort();
+
+    // 1. Pictures recognised as a copy of the original.
+    for (key, gt) in &roles {
+        let hit = plan
+            .identity
+            .iter()
+            .filter(|(i, same)| {
+                same.contains(gt)
+                    && (textures[**i].parts.is_empty() || textures[**i].parts.contains(&key.0))
+            })
+            // the most specific one when flat pictures match several
+            .min_by_key(|(i, same)| (same.len(), textures[**i].parts.len(), **i))
+            .map(|(i, _)| *i);
+        if let Some(i) = hit {
+            plan.slots.insert((*key).clone(), i);
+        }
+    }
+
+    // 2. Pictures the author changed: match what is left over on both sides.
+    let taken: HashSet<usize> = plan.slots.values().copied().collect();
+    let filled: HashSet<usize> = roles
+        .iter()
+        .filter(|(k, _)| plan.slots.contains_key(*k))
+        .map(|(_, t)| **t)
+        .collect();
+    let mut options: Vec<(f32, usize, usize)> = Vec::new(); // cost, game texture, mod texture
+    for (gi, g) in game.textures.iter().enumerate() {
+        if filled.contains(&gi) {
+            continue;
+        }
+        let used: Vec<&(usize, String)> = roles
+            .iter()
+            .filter(|(k, t)| **t == gi && present.contains(&k.0) && k.1 != "skin")
+            .map(|(k, _)| *k)
+            .collect();
+        let Some(role) = used.first().map(|k| k.1.as_str()) else { continue };
+        let want: BTreeSet<usize> = used.iter().map(|k| k.0).collect();
+        for (ti, t) in textures.iter().enumerate() {
+            if taken.contains(&ti) || plan.identity.contains_key(&ti) || !looks_compatible(t, role) {
+                continue;
+            }
+            if !t.parts.is_empty() && t.parts.is_disjoint(&want) {
+                continue;
+            }
+            let extra = if t.parts.is_empty() { 2 } else { t.parts.difference(&want).count() };
+            let missing = if t.parts.is_empty() { 0 } else { want.difference(&t.parts).count() };
+            let picture = match &g.thumb {
+                Some(gt) => t
+                    .thumbs
+                    .iter()
+                    .map(|x| x.distance(gt))
+                    .min_by(f32::total_cmp)
+                    .unwrap_or(60.0),
+                None => 60.0,
+            };
+            let guess = if t.looks_like.contains(role) { 0.0 } else { 25.0 };
+            let size = if t.small { 25.0 } else { 0.0 };
+            let cost = picture + (extra * 8 + missing * 10) as f32 + guess + size;
+            options.push((cost, gi, ti));
+        }
+    }
+    options.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let (mut done_game, mut done_mod) = (HashSet::new(), HashSet::new());
+    for (_, gi, ti) in options {
+        if done_game.contains(&gi) || done_mod.contains(&ti) {
+            continue;
+        }
+        done_game.insert(gi);
+        done_mod.insert(ti);
+        for (key, t) in &roles {
+            if **t == gi && (textures[ti].parts.is_empty() || textures[ti].parts.contains(&key.0)) {
+                plan.slots.insert((*key).clone(), ti);
+            }
+        }
+    }
+    plan
+}
+
+impl TexturePlan {
+    /// Slot of a texture the mod binds itself. `Some(None)`: known, but not used by this importer.
+    pub fn known_role<'a>(
+        &self,
+        game: &'a GameTextures,
+        part: usize,
+        texture: usize,
+    ) -> Option<Option<&'a str>> {
+        let same = self.identity.get(&texture)?;
+        Some(game.role_on(part, same))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INI: &str = "[TextureOverrideComponent1]\nhash = 1\nmatch_first_index = 100\nmatch_index_count = 60\n$\\WWMIv1\\vg_count = 7\n\
+        [TextureOverrideComponent0]\nmatch_first_index = 0\nmatch_index_count = 100\n  $\\WWMIv1\\vg_count = 5\n\
+        [TextureOverrideComponent2]\nmatch_first_index = 160\nmatch_index_count = 9\n$\\WWMIv1\\vg_count = 2\n\
+        [TextureOverrideTexture0]\nhash = 05fa5499\nthis = ResourceTexture0\n";
+
+    #[test]
+    fn character_is_recognised_by_its_parts() {
+        let parts = read_mod_components([INI]);
+        assert_eq!(parts.iter().map(|p| p.vg_count).collect::<Vec<_>>(), [Some(5), Some(7), Some(2)]);
+        let right = vec![(0, 100, 5), (100, 60, 7), (160, 9, 2)];
+        // a later game version with other triangle counts but the same bones
+        let updated = vec![(0, 90, 5), (90, 60, 7), (150, 9, 2)];
+        let other = vec![(0, 80, 5), (80, 60, 9), (140, 9, 3)];
+        assert_eq!(pick_best_match(&parts, &[other.clone(), right]), Some(1));
+        assert_eq!(pick_best_match(&parts, &[updated, other.clone()]), Some(0));
+        assert_eq!(pick_best_match(&parts, &[other]), None, "must not guess");
+    }
+
+    fn flat(v: u8) -> Thumb {
+        Thumb::new(&[v; 64], 4, 4).unwrap()
+    }
+
+    #[test]
+    fn effect_masks_and_foreign_textures_stay_out_of_the_slots() {
+        // part 0 uses Cloth_D + Cloth_N, part 1 Up_D + Up_N; both also bind an effect texture
+        let tex = |name: &str, parts: &[usize], v| GameTexture {
+            name: name.into(),
+            parts: parts.iter().copied().collect(),
+            thumb: Some(flat(v)),
+        };
+        let game = GameTextures {
+            textures: vec![
+                tex("Cloth_D", &[0], 10),
+                tex("Cloth_N", &[0], 50),
+                tex("Up_D", &[1], 90),
+                tex("Up_N", &[1], 130),
+                tex("Fx", &[0, 1], 200),
+            ],
+            roles: [((0, "diffuse"), 0), ((0, "normal"), 1), ((1, "diffuse"), 2), ((1, "normal"), 3)]
+                .into_iter()
+                .map(|((p, r), t)| ((p, r.to_string()), t))
+                .collect(),
+        };
+        let m = |parts: &[usize], v, looks: &str| ModTexture {
+            parts: parts.iter().copied().collect(),
+            thumbs: vec![flat(v)],
+            looks_like: HashSet::from([looks.to_string()]),
+            small: false,
+        };
+        let mods = [
+            m(&[0, 1], 10, "diffuse"),  // Cloth_D, listed for both parts
+            m(&[0, 1], 200, "normal"),  // the effect texture, looks like a normal map
+            m(&[0, 1], 70, "diffuse"),  // repainted Up_D
+            m(&[1], 131, "normal"),     // repainted Up_N
+        ];
+        let plan = plan_textures(&game, &mods, &BTreeSet::from([0, 1]));
+        let slot = |p: usize, r: &str| plan.slots.get(&(p, r.to_string())).copied();
+        assert_eq!(slot(0, "diffuse"), Some(0));
+        assert_eq!(slot(1, "diffuse"), Some(2));
+        assert_eq!(slot(1, "normal"), Some(3));
+        assert_eq!(slot(0, "normal"), None, "the original is used instead of a wrong one");
+        assert_eq!(plan.known_role(&game, 0, 1), Some(None));
+        assert_eq!(plan.known_role(&game, 1, 2), None);
+    }
+}
