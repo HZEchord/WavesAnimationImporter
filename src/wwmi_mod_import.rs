@@ -1,7 +1,8 @@
 use crate::deps::safe_extract;
 use crate::fmodel_char::{
-    classify_primitive, compact_primitive_bones, write_character_bundle, BundleSummary,
-    CharacterEntry, CharactersFile, PrimCloud, KNOWN_FMODEL_NAMES,
+    classify_primitive, compact_primitive_bones, compute_rgba_dhash, decode_dds_rgba8,
+    write_character_bundle, BundleSummary, CharacterEntry, CharactersFile, PrimCloud,
+    KNOWN_FMODEL_NAMES,
 };
 use crate::pak_reader::{
     discover_pak_characters, parse_skeletal_mesh, AssetStore, KuroPakStore, CHARACTER_PREFIX,
@@ -90,24 +91,184 @@ pub fn inspect_dds_header(path: &Path) -> Option<DdsHeaderInfo> {
     })
 }
 
-pub fn classify_dds_role(
-    dds_path: &Path,
-    res_name: &str,
+const fn build_crc32c_table() -> [u32; 256] {
+    let mut t = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if (c & 1) != 0 { (c >> 1) ^ 0x82F6_3B78 } else { c >> 1 };
+            k += 1;
+        }
+        t[i] = c;
+        i += 1;
+    }
+    t
+}
+
+static CRC32C_TABLE: [u32; 256] = build_crc32c_table();
+
+fn crc32c_update(crc: u32, data: &[u8]) -> u32 {
+    let mut c = crc ^ 0xFFFF_FFFF;
+    for &b in data {
+        c = CRC32C_TABLE[((c ^ (b as u32)) & 0xFF) as usize] ^ (c >> 8);
+    }
+    c ^ 0xFFFF_FFFF
+}
+
+fn typeless_dxgi(dxgi: u32) -> u32 {
+    match dxgi {
+        98 | 99 => 97,
+        77 | 78 => 76,
+        71 | 72 => 70,
+        83 | 84 => 82,
+        28 | 29 => 27,
+        87 | 91 => 90,
+        61 => 60,
+        other => other,
+    }
+}
+
+fn extract_t_hash_from_name(name: &str) -> Option<u32> {
+    let re = Regex::new(r"(?i)(?:^|[\s_\-])t=([0-9a-f]{8})(?:$|[^0-9a-f])").unwrap();
+    let caps = re.captures(name)?;
+    u32::from_str_radix(&caps[1], 16).ok()
+}
+
+#[derive(Debug, Clone)]
+struct DdsProbe {
+    width: u32,
+    height: u32,
+    dxgi: u32,
+    is_srgb: bool,
+    comp_indices: Option<Vec<i32>>,
+    is_author_modified: bool,
+    is_rg_normal: bool,
+    is_zero_alpha_gray_id: bool,
+    is_zero_alpha_color_mask: bool,
+    dhash: Option<u64>,
+}
+
+fn probe_dds(path: &Path) -> Option<DdsProbe> {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let comp_indices = dds_component_indices(stem);
+    let thash = extract_t_hash_from_name(stem);
+
+    if let Some(dec) = decode_dds_rgba8(path) {
+        let mut is_author_modified = true;
+        if let Some(expected) = thash {
+            if let Some(mip0) = dec.raw_bytes.get(dec.header_len..dec.header_len + dec.mip0_len) {
+                let c0 = crc32c_update(0, mip0);
+                let max_dim = dec.width.max(dec.height).max(1);
+                let mips_full = (max_dim as f64).log2().floor() as u32 + 1;
+                let tless = typeless_dxgi(dec.dxgi);
+                'hash_chk: for ml in [mips_full, 1, mips_full.saturating_sub(1)] {
+                    for fm in [tless, dec.dxgi, 87, 90, 27, 28] {
+                        let vals = [dec.width, dec.height, ml, 1, fm, 1, 0, 0, 8, 0, 0];
+                        let mut desc = [0u8; 44];
+                        for (idx, val) in vals.iter().enumerate() {
+                            desc[idx * 4..idx * 4 + 4].copy_from_slice(&val.to_le_bytes());
+                        }
+                        if crc32c_update(c0, &desc) == expected {
+                            is_author_modified = false;
+                            break 'hash_chk;
+                        }
+                    }
+                }
+            }
+        }
+
+        let n_px = (dec.rgba.len() / 4).max(1);
+        let step = (n_px / 16_384).max(1);
+        let mut cnt = 0u64;
+        let mut sum_r = 0u64;
+        let mut sum_g = 0u64;
+        let mut sum_b = 0u64;
+        let mut sum_a = 0u64;
+        let mut low_b = 0u64;
+        let mut low_a = 0u64;
+        let mut gray = 0u64;
+        for px in dec.rgba.chunks_exact(4).step_by(step) {
+            let (r, g, b, a) = (px[0], px[1], px[2], px[3]);
+            sum_r += r as u64;
+            sum_g += g as u64;
+            sum_b += b as u64;
+            sum_a += a as u64;
+            if b <= 20 {
+                low_b += 1;
+            }
+            if a <= 16 {
+                low_a += 1;
+            }
+            if r.abs_diff(g).max(g.abs_diff(b)) <= 6 {
+                gray += 1;
+            }
+            cnt += 1;
+        }
+        let fc = cnt.max(1) as f64;
+        let mean_r = sum_r as f64 / fc;
+        let mean_g = sum_g as f64 / fc;
+        let mean_a = sum_a as f64 / fc;
+        let mean_b = sum_b as f64 / fc;
+        let frac_low_b = low_b as f64 / fc;
+        let frac_low_a = low_a as f64 / fc;
+        let frac_gray = gray as f64 / fc;
+        let large_tex = dec.width >= 256 && dec.height >= 256;
+
+        let is_rg_normal = large_tex
+            && frac_low_b >= 0.75
+            && (85.0..=175.0).contains(&mean_r)
+            && (85.0..=175.0).contains(&mean_g);
+        let is_zero_alpha_gray_id =
+            large_tex && frac_low_a >= 0.90 && mean_a <= 16.0 && frac_gray >= 0.92;
+        let is_zero_alpha_color_mask = large_tex
+            && frac_low_a >= 0.80
+            && mean_a <= 25.0
+            && !is_zero_alpha_gray_id
+            && (mean_r >= 110.0 || mean_g >= 110.0 || mean_b >= 110.0);
+
+        let dhash = compute_rgba_dhash(&dec.rgba, dec.width, dec.height);
+        return Some(DdsProbe {
+            width: dec.width,
+            height: dec.height,
+            dxgi: dec.dxgi,
+            is_srgb: dec.is_srgb,
+            comp_indices,
+            is_author_modified,
+            is_rg_normal,
+            is_zero_alpha_gray_id,
+            is_zero_alpha_color_mask,
+            dhash,
+        });
+    }
+
+    let info = inspect_dds_header(path)?;
+    Some(DdsProbe {
+        width: info.width,
+        height: info.height,
+        dxgi: info.dxgi_format,
+        is_srgb: info.is_srgb,
+        comp_indices,
+        is_author_modified: true,
+        is_rg_normal: false,
+        is_zero_alpha_gray_id: false,
+        is_zero_alpha_color_mask: false,
+        dhash: None,
+    })
+}
+
+fn classify_dds_probe(
+    probe: Option<&DdsProbe>,
+    stem_and_res: &str,
     comp_kind: &str,
     slot_hint: &str,
 ) -> &'static str {
-    let stem_low = dds_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let tag = format!("{} {stem_low}", res_name.to_ascii_lowercase());
-    let hdr = inspect_dds_header(dds_path);
-
+    let tag = stem_and_res.to_ascii_lowercase();
     if tag.contains("_skin") || tag.contains("skinramp") || tag.contains("ramp") {
         return "skin";
     }
-    if tag.contains("_hm") || tag.contains("hairmask") || tag.contains("hair_mask") {
+    if tag.contains("_hm") || tag.contains("hairmask") || tag.contains("hair_mask") || tag.contains("_sdf") {
         return "hair_mask";
     }
     if tag.contains("_ftm") || tag.contains("typemask") || tag.contains("type_mask") {
@@ -122,16 +283,21 @@ pub fn classify_dds_role(
         || tag.contains("id_mask"))
         && !tag.ends_with("guid")
     {
-        return "id_mask";
+        return if comp_kind == "face" { "type_mask" } else { "id_mask" };
     }
     let re_n = Regex::new(r"(?:^|[_\-\s])n$").unwrap();
+    let stem_only = tag.split_whitespace().last().unwrap_or("");
     if tag.contains("normal")
         || tag.contains("lightmap")
         || tag.contains("_n")
         || tag.contains("-n")
-        || re_n.is_match(&stem_low)
+        || re_n.is_match(stem_only)
     {
-        return "normal";
+        return if matches!(comp_kind, "hair" | "bangs") {
+            "hair_mask"
+        } else {
+            "normal"
+        };
     }
     if tag.contains("mask") && matches!(comp_kind, "bangs" | "hair") {
         return "hair_mask";
@@ -142,28 +308,47 @@ pub fn classify_dds_role(
         || tag.contains("basecolor")
         || tag.contains("maintex")
         || tag.contains("color")
-        || re_d.is_match(&stem_low)
+        || re_d.is_match(stem_only)
     {
         return "diffuse";
     }
 
-    if let Some(info) = hdr {
-        if info.is_srgb {
-            if info.height > 0 && info.height <= 64 && info.width >= 128 {
-                return "skin";
-            }
-            return "diffuse";
+    if let Some(p) = probe {
+        if (p.height > 0 && p.height <= 64 && p.width >= 128)
+            || (p.width == 512 && p.height == 512 && p.dxgi == 78)
+        {
+            return "skin";
         }
-        if info.dxgi_format == 83 {
-            return "normal";
+        if p.dxgi == 61 || p.dxgi == 80 || p.is_zero_alpha_gray_id {
+            return "region_id";
         }
-        if !slot_hint.eq_ignore_ascii_case("ps-t0") {
-            return if matches!(comp_kind, "bangs" | "hair") {
+        if p.dxgi == 28 && !p.is_srgb && p.width >= 1024 && p.height >= 1024 {
+            return if matches!(comp_kind, "face" | "eye") {
                 "hair_mask"
             } else {
-                "type_mask"
+                "region_id"
             };
         }
+        if p.is_rg_normal && p.is_srgb {
+            return "normal";
+        }
+        if matches!(p.dxgi, 98 | 83 | 84) || p.is_rg_normal {
+            return if matches!(comp_kind, "hair" | "bangs") {
+                "hair_mask"
+            } else {
+                "normal"
+            };
+        }
+        if matches!(p.dxgi, 71 | 77) || p.is_zero_alpha_color_mask {
+            return "type_mask";
+        }
+        if slot_hint.eq_ignore_ascii_case("ps-t0")
+            || p.is_srgb
+            || (p.width < 256 && p.height < 256)
+        {
+            return "diffuse";
+        }
+        return "type_mask";
     }
     if slot_hint.eq_ignore_ascii_case("ps-t0") {
         return "diffuse";
@@ -176,6 +361,22 @@ pub fn classify_dds_role(
         };
     }
     "diffuse"
+}
+
+pub fn classify_dds_role(
+    dds_path: &Path,
+    res_name: &str,
+    comp_kind: &str,
+    slot_hint: &str,
+) -> &'static str {
+    let stem_low = dds_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let tag = format!("{} {stem_low}", res_name.to_ascii_lowercase());
+    let probe = probe_dds(dds_path);
+    classify_dds_probe(probe.as_ref(), &tag, comp_kind, slot_hint)
 }
 
 fn dds_component_indices(stem: &str) -> Option<Vec<i32>> {
@@ -322,10 +523,19 @@ fn tokenize_cond(expr: &str) -> Vec<Tok> {
             }
             '$' | '\\' | 'a'..='z' | 'A'..='Z' | '_' => {
                 let start = i;
+                let rest_low = expr[start..].get(..3).unwrap_or("").to_ascii_lowercase();
+                let is_reg = matches!(
+                    rest_low.as_str(),
+                    "vs-" | "ps-" | "cs-" | "gs-" | "hs-" | "ds-"
+                );
                 i += 1;
+                let mut seen_dash = false;
                 while i < bytes.len() {
                     let ch = bytes[i] as char;
                     if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '\\' | '$' | '.') {
+                        i += 1;
+                    } else if is_reg && ch == '-' && !seen_dash {
+                        seen_dash = true;
                         i += 1;
                     } else {
                         break;
@@ -513,6 +723,23 @@ impl<'a> CondParser<'a> {
             _ => 0.0,
         }
     }
+}
+
+pub fn eval_ini_num(expr: &str, env: &HashMap<String, f64>) -> Option<f64> {
+    let trimmed = expr.split(';').next().unwrap_or("").trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let toks = tokenize_cond(trimmed);
+    if toks.is_empty() {
+        return None;
+    }
+    let mut parser = CondParser {
+        toks,
+        pos: 0,
+        env,
+    };
+    Some(parser.parse_or())
 }
 
 pub fn eval_ini_cond(expr: &str, env: &HashMap<String, f64>) -> bool {
@@ -744,43 +971,106 @@ fn is_internal_wwmi_var(name_low: &str) -> bool {
             | "$custom_mesh_scale"
             | "$vg_offset"
             | "$vg_count"
+            | "$menu"
+            | "$help"
+            | "$show_menu"
+            | "$show_help"
+            | "$slots_saved"
+            | "$credit"
+            | "$credits"
+            | "$notification"
     ) || name_low.starts_with("$shapekey")
         || name_low.starts_with("$merge_status")
         || name_low.starts_with("$blend_remap")
+        || name_low.starts_with("$saved")
+        || name_low.starts_with("$slot")
+        || name_low.starts_with("$temp")
+        || name_low.starts_with("$prev_")
+        || name_low.starts_with("$last_")
 }
 
-fn parse_toggles_from_ini_text(raw_text: &str, out: &mut Vec<(String, f64)>) {
-    let re_const =
-        Regex::new(r"(?i)^(?:global\s+)?(?:persist\s+)?(\$[A-Za-z0-9_]+)\s*=\s*([-+]?\d+(?:\.\d+)?)")
-            .unwrap();
-    let mut in_constants = false;
+struct ToggleEntry {
+    name: String,
+    default: f64,
+    values: Vec<f64>,
+}
+
+fn parse_toggles_from_ini_text(raw_text: &str, out: &mut Vec<ToggleEntry>) {
+    let re_const = Regex::new(
+        r"(?i)^(?:global\s+)?(persist\s+)?(\$[A-Za-z0-9_]+)\s*=\s*([-+]?\d+(?:\.\d+)?)",
+    )
+    .unwrap();
+    let re_key_var = Regex::new(r"(?i)^(\$[A-Za-z0-9_]+)\s*=\s*(.+)$").unwrap();
+
+    let mut const_vars: Vec<(String, f64, bool)> = Vec::new();
+    let mut key_cycles: HashMap<String, Vec<f64>> = HashMap::new();
+    let mut section_kind = 0u8; // 1 = constants, 2 = key*
+
     for raw_line in raw_text.lines() {
         let stripped = raw_line.trim();
         if stripped.is_empty() || stripped.starts_with(';') {
             continue;
         }
         if stripped.starts_with('[') && stripped.ends_with(']') {
-            in_constants = stripped[1..stripped.len() - 1]
-                .trim()
-                .eq_ignore_ascii_case("constants");
+            let sname = stripped[1..stripped.len() - 1].trim().to_ascii_lowercase();
+            section_kind = if sname == "constants" {
+                1
+            } else if sname.starts_with("key") {
+                2
+            } else {
+                0
+            };
             continue;
         }
-        if in_constants {
+        if section_kind == 1 {
             if let Some(caps) = re_const.captures(stripped) {
-                let name = caps[1].to_string();
-                let low = name.to_ascii_lowercase();
-                if !is_internal_wwmi_var(&low) && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(&low)) {
-                    if let Ok(v) = caps[2].parse::<f64>() {
-                        out.push((name, v));
-                    }
+                let is_persist = caps.get(1).is_some();
+                let name = caps[2].to_string();
+                if let Ok(v) = caps[3].parse::<f64>() {
+                    const_vars.push((name, v, is_persist));
                 }
             }
+        } else if section_kind == 2 {
+            if let Some(caps) = re_key_var.captures(stripped) {
+                let low = caps[1].to_ascii_lowercase();
+                let vals: Vec<f64> = caps[2]
+                    .split(',')
+                    .filter_map(|p| p.trim().parse::<f64>().ok())
+                    .collect();
+                if vals.len() >= 2 {
+                    key_cycles.insert(low, vals);
+                }
+            }
+        }
+    }
+
+    let filter_mode =
+        const_vars.iter().any(|(_, _, p)| *p) || !key_cycles.is_empty();
+    for (name, default_val, is_persist) in const_vars {
+        let low = name.to_ascii_lowercase();
+        if is_internal_wwmi_var(&low) {
+            continue;
+        }
+        if filter_mode && !is_persist && !key_cycles.contains_key(&low) {
+            continue;
+        }
+        if !out.iter().any(|t| t.name.eq_ignore_ascii_case(&low)) {
+            let values = key_cycles
+                .get(&low)
+                .filter(|v| v.len() >= 2)
+                .cloned()
+                .unwrap_or_else(|| vec![0.0, 1.0]);
+            out.push(ToggleEntry {
+                name,
+                default: default_val,
+                values,
+            });
         }
     }
 }
 
 pub fn inspect_wwmi_mod_toggles(mod_source: &Path) -> Vec<serde_json::Value> {
-    let mut found: Vec<(String, f64)> = Vec::new();
+    let mut found: Vec<ToggleEntry> = Vec::new();
     if mod_source.is_dir() {
         let (_, inis) = select_active_mod_root_and_inis(mod_source);
         for ini in inis {
@@ -822,7 +1112,7 @@ pub fn inspect_wwmi_mod_toggles(mod_source: &Path) -> Vec<serde_json::Value> {
     }
     found
         .into_iter()
-        .map(|(name, default)| serde_json::json!({ "name": name, "default": default }))
+        .map(|t| serde_json::json!({ "name": t.name, "default": t.default, "values": t.values }))
         .collect()
 }
 
@@ -908,6 +1198,7 @@ pub struct ParsedWwmiMod {
     pub vg_merges: Vec<VgMerge>,
     pub draws: Vec<WwmiDrawCall>,
     pub all_dds: Vec<PathBuf>,
+    pub active_dds: HashSet<PathBuf>,
 }
 
 pub fn parse_wwmi_mod_folder(
@@ -1025,11 +1316,67 @@ pub fn parse_wwmi_mod_folder(
         }
     }
 
+    // Pre-scan [TextureOverride*BoneDataCB*] filter_index so `if vs-cb4 == 3381.7777` activates SkeletonMerger,
+    // and [TextureOverride*FormatBC7*] filter_index so RabbitFX-less `CommandListBindTextures*` activates ps-t0..ps-t3.
+    let mut bone_cb_filter = 3381.7777f64;
+    let mut bc7_tex_filter: Option<f64> = None;
+    let mut bc7_tex_is_lod = true;
+    for (_, sname, lines) in &sections_raw {
+        let slow = sname.to_ascii_lowercase();
+        if slow.starts_with("textureoverride") && slow.contains("bonedatacb") {
+            for ln in lines {
+                if ln.starts_with(';') {
+                    continue;
+                }
+                if let Some((k, v)) = ln.split_once('=') {
+                    if k.trim().eq_ignore_ascii_case("filter_index") {
+                        if let Ok(fi) = v.trim().parse::<f64>() {
+                            bone_cb_filter = fi;
+                        }
+                    }
+                }
+            }
+        } else if slow.starts_with("textureoverride") {
+            let mut has_bc7 = false;
+            let mut fi_val: Option<f64> = None;
+            for ln in lines {
+                if ln.starts_with(';') {
+                    continue;
+                }
+                if let Some((k, v)) = ln.split_once('=') {
+                    let kl = k.trim().to_ascii_lowercase();
+                    if kl == "match_format" && v.to_ascii_lowercase().contains("bc7") {
+                        has_bc7 = true;
+                    } else if kl == "filter_index" {
+                        fi_val = v.trim().parse::<f64>().ok();
+                    }
+                }
+            }
+            if has_bc7 {
+                if let Some(fi) = fi_val {
+                    let is_lod = slow.ends_with("lod");
+                    if bc7_tex_filter.is_none() || (bc7_tex_is_lod && !is_lod) {
+                        bc7_tex_filter = Some(fi);
+                        bc7_tex_is_lod = is_lod;
+                    }
+                }
+            }
+        }
+    }
+
     // WWMI Mods start disabled at init until RegisterMod runs in-game; simulate active runtime state.
     constants.insert("$mod_enabled".to_string(), 1.0);
     constants.insert("$object_detected".to_string(), 1.0);
     constants.insert("$state_id".to_string(), 1.0);
     constants.insert("$enable_ib_callbacks".to_string(), 1.0);
+    constants.insert("vs-cb4".to_string(), bone_cb_filter);
+    constants.insert("vs-cb3".to_string(), bone_cb_filter);
+    if let Some(bf) = bc7_tex_filter {
+        constants.insert("ps-t0".to_string(), bf);
+        constants.insert("ps-t1".to_string(), 0.0);
+        constants.insert("ps-t2".to_string(), 0.0);
+        constants.insert("ps-t3".to_string(), bf);
+    }
 
     if let Some(ov) = var_overrides {
         for (k, &v) in ov {
@@ -1135,7 +1482,9 @@ pub fn parse_wwmi_mod_folder(
     // 3. Walk [TextureOverride*] + CommandLists
     let mut vg_merges: Vec<VgMerge> = Vec::new();
     let mut draws: Vec<WwmiDrawCall> = Vec::new();
+    let mut active_dds: HashSet<PathBuf> = HashSet::new();
     let re_mesh = Regex::new(r"(?i)\[mesh:([^\]]+)\]").unwrap();
+    let re_draw_comment = Regex::new(r"(?i)^;\s*draw\s+(.+)$").unwrap();
 
     struct WalkState {
         section_name: String,
@@ -1154,7 +1503,9 @@ pub fn parse_wwmi_mod_folder(
         remap_buf_to_id: &HashMap<String, usize>,
         vg_merges: &mut Vec<VgMerge>,
         draws: &mut Vec<WwmiDrawCall>,
+        active_dds: &mut HashSet<PathBuf>,
         re_mesh: &Regex,
+        re_draw_comment: &Regex,
         re_ref_prefix: &Regex,
         depth: usize,
     ) {
@@ -1167,8 +1518,10 @@ pub fn parse_wwmi_mod_folder(
 
         for ln in lines {
             if ln.starts_with(';') {
-                if let Some(caps) = re_mesh.captures(ln) {
-                    if is_active(&cond_stack) {
+                if is_active(&cond_stack) {
+                    if let Some(caps) = re_mesh.captures(ln) {
+                        state.mesh_label = caps[1].trim().to_string();
+                    } else if let Some(caps) = re_draw_comment.captures(ln) {
                         state.mesh_label = caps[1].trim().to_string();
                     }
                 }
@@ -1225,7 +1578,7 @@ pub fn parse_wwmi_mod_folder(
                     state.match_first_index = mfi;
                 }
             } else if kl.starts_with('$') {
-                if let Ok(val) = v.parse::<f64>() {
+                if let Some(val) = eval_ini_num(v, &state.env) {
                     if let Some(tail) = kl.rsplit('\\').next() {
                         let short_k = if tail.starts_with('$') {
                             tail.to_string()
@@ -1253,7 +1606,11 @@ pub fn parse_wwmi_mod_folder(
                 }
             } else if kl.starts_with("ps-t") || kl.starts_with("resource") || kl == "this" {
                 let rref = re_ref_prefix.replace(&vl, "").trim().to_string();
-                if let Some(rinfo) = resources.get(&rref) {
+                if kl.starts_with("ps-t")
+                    && (rref == "null" || rref.starts_with("resourcesaved"))
+                {
+                    state.textures.remove(&kl);
+                } else if let Some(rinfo) = resources.get(&rref) {
                     if rinfo
                         .abs_path
                         .extension()
@@ -1261,6 +1618,10 @@ pub fn parse_wwmi_mod_folder(
                         .map(|e| e.eq_ignore_ascii_case("dds"))
                         .unwrap_or(false)
                     {
+                        active_dds.insert(
+                            fs::canonicalize(&rinfo.abs_path)
+                                .unwrap_or_else(|_| rinfo.abs_path.clone()),
+                        );
                         state.textures.insert(kl, rinfo.clone());
                     }
                 }
@@ -1281,6 +1642,7 @@ pub fn parse_wwmi_mod_folder(
                         vg_merges.push(vm);
                     }
                 } else if let Some(sub_lines) = section_map.get(&vl) {
+                    let prev_tex_cnt = state.textures.len();
                     walk_lines(
                         sub_lines,
                         state,
@@ -1289,10 +1651,43 @@ pub fn parse_wwmi_mod_folder(
                         remap_buf_to_id,
                         vg_merges,
                         draws,
+                        active_dds,
                         re_mesh,
+                        re_draw_comment,
                         re_ref_prefix,
                         depth + 1,
                     );
+                    // Fallback pass for 2-slot components (e.g. Face): (ps-t0 != bf && ps-t1 == bf)
+                    if state.textures.len() == prev_tex_cnt && vl.contains("bindtexture") {
+                        if let Some(bf) = state.env.get("ps-t3").copied().filter(|&x| x > 0.0) {
+                            let old_t0 = state.env.get("ps-t0").copied();
+                            let old_t1 = state.env.get("ps-t1").copied();
+                            state.env.insert("ps-t0".into(), 0.0);
+                            state.env.insert("ps-t1".into(), bf);
+                            state.env.insert("ps-t3".into(), 0.0);
+                            walk_lines(
+                                sub_lines,
+                                state,
+                                section_map,
+                                resources,
+                                remap_buf_to_id,
+                                vg_merges,
+                                draws,
+                                active_dds,
+                                re_mesh,
+                                re_draw_comment,
+                                re_ref_prefix,
+                                depth + 1,
+                            );
+                            if let Some(v0) = old_t0 {
+                                state.env.insert("ps-t0".into(), v0);
+                            }
+                            if let Some(v1) = old_t1 {
+                                state.env.insert("ps-t1".into(), v1);
+                            }
+                            state.env.insert("ps-t3".into(), bf);
+                        }
+                    }
                 }
             } else if kl == "drawindexed" {
                 let parts: Vec<&str> = v.split(',').map(|p| p.trim()).collect();
@@ -1359,7 +1754,9 @@ pub fn parse_wwmi_mod_folder(
                 &remap_buf_to_id,
                 &mut vg_merges,
                 &mut draws,
+                &mut active_dds,
                 &re_mesh,
+                &re_draw_comment,
                 &re_ref_prefix,
                 0,
             );
@@ -1419,6 +1816,7 @@ pub fn parse_wwmi_mod_folder(
         vg_merges,
         draws: unique_draws,
         all_dds,
+        active_dds,
     })
 }
 
@@ -2003,9 +2401,92 @@ pub fn import_wwmi_mod(
         Ok(dst_name)
     };
 
+    let mut probes: HashMap<PathBuf, DdsProbe> = HashMap::new();
+    for p_dds in &parsed.all_dds {
+        if let Some(pr) = probe_dds(p_dds) {
+            probes.insert(p_dds.clone(), pr);
+        }
+    }
+    for d in &parsed.draws {
+        for rinfo in d.textures.values() {
+            if !probes.contains_key(&rinfo.abs_path) {
+                if let Some(pr) = probe_dds(&rinfo.abs_path) {
+                    probes.insert(rinfo.abs_path.clone(), pr);
+                }
+            }
+        }
+    }
+
+    // Build reference dhash anchors from base character textures for exact unedited DDS matching
+    let mut ref_dhashes: Vec<(i32, String, u64)> = Vec::new();
+    let mut base_dhash_cache: HashMap<PathBuf, Option<u64>> = HashMap::new();
+    if base_mesh_tex_dir.is_dir() {
+        for (bi, bs) in base_secs.iter().enumerate() {
+            let sec_num = bs
+                .get("section")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32)
+                .unwrap_or(bi as i32);
+            if let Some(tmap) = bs.get("textures").and_then(|v| v.as_object()) {
+                for (b_role, b_val) in tmap {
+                    if let Some(b_fname) = b_val.as_str() {
+                        let cand = base_mesh_tex_dir.join(b_fname);
+                        if cand.is_file() {
+                            let dh = *base_dhash_cache.entry(cand.clone()).or_insert_with(|| {
+                                decode_dds_rgba8(&cand)
+                                    .and_then(|dec| compute_rgba_dhash(&dec.rgba, dec.width, dec.height))
+                            });
+                            if let Some(h) = dh {
+                                ref_dhashes.push((sec_num, b_role.clone(), h));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut explicit_dds_role: HashMap<PathBuf, &'static str> = HashMap::new();
+    for d in &parsed.draws {
+        if d.textures.contains_key("ps-t3") {
+            for (slot_k, rinfo) in &d.textures {
+                let erole = match slot_k.to_ascii_lowercase().as_str() {
+                    "ps-t0" => Some("normal"),
+                    "ps-t1" => Some("type_mask"),
+                    "ps-t2" => Some("region_id"),
+                    "ps-t3" => Some("diffuse"),
+                    _ => None,
+                };
+                if let Some(r) = erole {
+                    explicit_dds_role.insert(
+                        fs::canonicalize(&rinfo.abs_path).unwrap_or_else(|_| rinfo.abs_path.clone()),
+                        r,
+                    );
+                }
+            }
+        }
+    }
+
+    let mut exact_ref_owner: HashMap<PathBuf, Vec<(i32, String)>> = HashMap::new();
+    for (p_dds, pr) in &probes {
+        if pr.is_author_modified {
+            continue;
+        }
+        let Some(dh) = pr.dhash else { continue };
+        let mut owners = Vec::new();
+        for (r_sec, r_role, r_dh) in &ref_dhashes {
+            if (dh ^ *r_dh).count_ones() <= 6 {
+                owners.push((*r_sec, r_role.clone()));
+            }
+        }
+        if !owners.is_empty() {
+            exact_ref_owner.insert(p_dds.clone(), owners);
+        }
+    }
+
     for dds_cand in &parsed.all_dds {
         let stem = dds_cand.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        if classify_dds_role(dds_cand, stem, "cloth", "") == "skin" {
+        if classify_dds_probe(probes.get(dds_cand), stem, "cloth", "") == "skin" {
             shared_skin_dds = stage_dds(dds_cand)?;
             break;
         }
@@ -2171,8 +2652,13 @@ pub fn import_wwmi_mod(
         } else {
             format!("Part{di}")
         };
+        let base_kind = base_sec
+            .as_ref()
+            .and_then(|bs| bs.get("kind").and_then(|v| v.as_str()))
+            .unwrap_or("");
         let label_low = label.to_ascii_lowercase();
         let mut kind: &'static str = if !d.mesh_label.is_empty()
+            && !matches!(base_kind, "up" | "down" | "cloth" | "alpha")
             && ["bang", "hair", "face", "eye", "alpha", "body", "cloth", "up", "down", "skirt"]
                 .iter()
                 .any(|k| label_low.contains(k))
@@ -2212,8 +2698,31 @@ pub fn import_wwmi_mod(
 
         // 4-tier texture assignment
         let mut role_dds: HashMap<String, String> = HashMap::new();
+        let has_pst3 = d.textures.contains_key("ps-t3");
         for (slot_k, rinfo) in &d.textures {
-            let role = classify_dds_role(&rinfo.abs_path, &rinfo.name, kind, slot_k);
+            let role = if has_pst3 {
+                match slot_k.to_ascii_lowercase().as_str() {
+                    "ps-t0" => {
+                        if matches!(kind, "hair" | "bangs") {
+                            "hair_mask"
+                        } else {
+                            "normal"
+                        }
+                    }
+                    "ps-t1" => "type_mask",
+                    "ps-t2" => "region_id",
+                    "ps-t3" => "diffuse",
+                    _ => {
+                        let stem = rinfo.abs_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                        let tag = format!("{} {stem}", rinfo.name);
+                        classify_dds_probe(probes.get(&rinfo.abs_path), &tag, kind, slot_k)
+                    }
+                }
+            } else {
+                let stem = rinfo.abs_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                let tag = format!("{} {stem}", rinfo.name);
+                classify_dds_probe(probes.get(&rinfo.abs_path), &tag, kind, slot_k)
+            };
             if !role_dds.contains_key(role) {
                 role_dds.insert(role.to_string(), stage_dds(&rinfo.abs_path)?);
             }
@@ -2228,38 +2737,111 @@ pub fn import_wwmi_mod(
             comp_idx = ci;
         }
         if comp_idx >= 0 {
-            let mut comp_cands: Vec<(usize, u8, u8, u64, &PathBuf)> = Vec::new();
+            let mut matched: Vec<(&PathBuf, &DdsProbe, &'static str)> = Vec::new();
             for p_dds in &parsed.all_dds {
-                let stem = p_dds.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                if let Some(list) = dds_component_indices(stem) {
-                    if list.contains(&comp_idx) {
-                        let hdr = inspect_dds_header(p_dds);
-                        let is_srgb = hdr.as_ref().map(|h| h.is_srgb).unwrap_or(false);
-                        let is_small_lut = u8::from(
-                            hdr.as_ref()
-                                .map(|h| h.dxgi_format == 78 && h.width <= 512)
-                                .unwrap_or(false),
-                        );
-                        let area = hdr
-                            .as_ref()
-                            .map(|h| (h.width as u64) * (h.height as u64))
-                            .unwrap_or(0);
-                        comp_cands.push((list.len(), is_small_lut, u8::from(!is_srgb), area, p_dds));
-                    }
+                let Some(pr) = probes.get(p_dds) else { continue };
+                let Some(ref list) = pr.comp_indices else { continue };
+                if list.contains(&comp_idx) {
+                    let stem = p_dds.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                    let canon = fs::canonicalize(p_dds).unwrap_or_else(|_| p_dds.to_path_buf());
+                    let role = explicit_dds_role
+                        .get(&canon)
+                        .copied()
+                        .unwrap_or_else(|| classify_dds_probe(Some(pr), stem, kind, ""));
+                    matched.push((p_dds, pr, role));
                 }
             }
-            comp_cands.sort_by(|a, b| {
-                a.0.cmp(&b.0)
-                    .then_with(|| a.1.cmp(&b.1))
-                    .then_with(|| a.2.cmp(&b.2))
-                    .then_with(|| b.3.cmp(&a.3))
-                    .then_with(|| a.4.cmp(b.4))
+
+            let has_ge_1024_diffuse = matched
+                .iter()
+                .any(|(_, pr, role)| *role == "diffuse" && pr.width.max(pr.height) >= 1024);
+            let has_sq_ge_1024_diffuse = matched.iter().any(|(_, pr, role)| {
+                *role == "diffuse" && pr.width == pr.height && pr.width >= 1024
             });
-            for (_, _, _, _, p_dds) in comp_cands {
-                let stem = p_dds.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                let role = classify_dds_role(p_dds, stem, kind, "");
-                if !role_dds.contains_key(role) {
-                    role_dds.insert(role.to_string(), stage_dds(p_dds)?);
+            let has_sq_exclusive = matched.iter().any(|(_, pr, _)| {
+                pr.comp_indices.as_ref().map(|l| l.len()).unwrap_or(99) == 1
+                    && pr.width == pr.height
+                    && pr.width >= 1024
+            });
+            // Non-square atlas dims only apply to body/outfit parts without exclusive square textures
+            let comp_nonsq_dims: Option<(u32, u32)> =
+                if matches!(kind, "hair" | "bangs" | "face" | "eye") || has_sq_exclusive {
+                    None
+                } else {
+                    matched
+                        .iter()
+                        .find(|(_, pr, role)| {
+                            matches!(*role, "normal" | "type_mask" | "region_id")
+                                && pr.width != pr.height
+                                && pr.width >= 1024
+                        })
+                        .map(|(_, pr, _)| (pr.width, pr.height))
+                };
+
+            for target_role in ["diffuse", "normal", "hair_mask", "type_mask", "region_id", "id_mask", "skin"] {
+                if role_dds.contains_key(target_role) {
+                    continue;
+                }
+                let mut role_cands: Vec<(u8, u8, u8, u8, u8, u8, u8, usize, std::cmp::Reverse<u64>, &PathBuf)> =
+                    Vec::new();
+                for &(p_dds, pr, role) in &matched {
+                    if role != target_role {
+                        continue;
+                    }
+                    let comp_len = pr.comp_indices.as_ref().map(|l| l.len()).unwrap_or(99);
+                    let excl_rank = u8::from(comp_len != 1);
+                    let owners = exact_ref_owner.get(p_dds);
+                    let ref_hit_here = owners
+                        .map(|v| v.iter().any(|(s, r)| *s == comp_idx && r == target_role))
+                        .unwrap_or(false);
+                    let has_exclusive_mod = matched.iter().any(|(_, opr, orole)| {
+                        *orole == target_role
+                            && opr.is_author_modified
+                            && opr.width.max(opr.height) >= 1024
+                            && opr.comp_indices.as_ref().map(|l| l.len()).unwrap_or(99) <= comp_len
+                    });
+                    let ref_rank = if ref_hit_here && !has_exclusive_mod { 0 } else { 1 };
+                    let small_lut_rank = if target_role == "diffuse"
+                        && has_ge_1024_diffuse
+                        && pr.width.max(pr.height) <= 512
+                    {
+                        1
+                    } else {
+                        0
+                    };
+                    let stolen_rank = if owners.is_some() && !ref_hit_here { 1 } else { 0 };
+                    let aspect_mismatch_rank = if target_role == "diffuse" {
+                        if let Some((nw, nh)) = comp_nonsq_dims {
+                            u8::from((pr.width, pr.height) != (nw, nh))
+                        } else if pr.width != pr.height && has_sq_ge_1024_diffuse {
+                            1
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    };
+                    let canon = fs::canonicalize(p_dds).unwrap_or_else(|_| p_dds.to_path_buf());
+                    let inactive_rank =
+                        u8::from(!parsed.active_dds.is_empty() && !parsed.active_dds.contains(&canon));
+                    let mod_rank = u8::from(!pr.is_author_modified);
+                    let area = (pr.width as u64) * (pr.height as u64);
+                    role_cands.push((
+                        excl_rank,
+                        ref_rank,
+                        small_lut_rank,
+                        stolen_rank,
+                        aspect_mismatch_rank,
+                        inactive_rank,
+                        mod_rank,
+                        comp_len,
+                        std::cmp::Reverse(area),
+                        p_dds,
+                    ));
+                }
+                role_cands.sort();
+                if let Some(&(_, _, _, _, _, _, _, _, _, best_dds)) = role_cands.first() {
+                    role_dds.insert(target_role.to_string(), stage_dds(best_dds)?);
                 }
             }
         }
@@ -2279,7 +2861,7 @@ pub fn import_wwmi_mod(
                 let stem = p_dds.file_stem().and_then(|s| s.to_str()).unwrap_or("");
                 let low_stem = stem.to_ascii_lowercase();
                 if kws.iter().any(|kw| low_stem.contains(kw)) {
-                    let role = classify_dds_role(p_dds, stem, kind, "");
+                    let role = classify_dds_probe(probes.get(p_dds), stem, kind, "");
                     if !role_dds.contains_key(role) {
                         role_dds.insert(role.to_string(), stage_dds(p_dds)?);
                     }
@@ -2290,7 +2872,7 @@ pub fn import_wwmi_mod(
         if !role_dds.contains_key("diffuse") && parsed.draws.len() == 1 {
             for p_dds in &parsed.all_dds {
                 let stem = p_dds.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                let role = classify_dds_role(p_dds, stem, kind, "");
+                let role = classify_dds_probe(probes.get(p_dds), stem, kind, "");
                 if !role_dds.contains_key(role) {
                     role_dds.insert(role.to_string(), stage_dds(p_dds)?);
                 }
@@ -2608,6 +3190,301 @@ vb0 = ResourceBlendBufferOverride
         let parsed = parse_wwmi_mod_folder(&tmp, None).expect("modern WWMI ini should parse");
         assert_eq!(parsed.draws.len(), 1, "only $dress == 1 draw should be active");
         assert_eq!(parsed.draws[0].index_count, 3);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn skeleton_merger_evaluates_vs_cb4_and_var_assignments() {
+        let tmp = std::env::temp_dir().join(format!("wai_wwmi_merger_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let meshes = tmp.join("Meshes");
+        fs::create_dir_all(&meshes).unwrap();
+
+        fs::write(meshes.join("Position.buf"), vec![0u8; 6 * 12]).unwrap();
+        fs::write(meshes.join("Blend.buf"), vec![0u8; 6 * 8]).unwrap();
+        fs::write(meshes.join("Vector.buf"), vec![0u8; 6 * 8]).unwrap();
+        fs::write(meshes.join("TexCoord.buf"), vec![0u8; 6 * 8]).unwrap();
+        fs::write(meshes.join("Index.buf"), vec![0u8; 6 * 2]).unwrap();
+
+        let ini = r#"
+[Constants]
+global $mod_enabled = 0
+global $merge_status_id = 0
+global $merge_status_id_0 = 0
+global $merge_status_id_1 = 0
+
+[ResourcePositionBuffer]
+type = Buffer
+stride = 12
+filename = Meshes\Position.buf
+
+[ResourceBlendBuffer]
+type = Buffer
+stride = 8
+filename = Meshes\Blend.buf
+
+[ResourceVectorBuffer]
+type = Buffer
+stride = 8
+filename = Meshes\Vector.buf
+
+[ResourceTexCoordBuffer]
+type = Buffer
+stride = 8
+filename = Meshes\TexCoord.buf
+
+[ResourceIndexBuffer]
+type = Buffer
+format = DXGI_FORMAT_R16_UINT
+filename = Meshes\Index.buf
+
+[TextureOverrideMarkBoneDataCB]
+hash = f02baf77
+filter_index = 3381.7777
+
+[CommandListMergeSkeleton]
+if $merge_status_id == 0
+    if vs-cb4 == 3381.7777
+        $\WWMIv1\custom_mesh_scale = 1.00
+        run = CustomShader\WWMIv1\SkeletonMerger
+        $merge_status_id = 1
+    endif
+endif
+
+[TextureOverrideComponent0]
+hash = 8287b2f2
+match_first_index = 0
+match_index_count = 3
+if $mod_enabled
+    if $merge_status_id_0 != 2
+        $\WWMIv1\vg_offset = 0
+        $\WWMIv1\vg_count = 42
+        $merge_status_id = $merge_status_id_0
+        run = CommandListMergeSkeleton
+        $merge_status_id_0 = $merge_status_id
+    endif
+    drawindexed = 3, 0, 0
+endif
+
+[TextureOverrideComponent1]
+hash = 8287b2f2
+match_first_index = 26196
+match_index_count = 3
+if $mod_enabled
+    if $merge_status_id_1 != 2
+        $\WWMIv1\vg_offset = 42
+        $\WWMIv1\vg_count = 30
+        $merge_status_id = $merge_status_id_1
+        run = CommandListMergeSkeleton
+        $merge_status_id_1 = $merge_status_id
+    endif
+    drawindexed = 3, 3, 0
+endif
+"#;
+        fs::write(tmp.join("mod.ini"), ini).unwrap();
+
+        let parsed = parse_wwmi_mod_folder(&tmp, None).expect("merger ini should parse");
+        assert_eq!(parsed.vg_merges.len(), 2);
+        assert_eq!(parsed.vg_merges[0].match_first_index, 0);
+        assert_eq!(parsed.vg_merges[0].vg_offset, 0);
+        assert_eq!(parsed.vg_merges[0].vg_count, 42);
+        assert_eq!(parsed.vg_merges[1].match_first_index, 26196);
+        assert_eq!(parsed.vg_merges[1].vg_offset, 42);
+        assert_eq!(parsed.vg_merges[1].vg_count, 30);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn pixel_probe_rejects_srgb_normal_and_zero_alpha_mask_from_diffuse() {
+        let normal_probe = DdsProbe {
+            width: 2048,
+            height: 2048,
+            dxgi: 99,
+            is_srgb: true,
+            comp_indices: Some(vec![0, 3]),
+            is_author_modified: true,
+            is_rg_normal: true,
+            is_zero_alpha_gray_id: false,
+            is_zero_alpha_color_mask: false,
+            dhash: None,
+        };
+        assert_eq!(
+            classify_dds_probe(Some(&normal_probe), "components-0-3 t=75173227", "down", ""),
+            "normal"
+        );
+
+        let mask_probe = DdsProbe {
+            width: 2048,
+            height: 2048,
+            dxgi: 99,
+            is_srgb: true,
+            comp_indices: Some(vec![0, 3]),
+            is_author_modified: true,
+            is_rg_normal: false,
+            is_zero_alpha_gray_id: false,
+            is_zero_alpha_color_mask: true,
+            dhash: None,
+        };
+        assert_eq!(
+            classify_dds_probe(Some(&mask_probe), "components-0-3 t=dc98d804", "down", ""),
+            "type_mask"
+        );
+    }
+
+    #[test]
+    fn rabbitfx_less_bind_textures_and_key_cycle_toggles() {
+        let tmp = std::env::temp_dir().join(format!("wai_wwmi_rfxless_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let meshes = tmp.join("Meshes");
+        let textures = tmp.join("Textures");
+        fs::create_dir_all(&meshes).unwrap();
+        fs::create_dir_all(&textures).unwrap();
+
+        fs::write(meshes.join("Position.buf"), vec![0u8; 6 * 12]).unwrap();
+        fs::write(meshes.join("Blend.buf"), vec![0u8; 6 * 8]).unwrap();
+        fs::write(meshes.join("Index.buf"), vec![0u8; 6 * 2]).unwrap();
+        for f in [
+            "Components-2 t=f6057058.dds",
+            "Components-2 t=f6057058 B.dds",
+            "Components-4 t=4d049436.dds",
+            "Components-4 t=6ea807cd.dds",
+            "Components-4 t=6ea807cd B.dds",
+            "Components-4 t=dcd47e39.dds",
+            "Components-4 t=c7f6a9e9.dds",
+            "Components-4 t=c7f6a9e9 B.dds",
+        ] {
+            fs::write(textures.join(f), b"DDS ").unwrap();
+        }
+
+        let ini = r#"
+[Constants]
+global $mod_enabled = 0
+global $object_detected = 0
+global $slots_saved = 0
+global $menu = 0
+global persist $skin = 0
+global persist $heels = 0
+
+[KeyHeels]
+key = VK_DOWN
+type = cycle
+$heels = 0,1,2
+
+[KeySkin]
+key = 9
+type = cycle
+$skin = 0,1
+
+[ResourcePositionBuffer]
+type = Buffer
+filename = Meshes\Position.buf
+
+[ResourceBlendBuffer]
+type = Buffer
+filename = Meshes\Blend.buf
+
+[ResourceIndexBuffer]
+type = Buffer
+format = DXGI_FORMAT_R16_UINT
+filename = Meshes\Index.buf
+
+[ResourceTexture8]
+filename = Textures/Components-2 t=f6057058.dds
+[ResourceTexture8B]
+filename = Textures/Components-2 t=f6057058 B.dds
+[ResourceTexture13]
+filename = Textures/Components-4 t=4d049436.dds
+[ResourceTexture14]
+filename = Textures/Components-4 t=6ea807cd.dds
+[ResourceTexture14B]
+filename = Textures/Components-4 t=6ea807cd B.dds
+[ResourceTexture16]
+filename = Textures/Components-4 t=c7f6a9e9.dds
+[ResourceTexture16B]
+filename = Textures/Components-4 t=c7f6a9e9 B.dds
+[ResourceTexture17]
+filename = Textures/Components-4 t=dcd47e39.dds
+
+[TextureOverrideFormatBC7Square]
+match_format = BC7_TYPELESS
+filter_index = 1718.3
+
+[ResourceSavedT0]
+[CommandListSaveSlots]
+$slots_saved = 1
+ResourceSavedT0 = ref ps-t0
+[CommandListRestoreTextures]
+if $slots_saved == 1
+    ps-t0 = ref ResourceSavedT0
+    $slots_saved = 0
+endif
+
+[CommandListBindTexturesComponent2]
+run = CommandListSaveSlots
+if (ps-t0 != 1718.3) && (ps-t1 == 1718.3)
+    ps-t1 = ResourceTexture8
+endif
+
+[CommandListBindTexturesComponent4]
+run = CommandListSaveSlots
+if (ps-t0 == 1718.3) && (ps-t1 == 1718.3)
+    ps-t0 = ResourceTexture16
+elif (ps-t0 == 1718.3) && (ps-t3 == 1718.3)
+    ps-t0 = ResourceTexture13
+    if $skin == 0
+        ps-t1 = ResourceTexture14
+        ps-t2 = ResourceTexture17
+        ps-t3 = ResourceTexture16
+    else
+        ps-t1 = ResourceTexture14B
+        ps-t2 = ResourceTexture17
+        ps-t3 = ResourceTexture16B
+    endif
+endif
+
+[TextureOverrideComponent2]
+hash = 49ea4558
+match_first_index = 42036
+if $mod_enabled
+    run = CommandListBindTexturesComponent2
+    drawindexed = 3, 0, 0
+    run = CommandListRestoreTextures
+endif
+
+[TextureOverrideComponent4]
+hash = 49ea4558
+match_first_index = 110010
+if $mod_enabled
+    run = CommandListBindTexturesComponent4
+    drawindexed = 3, 3, 0
+    run = CommandListRestoreTextures
+endif
+"#;
+        fs::write(tmp.join("mod.ini"), ini).unwrap();
+
+        let toggles = inspect_wwmi_mod_toggles(&tmp);
+        let names: Vec<&str> = toggles.iter().filter_map(|v| v["name"].as_str()).collect();
+        assert!(names.contains(&"$skin"), "expected $skin in {names:?}");
+        assert!(names.contains(&"$heels"), "expected $heels in {names:?}");
+        assert!(!names.contains(&"$menu"), "unexpected $menu in {names:?}");
+        assert!(!names.contains(&"$slots_saved"), "unexpected $slots_saved in {names:?}");
+        let heels = toggles.iter().find(|v| v["name"] == "$heels").unwrap();
+        assert_eq!(heels["values"], serde_json::json!([0.0, 1.0, 2.0]));
+
+        let parsed = parse_wwmi_mod_folder(&tmp, None).expect("rfx-less ini should parse");
+        assert_eq!(parsed.draws.len(), 2);
+        assert!(parsed.draws[0].textures["ps-t1"].abs_path.ends_with("Components-2 t=f6057058.dds"));
+        assert!(parsed.draws[1].textures["ps-t0"].abs_path.ends_with("Components-4 t=4d049436.dds"));
+        assert!(parsed.draws[1].textures["ps-t1"].abs_path.ends_with("Components-4 t=6ea807cd.dds"));
+        assert!(parsed.draws[1].textures["ps-t2"].abs_path.ends_with("Components-4 t=dcd47e39.dds"));
+        assert!(parsed.draws[1].textures["ps-t3"].abs_path.ends_with("Components-4 t=c7f6a9e9.dds"));
+
+        let mut ov = HashMap::new();
+        ov.insert("$skin".to_string(), 1.0);
+        let parsed_b = parse_wwmi_mod_folder(&tmp, Some(&ov)).expect("skin=1 ini should parse");
+        assert!(parsed_b.draws[1].textures["ps-t3"].abs_path.ends_with("Components-4 t=c7f6a9e9 B.dds"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

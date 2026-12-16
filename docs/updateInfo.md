@@ -1,3 +1,12 @@
+## 1.2.6（2026-12-16）
+
+- **徹底修復現代 WWMI 外觀 Mod 破圖、錯骨與貼圖錯配**（`src/wwmi_mod_import.rs`、`src/fmodel_char.rs`、`ui/index.html`）：
+  - **修復 `SkeletonMerger` 跳過與骨架錯亂**：condition 與賦值解析器現在支援 `vs-cb4` / `vs-cb3` 暫存器運算與 `$var = $other_var` 變數傳遞，修復如 `monsoon-deniamodtoggle.zip`、`depraved_nun_lily_no_rfx` 等 v1.7+ WWMI Mod 無法套用 `vg_merges`、導致模型長出尖刺拉扯與角色懸浮／接地錯位的問題。
+  - **修復無 RabbitFX 貼圖綁定（`CommandListBindTextures*`）、變體圖覆蓋與 sRGB 法線／遮罩誤判**：支援 `[TextureOverrideFormatBC7*]` `filter_index` 與 `ps-t0..ps-t3` 動態綁定（如 `depraved_nun_lily_no_rfx`），並結合 3DMigoto CRC32C 雜湊偵測、實際解碼像素統計與原角 dHash／長寬比排序，避免將偽裝成 sRGB 的法線圖、零透明遮罩、`512×512` LUT 或未啟用變體（`B.dds`）誤塞入主貼圖槽位（如 `mroverhalfnude.zip`、`monsoon-deniamodtoggle.zip`）。
+  - **服裝部件開關過濾與多段切換下拉選單**：自動過濾 `[Constants]` 中的 `menu` / `slots_saved` 等內部變數，並解析 `[Key*]` 多段切換清單（如 `heels = 0 / 1 / 2`）於匯入視窗提供下拉選擇。
+- **自動停用同帳號／不同角色名殘留的舊 `WuWaBodyAnim*` 舞台模組**（`src/library.rs`）：
+  - 每次套用舞台時自動將 `WWMI\Mods` 下其餘啟用中的 `WuWaBodyAnim` / `WuWaBodyAnim_*` 資料夾更名為 `DISABLED_*`，避免兩套舞台模組同時掛勾 `f02baf77` 造成模型疊影或快捷鍵衝突。
+
 ## 1.2.5（2026-12-16）
 
 - **大幅相容現代 GameBanana WWMI Mod（v1.3 / v1.7+ 多層切換與 SkeletonMerger 格式）**（`src/wwmi_mod_import.rs`）：

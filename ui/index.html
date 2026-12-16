@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
-<title>鳴潮動畫匯入器 1.2.5</title>
+<title>鳴潮動畫匯入器 1.2.6</title>
 <link rel="icon" type="image/png" href="/icon.png" />
 <style>
   :root {
@@ -260,7 +260,7 @@
       <img src="/icon.png" alt="WAI" style="width:40px;height:40px;border-radius:9px;flex-shrink:0" />
       <div style="min-width:0">
         <div class="brand-logo" style="font-size:24px;line-height:1">WAI</div>
-        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter<br>v1.2.5</div>
+        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter<br>v1.2.6</div>
       </div>
     </div>
     <div class="row" id="langSwitch" style="gap:4px;margin-bottom:8px">
@@ -2002,8 +2002,8 @@ async function openWwmiModModal(opts = {}) {
       const char_id = document.getElementById('wmId').value;
       const host = document.getElementById('wmHost').value;
       const vars = {};
-      document.querySelectorAll('#wmToggles input[data-var]').forEach(el => {
-        vars[el.dataset.var] = el.checked ? 1 : 0;
+      document.querySelectorAll('#wmToggles [data-var]').forEach(el => {
+        vars[el.dataset.var] = el.tagName === 'SELECT' ? Number(el.value) : (el.checked ? 1 : 0);
       });
       const prevPartners = DRAFT_PARTNERS.map(p => p ? { ...p } : null);
       const prevHostMotion = DRAFT_HOST_MOTION;
@@ -2060,14 +2060,28 @@ async function openWwmiModModal(opts = {}) {
       for (const t of toggles) {
         const lbl = document.createElement('label');
         lbl.className = 'chk';
-        const chk = document.createElement('input');
-        chk.type = 'checkbox';
-        chk.dataset.var = t.name;
-        chk.checked = Number(t.default) !== 0;
-        const sp = document.createElement('span');
-        sp.textContent = String(t.name || '').replace(/^\$/, '');
-        lbl.appendChild(chk);
-        lbl.appendChild(sp);
+        if (Array.isArray(t.values) && t.values.length > 2) {
+          const sp = document.createElement('span');
+          sp.textContent = String(t.name || '').replace(/^\$/, '') + ':';
+          const sel = document.createElement('select');
+          sel.dataset.var = t.name;
+          for (const v of t.values) {
+            const opt = new Option(String(v), String(v));
+            if (Number(v) === Number(t.default)) opt.selected = true;
+            sel.add(opt);
+          }
+          lbl.appendChild(sp);
+          lbl.appendChild(sel);
+        } else {
+          const chk = document.createElement('input');
+          chk.type = 'checkbox';
+          chk.dataset.var = t.name;
+          chk.checked = Number(t.default) !== 0;
+          const sp = document.createElement('span');
+          sp.textContent = String(t.name || '').replace(/^\$/, '');
+          lbl.appendChild(chk);
+          lbl.appendChild(sp);
+        }
         box.appendChild(lbl);
       }
     } catch (_) {}

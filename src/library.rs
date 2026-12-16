@@ -689,14 +689,14 @@ pub fn deploy(
                 let _ = fs::rename(&p, &disabled);
                 continue;
             }
-            if name.starts_with("WuWaBodyAnim") && !name.starts_with("DISABLED_") {
-                if !hashes_low.is_empty() && mod_ini_contains_hash(&p, &hashes_low) {
-                    let disabled = mods_dir.join(format!("DISABLED_{name}"));
-                    if disabled.exists() {
-                        let _ = fs::remove_dir_all(&disabled);
-                    }
-                    let _ = fs::rename(&p, &disabled);
+            if (name == "WuWaBodyAnim" || name.starts_with("WuWaBodyAnim_"))
+                && !name.starts_with("DISABLED_")
+            {
+                let disabled = mods_dir.join(format!("DISABLED_{name}"));
+                if disabled.exists() {
+                    let _ = fs::remove_dir_all(&disabled);
                 }
+                let _ = fs::rename(&p, &disabled);
             }
         }
     }

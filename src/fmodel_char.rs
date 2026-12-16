@@ -7,6 +7,7 @@ use crate::skeleton::{
     BoneJson, ColliderDef, CollidersFile, PropDef, PropsFile, SectionDef, Skeleton,
 };
 use anyhow::{bail, Context, Result};
+use bcn_decode::{decode_rgba8_to_vec, Format as BcnFormat};
 use half::f16;
 use png::{ColorType, Decoder, Transformations};
 use rayon::prelude::*;
@@ -465,6 +466,128 @@ pub fn write_fallback_dds(dds_path: &Path, role: &str) -> Result<()> {
         chunk.copy_from_slice(&col);
     }
     write_dds_rgba8(dds_path, 4, 4, &rgba, srgb)
+}
+
+pub(crate) struct DecodedDds {
+    pub width: u32,
+    pub height: u32,
+    pub dxgi: u32,
+    pub is_srgb: bool,
+    pub raw_bytes: Vec<u8>,
+    pub header_len: usize,
+    pub mip0_len: usize,
+    pub rgba: Vec<u8>,
+}
+
+pub(crate) fn decode_dds_rgba8(path: &Path) -> Option<DecodedDds> {
+    let raw = fs::read(path).ok()?;
+    if raw.len() < 128 || &raw[0..4] != b"DDS " {
+        return None;
+    }
+    let height = u32::from_le_bytes(raw[12..16].try_into().ok()?);
+    let width = u32::from_le_bytes(raw[16..20].try_into().ok()?);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let pf_flags = u32::from_le_bytes(raw[80..84].try_into().ok()?);
+    let fourcc: [u8; 4] = raw[84..88].try_into().ok()?;
+    let mut hdr_len = 128usize;
+    let dxgi = if (pf_flags & 0x4) != 0 && &fourcc == b"DX10" && raw.len() >= 148 {
+        hdr_len = 148;
+        u32::from_le_bytes(raw[128..132].try_into().ok()?)
+    } else {
+        match &fourcc {
+            b"DXT1" => 71,
+            b"DXT3" => 74,
+            b"DXT5" => 77,
+            b"ATI1" | b"BC4U" => 80,
+            b"ATI2" | b"BC5U" => 83,
+            _ => 28,
+        }
+    };
+    let is_srgb = matches!(dxgi, 29 | 72 | 75 | 78 | 91 | 99);
+    let w_us = width as usize;
+    let h_us = height as usize;
+    let bw = w_us.div_ceil(4).max(1);
+    let bh = h_us.div_ceil(4).max(1);
+    let (bcn_fmt, mip0_len) = match dxgi {
+        70..=72 => (Some(BcnFormat::Bc1), bw * bh * 8),
+        73..=75 => (Some(BcnFormat::Bc2), bw * bh * 16),
+        76..=78 => (Some(BcnFormat::Bc3), bw * bh * 16),
+        79..=81 => (Some(BcnFormat::Bc4), bw * bh * 8),
+        82..=84 => (Some(BcnFormat::Bc5), bw * bh * 16),
+        97..=99 => (Some(BcnFormat::Bc7), bw * bh * 16),
+        60..=61 => (None, w_us * h_us),
+        _ => (None, w_us * h_us * 4),
+    };
+    let payload = raw.get(hdr_len..)?;
+    if payload.len() < mip0_len {
+        return None;
+    }
+    let mip0 = &payload[..mip0_len];
+    let rgba = if let Some(fmt) = bcn_fmt {
+        decode_rgba8_to_vec(fmt, mip0, w_us.max(4), h_us.max(4)).ok()?
+    } else if matches!(dxgi, 60..=61) {
+        let mut out = Vec::with_capacity(w_us * h_us * 4);
+        for &v in mip0 {
+            out.extend_from_slice(&[v, v, v, 255]);
+        }
+        out
+    } else if matches!(dxgi, 87 | 90 | 91) {
+        let mut out = Vec::with_capacity(mip0.len());
+        for px in mip0.chunks_exact(4) {
+            out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+        out
+    } else {
+        mip0.to_vec()
+    };
+    Some(DecodedDds {
+        width,
+        height,
+        dxgi,
+        is_srgb,
+        raw_bytes: raw,
+        header_len: hdr_len,
+        mip0_len,
+        rgba,
+    })
+}
+
+pub(crate) fn compute_rgba_dhash(rgba: &[u8], w: u32, h: u32) -> Option<u64> {
+    let w = w as usize;
+    let h = h as usize;
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return None;
+    }
+    let mut grid = [[0.0f64; 9]; 8];
+    for gy in 0..8 {
+        let y0 = (gy * h) / 8;
+        let y1 = (((gy + 1) * h) / 8).max(y0 + 1).min(h);
+        for gx in 0..9 {
+            let x0 = (gx * w) / 9;
+            let x1 = (((gx + 1) * w) / 9).max(x0 + 1).min(w);
+            let mut sum = 0.0;
+            let mut cnt = 0usize;
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let o = (yy * w + xx) * 4;
+                    sum += 0.299 * (rgba[o] as f64)
+                        + 0.587 * (rgba[o + 1] as f64)
+                        + 0.114 * (rgba[o + 2] as f64);
+                    cnt += 1;
+                }
+            }
+            grid[gy][gx] = sum / (cnt.max(1) as f64);
+        }
+    }
+    let mut bits = 0u64;
+    for row in &grid {
+        for gx in 0..8 {
+            bits = (bits << 1) | u64::from(row[gx] > row[gx + 1]);
+        }
+    }
+    Some(bits)
 }
 
 pub fn quantize_weights_u8(weights4: &[[f32; 4]]) -> Vec<[u8; 4]> {
