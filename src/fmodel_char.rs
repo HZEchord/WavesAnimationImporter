@@ -1496,7 +1496,13 @@ pub fn import_fmodel_glb(
             .map(|s| s.to_string())
             .unwrap_or_else(|| format!("Prim{pi}"));
         let (blend_mode, tex_paths) = resolve_material_textures(model_dir, &mat_name);
-        let kind = classify_primitive(&mat_name, blend_mode);
+        let kind = if mat_name.to_ascii_lowercase().ends_with("_ol")
+            && !tex_paths.contains_key("diffuse")
+        {
+            "hidden"
+        } else {
+            classify_primitive(&mat_name, blend_mode)
+        };
 
         let (raw_pos, vcount, _) =
             glb.accessor_f32(attrs["POSITION"].as_u64().context("missing POSITION")? as usize)?;

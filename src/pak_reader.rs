@@ -26,6 +26,7 @@ use std::sync::Arc;
 pub const PAK_MAGIC: u32 = 0x5A6F_12E1;
 pub const UASSET_TAG: u32 = 0x9E2A_83C1;
 pub const ROLE_PREFIX: &str = "Client/Content/Aki/Character/Role/";
+pub const CHARACTER_PREFIX: &str = "Client/Content/Aki/Character/";
 const BC7PREP_MODE_SIZES: [usize; 10] = [16, 16, 16, 16, 16, 16, 16, 16, 16, 4];
 const BC7PREP_SPLIT_POINTS: [usize; 10] = [8, 8, 12, 12, 6, 8, 8, 12, 0, 0];
 
@@ -2013,10 +2014,17 @@ pub struct MatTexEntry {
     pub package: String,
 }
 
-pub fn parse_material_instance(
+#[derive(Debug, Clone)]
+struct ParsedMaterialInstance {
+    blend_mode: Option<i32>,
+    parent: Option<MatTexEntry>,
+    tex_map: HashMap<String, MatTexEntry>,
+}
+
+fn parse_material_instance_details(
     uasset_bytes: &[u8],
     uexp_bytes: &[u8],
-) -> Result<(i32, HashMap<String, MatTexEntry>)> {
+) -> Result<ParsedMaterialInstance> {
     let (names, imports, exports, full) = parse_uasset_package(uasset_bytes, uexp_bytes)?;
     let mi_exp = exports
         .iter()
@@ -2034,9 +2042,21 @@ pub fn parse_material_instance(
             _ => String::new(),
         },
     };
-    let blend_mode = i32::from(
-        bm_str.contains("TRANSLUCENT") || bm_str.contains("MASKED") || bm_str.contains("ALPHA"),
-    );
+    let blend_mode = if bm_str.is_empty() {
+        None
+    } else {
+        Some(i32::from(
+            bm_str.contains("TRANSLUCENT") || bm_str.contains("MASKED") || bm_str.contains("ALPHA"),
+        ))
+    };
+
+    let parent = match props.get("Parent") {
+        Some(PropVal::Obj { name, package }) if !name.is_empty() => Some(MatTexEntry {
+            name: name.clone(),
+            package: package.clone(),
+        }),
+        _ => None,
+    };
 
     let mut tex_map = HashMap::new();
     if let Some(PropVal::StructArr(arr)) = props.get("TextureParameterValues") {
@@ -2061,7 +2081,19 @@ pub fn parse_material_instance(
             }
         }
     }
-    Ok((blend_mode, tex_map))
+    Ok(ParsedMaterialInstance {
+        blend_mode,
+        parent,
+        tex_map,
+    })
+}
+
+pub fn parse_material_instance(
+    uasset_bytes: &[u8],
+    uexp_bytes: &[u8],
+) -> Result<(i32, HashMap<String, MatTexEntry>)> {
+    let parsed = parse_material_instance_details(uasset_bytes, uexp_bytes)?;
+    Ok((parsed.blend_mode.unwrap_or(0), parsed.tex_map))
 }
 
 pub struct ParsedMaterial {
@@ -3011,12 +3043,82 @@ fn texture_relevance(tex: &str, mat_name: &str, model_dir_vfs: &str) -> (u8, Str
     (rank, tex)
 }
 
+fn is_empty_material_ref(entry: &MatTexEntry) -> bool {
+    entry.name.eq_ignore_ascii_case("M_Empty")
+        || entry.package.to_ascii_lowercase().ends_with("/m_empty")
+}
+
+fn load_material_chain(
+    store: &mut dyn AssetStore,
+    start_vfs: &str,
+    model_dir_vfs: &str,
+    progress: &dyn Fn(&str),
+) -> Result<(Option<i32>, bool, HashMap<String, MatTexEntry>)> {
+    let mut blend_mode: Option<i32> = None;
+    let mut is_empty = false;
+    let mut merged: HashMap<String, MatTexEntry> = HashMap::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut cur_vfs = start_vfs.to_string();
+
+    for _ in 0..8 {
+        if cur_vfs.is_empty() || !visited.insert(cur_vfs.to_ascii_lowercase()) {
+            break;
+        }
+        if !store.has_file(&format!("{cur_vfs}.uasset")) || !store.has_file(&format!("{cur_vfs}.uexp"))
+        {
+            break;
+        }
+        let parsed = parse_material_instance_details(
+            &store.read_file(&format!("{cur_vfs}.uasset"), 0, -1, progress)?,
+            &store.read_file(&format!("{cur_vfs}.uexp"), 0, -1, progress)?,
+        )?;
+        if blend_mode.is_none() {
+            blend_mode = parsed.blend_mode;
+        }
+        let cur_dir = cur_vfs
+            .rsplit_once('/')
+            .map(|(d, _)| d)
+            .unwrap_or(model_dir_vfs);
+        for (k, mut entry) in parsed.tex_map {
+            if entry.package.is_empty() && !entry.name.is_empty() {
+                let rel = format!("{cur_dir}/{}", entry.name);
+                if store.has_file(&format!("{rel}.uasset")) {
+                    entry.package = rel;
+                }
+            }
+            merged.entry(k).or_insert(entry);
+        }
+        let Some(parent) = parsed.parent else {
+            break;
+        };
+        if is_empty_material_ref(&parent) {
+            is_empty = merged.is_empty();
+            break;
+        }
+        let next = if !parent.package.is_empty()
+            && store.has_file(&format!("{}.uasset", parent.package))
+        {
+            parent.package
+        } else {
+            let rel = format!("{cur_dir}/{}", parent.name);
+            if store.has_file(&format!("{rel}.uasset")) {
+                rel
+            } else {
+                format!("{model_dir_vfs}/{}", parent.name)
+            }
+        };
+        cur_vfs = next;
+    }
+
+    Ok((blend_mode, is_empty, merged))
+}
+
 fn resolve_store_material_textures(
     store: &mut dyn AssetStore,
     model_dir_vfs: &str,
     mat_info: &ParsedMaterial,
     progress: &dyn Fn(&str),
-) -> Result<(i32, HashMap<String, String>)> {
+) -> Result<(i32, bool, HashMap<String, String>)> {
     let mat_name = &mat_info.name;
     let mut mi_vfs = if mat_info.package.is_empty() {
         format!("{model_dir_vfs}/{mat_name}")
@@ -3029,29 +3131,12 @@ fn resolve_store_material_textures(
         mi_vfs = format!("{model_dir_vfs}/{mat_name}");
     }
 
-    let (blend_mode, tex_params) =
-        if store.has_file(&format!("{mi_vfs}.uasset")) && store.has_file(&format!("{mi_vfs}.uexp"))
-        {
-            parse_material_instance(
-                &store.read_file(&format!("{mi_vfs}.uasset"), 0, -1, progress)?,
-                &store.read_file(&format!("{mi_vfs}.uexp"), 0, -1, progress)?,
-            )?
-        } else {
-            (0, HashMap::new())
-        };
+    let (blend_opt, is_empty_material, tex_params) =
+        load_material_chain(store, &mi_vfs, model_dir_vfs, progress)?;
+    let blend_mode = blend_opt.unwrap_or(0);
 
     let ol_vfs = format!("{mi_vfs}_OL");
-    let ol_params =
-        if store.has_file(&format!("{ol_vfs}.uasset")) && store.has_file(&format!("{ol_vfs}.uexp"))
-        {
-            parse_material_instance(
-                &store.read_file(&format!("{ol_vfs}.uasset"), 0, -1, progress)?,
-                &store.read_file(&format!("{ol_vfs}.uexp"), 0, -1, progress)?,
-            )?
-            .1
-        } else {
-            HashMap::new()
-        };
+    let (_, _, ol_params) = load_material_chain(store, &ol_vfs, model_dir_vfs, progress)?;
 
     let locate_tex = |store: &dyn AssetStore, tentry: Option<&MatTexEntry>| -> Option<String> {
         let entry = tentry?;
@@ -3150,7 +3235,7 @@ fn resolve_store_material_textures(
             }
         }
     }
-    Ok((blend_mode, found))
+    Ok((blend_mode, is_empty_material, found))
 }
 
 pub fn import_character_from_store(
@@ -3221,9 +3306,16 @@ pub fn import_character_from_store(
                 name: format!("Sec{}", sections_meta.len()),
                 package: String::new(),
             });
-        let (blend_mode, tex_vfs_map) =
+        let (blend_mode, is_empty_material, tex_vfs_map) =
             resolve_store_material_textures(store, &model_dir_vfs, &mat_info, progress)?;
-        let kind = classify_primitive(&mat_info.name, blend_mode);
+        let mat_low = mat_info.name.to_ascii_lowercase();
+        let kind = if is_empty_material
+            || (mat_low.ends_with("_ol") && !tex_vfs_map.contains_key("diffuse"))
+        {
+            "hidden"
+        } else {
+            classify_primitive(&mat_info.name, blend_mode)
+        };
 
         let (bv, nv, bi, ic) = (
             sec.base_vertex,
@@ -3343,7 +3435,10 @@ pub fn import_character_from_store(
 
     // Missing textures are replaced by plain white ones, so a character without any would
     // show up in the game as a white figure.
-    if !sections_meta.iter().any(|s| s.kind != "star" && s.textures.contains_key("diffuse")) {
+    if !sections_meta
+        .iter()
+        .any(|s| !matches!(s.kind.as_str(), "star" | "hidden") && s.textures.contains_key("diffuse"))
+    {
         bail!("找不到「{display_name}」的貼圖檔，所以沒有匯入。\n請先在遊戲裡把角色與畫質資源下載完成，再重新匯入。");
     }
 
@@ -3547,5 +3642,308 @@ mod tests {
         assert_eq!((sz3, b3), (256, vec![0xEE; 8]));
 
         let _ = fs::remove_dir_all(&base_tmp);
+    }
+
+    fn build_test_mi_asset(
+        mi_name: &str,
+        parent: Option<(&str, &str, &str)>,
+        tex_params: &[(&str, &str, &str)],
+        blend_mode: Option<&str>,
+    ) -> (Vec<u8>, Vec<u8>) {
+        let mut names: Vec<String> = vec![
+            "None".into(),
+            "Class".into(),
+            "Package".into(),
+            "MaterialInstanceConstant".into(),
+            "ObjectProperty".into(),
+            "ArrayProperty".into(),
+            "StructProperty".into(),
+            "MaterialParameterInfo".into(),
+            "NameProperty".into(),
+            "ByteProperty".into(),
+            "EnumProperty".into(),
+            "Parent".into(),
+            "TextureParameterValues".into(),
+            "ParameterInfo".into(),
+            "ParameterValue".into(),
+            "Name".into(),
+            "BasePropertyOverrides".into(),
+            "BlendMode".into(),
+            "EBlendMode".into(),
+            mi_name.into(),
+        ];
+        let mut push_name = |s: &str| -> i32 {
+            if let Some(pos) = names.iter().position(|x| x == s) {
+                pos as i32
+            } else {
+                names.push(s.to_string());
+                (names.len() - 1) as i32
+            }
+        };
+
+        // Imports: each entry is (cls_pkg, cls_name, outer, obj_name)
+        let mut imports: Vec<(i32, i32, i32, i32)> = Vec::new();
+        let mic_cls_idx = {
+            let i = imports.len();
+            imports.push((push_name("/Script/Engine"), push_name("Class"), 0, push_name("MaterialInstanceConstant")));
+            -((i as i32) + 1)
+        };
+        let parent_imp_idx = parent.map(|(cls, obj, pkg_path)| {
+            let pkg_idx = if pkg_path.is_empty() {
+                0
+            } else {
+                let pi = imports.len();
+                imports.push((push_name("/Script/CoreUObject"), push_name("Package"), 0, push_name(pkg_path)));
+                -((pi as i32) + 1)
+            };
+            let i = imports.len();
+            imports.push((push_name("/Script/Engine"), push_name(cls), pkg_idx, push_name(obj)));
+            -((i as i32) + 1)
+        });
+        let tex_imp_indices: Vec<i32> = tex_params
+            .iter()
+            .map(|&(pname, tname, pkg_path)| {
+                let _ = push_name(pname);
+                let pkg_idx = if pkg_path.is_empty() {
+                    0
+                } else {
+                    let pi = imports.len();
+                    imports.push((push_name("/Script/CoreUObject"), push_name("Package"), 0, push_name(pkg_path)));
+                    -((pi as i32) + 1)
+                };
+                let i = imports.len();
+                imports.push((push_name("/Script/Engine"), push_name("Texture2D"), pkg_idx, push_name(tname)));
+                -((i as i32) + 1)
+            })
+            .collect();
+        if let Some(bm) = blend_mode {
+            let _ = push_name(bm);
+        }
+
+        let write_fname = |out: &mut Vec<u8>, idx: i32| {
+            out.extend_from_slice(&idx.to_le_bytes());
+            out.extend_from_slice(&0i32.to_le_bytes());
+        };
+        let write_fstr = |out: &mut Vec<u8>, s: &str| {
+            let len = (s.len() + 1) as i32;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(s.as_bytes());
+            out.push(0);
+        };
+
+        // Serialize uexp properties first so we know serial_size, while building against placeholder offset
+        let mut uexp = Vec::new();
+        if let Some(pidx) = parent_imp_idx {
+            write_fname(&mut uexp, push_name("Parent"));
+            write_fname(&mut uexp, push_name("ObjectProperty"));
+            uexp.extend_from_slice(&4i32.to_le_bytes());
+            uexp.extend_from_slice(&0i32.to_le_bytes());
+            uexp.push(0);
+            uexp.extend_from_slice(&pidx.to_le_bytes());
+        }
+        if let Some(bm) = blend_mode {
+            let mut bpo = Vec::new();
+            write_fname(&mut bpo, push_name("BlendMode"));
+            write_fname(&mut bpo, push_name("ByteProperty"));
+            bpo.extend_from_slice(&8i32.to_le_bytes());
+            bpo.extend_from_slice(&0i32.to_le_bytes());
+            write_fname(&mut bpo, push_name("EBlendMode"));
+            bpo.push(0);
+            write_fname(&mut bpo, push_name(bm));
+            write_fname(&mut bpo, push_name("None"));
+
+            write_fname(&mut uexp, push_name("BasePropertyOverrides"));
+            write_fname(&mut uexp, push_name("StructProperty"));
+            uexp.extend_from_slice(&(bpo.len() as i32).to_le_bytes());
+            uexp.extend_from_slice(&0i32.to_le_bytes());
+            write_fname(&mut uexp, push_name("MaterialInstanceBasePropertyOverrides"));
+            uexp.extend_from_slice(&[0u8; 17]);
+            uexp.extend_from_slice(&bpo);
+        }
+        if !tex_params.is_empty() {
+            let mut arr = Vec::new();
+            arr.extend_from_slice(&(tex_params.len() as i32).to_le_bytes());
+            write_fname(&mut arr, push_name("TextureParameterValues"));
+            write_fname(&mut arr, push_name("StructProperty"));
+            arr.extend_from_slice(&0u64.to_le_bytes());
+            write_fname(&mut arr, push_name("TextureParameterValue"));
+            arr.extend_from_slice(&[0u8; 17]);
+            for (idx, &(pname, _, _)) in tex_params.iter().enumerate() {
+                let mut pi = Vec::new();
+                write_fname(&mut pi, push_name("Name"));
+                write_fname(&mut pi, push_name("NameProperty"));
+                pi.extend_from_slice(&8i32.to_le_bytes());
+                pi.extend_from_slice(&0i32.to_le_bytes());
+                pi.push(0);
+                write_fname(&mut pi, push_name(pname));
+                write_fname(&mut pi, push_name("None"));
+
+                write_fname(&mut arr, push_name("ParameterInfo"));
+                write_fname(&mut arr, push_name("StructProperty"));
+                arr.extend_from_slice(&(pi.len() as i32).to_le_bytes());
+                arr.extend_from_slice(&0i32.to_le_bytes());
+                write_fname(&mut arr, push_name("MaterialParameterInfo"));
+                arr.extend_from_slice(&[0u8; 17]);
+                arr.extend_from_slice(&pi);
+
+                write_fname(&mut arr, push_name("ParameterValue"));
+                write_fname(&mut arr, push_name("ObjectProperty"));
+                arr.extend_from_slice(&4i32.to_le_bytes());
+                arr.extend_from_slice(&0i32.to_le_bytes());
+                arr.push(0);
+                arr.extend_from_slice(&tex_imp_indices[idx].to_le_bytes());
+                write_fname(&mut arr, push_name("None"));
+            }
+            write_fname(&mut uexp, push_name("TextureParameterValues"));
+            write_fname(&mut uexp, push_name("ArrayProperty"));
+            uexp.extend_from_slice(&(arr.len() as i32).to_le_bytes());
+            uexp.extend_from_slice(&0i32.to_le_bytes());
+            write_fname(&mut uexp, push_name("StructProperty"));
+            uexp.push(0);
+            uexp.extend_from_slice(&arr);
+        }
+        let mi_name_idx = push_name(mi_name);
+        write_fname(&mut uexp, push_name("None"));
+        drop(push_name);
+
+        let mut name_table = Vec::new();
+        for n in &names {
+            write_fstr(&mut name_table, n);
+            name_table.extend_from_slice(&0u32.to_le_bytes());
+        }
+        let mut import_table = Vec::new();
+        for &(cp, cn, outer, on) in &imports {
+            write_fname(&mut import_table, cp);
+            write_fname(&mut import_table, cn);
+            import_table.extend_from_slice(&outer.to_le_bytes());
+            write_fname(&mut import_table, on);
+        }
+
+        // Build uasset header + tables; export entry size = 36 bytes
+        let mut hdr = Vec::new();
+        hdr.extend_from_slice(&UASSET_TAG.to_le_bytes());
+        hdr.extend_from_slice(&(-7i32).to_le_bytes()); // legacy_ver
+        hdr.extend_from_slice(&(-7i32).to_le_bytes()); // legacy_ue3
+        hdr.extend_from_slice(&522i32.to_le_bytes()); // file_ver_ue4
+        hdr.extend_from_slice(&0i32.to_le_bytes()); // file_ver_lic
+        hdr.extend_from_slice(&0i32.to_le_bytes()); // n_custom
+        hdr.extend_from_slice(&0i32.to_le_bytes()); // total_hdr placeholder
+        write_fstr(&mut hdr, "None");
+        hdr.extend_from_slice(&0u32.to_le_bytes()); // pkg_flags
+        hdr.extend_from_slice(&(names.len() as i32).to_le_bytes());
+        let name_off_pos = hdr.len();
+        hdr.extend_from_slice(&0i32.to_le_bytes());
+        write_fstr(&mut hdr, ""); // localization id
+        hdr.extend_from_slice(&0i32.to_le_bytes()); // g_cnt
+        hdr.extend_from_slice(&0i32.to_le_bytes()); // g_off
+        hdr.extend_from_slice(&1i32.to_le_bytes()); // export_count
+        let exp_off_pos = hdr.len();
+        hdr.extend_from_slice(&0i32.to_le_bytes());
+        hdr.extend_from_slice(&(imports.len() as i32).to_le_bytes());
+        let imp_off_pos = hdr.len();
+        hdr.extend_from_slice(&0i32.to_le_bytes());
+        let dep_off_pos = hdr.len();
+        hdr.extend_from_slice(&0i32.to_le_bytes());
+
+        let name_off = hdr.len();
+        hdr.extend_from_slice(&name_table);
+        let imp_off = hdr.len();
+        hdr.extend_from_slice(&import_table);
+        let exp_off = hdr.len();
+        let dep_off = exp_off + 44;
+        let serial_off = dep_off;
+
+        hdr.extend_from_slice(&mic_cls_idx.to_le_bytes());
+        hdr.extend_from_slice(&[0u8; 12]);
+        write_fname(&mut hdr, mi_name_idx);
+        hdr.extend_from_slice(&0u32.to_le_bytes());
+        hdr.extend_from_slice(&(uexp.len() as i64).to_le_bytes());
+        hdr.extend_from_slice(&(serial_off as i64).to_le_bytes());
+
+        hdr[name_off_pos..name_off_pos + 4].copy_from_slice(&(name_off as i32).to_le_bytes());
+        hdr[imp_off_pos..imp_off_pos + 4].copy_from_slice(&(imp_off as i32).to_le_bytes());
+        hdr[exp_off_pos..exp_off_pos + 4].copy_from_slice(&(exp_off as i32).to_le_bytes());
+        hdr[dep_off_pos..dep_off_pos + 4].copy_from_slice(&(dep_off as i32).to_le_bytes());
+        (hdr, uexp)
+    }
+
+    #[test]
+    fn material_instance_inherits_parent_textures_and_detects_empty_ol() {
+        let base = std::env::temp_dir().join(format!("wai_mi_parent_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let write_mi = |vfs: &str, ua: Vec<u8>, ue: Vec<u8>| {
+            let p = base.join(vfs.replace('/', std::path::MAIN_SEPARATOR_STR));
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p.with_extension("uasset"), ua).unwrap();
+            fs::write(p.with_extension("uexp"), ue).unwrap();
+        };
+        let touch_tex = |vfs: &str| {
+            let p = base.join(vfs.replace('/', std::path::MAIN_SEPARATOR_STR));
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p.with_extension("uasset"), b"tex").unwrap();
+        };
+
+        let parent_pkg = "/Game/Aki/Character/Role/Test/Md10011/Model/MI_ParentCloth";
+        let tex_pkg = "/Game/Aki/Character/Role/Test/Md10011/Model/T_ParentCloth_D";
+        let fur_tex_pkg = "/Game/Aki/Character/Role/CommonTexture/Fur/T_Fur02_M";
+        touch_tex("Client/Content/Aki/Character/Role/Test/Md10011/Model/T_ParentCloth_D");
+        touch_tex("Client/Content/Aki/Character/Role/CommonTexture/Fur/T_Fur02_M");
+
+        let (p_ua, p_ue) = build_test_mi_asset(
+            "MI_ParentCloth",
+            None,
+            &[("MainTex", "T_ParentCloth_D", tex_pkg)],
+            Some("BLEND_Opaque"),
+        );
+        write_mi("Client/Content/Aki/Character/Role/Test/Md10011/Model/MI_ParentCloth", p_ua, p_ue);
+
+        let (c_ua, c_ue) = build_test_mi_asset(
+            "MI_ChildFur",
+            Some(("MaterialInstanceConstant", "MI_ParentCloth", parent_pkg)),
+            &[("Fur_Tex", "T_Fur02_M", fur_tex_pkg)],
+            Some("BLEND_Masked"),
+        );
+        write_mi("Client/Content/Aki/Character/Role/Test/Md10011/Model/MI_ChildFur", c_ua, c_ue);
+
+        let (e_ua, e_ue) = build_test_mi_asset(
+            "MI_Eye_OL",
+            Some(("Material", "M_Empty", "/Game/Aki/Render/Shaders/Character/M_Empty")),
+            &[],
+            None,
+        );
+        write_mi("Client/Content/Aki/Character/MaterialInstance/Outline/MI_Eye_OL", e_ua, e_ue);
+
+        let mut store = DirectoryAssetStore::new(&base, "").unwrap();
+        let (bm, is_empty, tex) = resolve_store_material_textures(
+            &mut store,
+            "Client/Content/Aki/Character/Role/Test/Md10011/Model",
+            &ParsedMaterial {
+                name: "MI_ChildFur".into(),
+                package: "Client/Content/Aki/Character/Role/Test/Md10011/Model/MI_ChildFur".into(),
+            },
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(bm, 1);
+        assert!(!is_empty);
+        assert_eq!(
+            tex.get("diffuse").map(|s| s.as_str()),
+            Some("Client/Content/Aki/Character/Role/Test/Md10011/Model/T_ParentCloth_D")
+        );
+
+        let (_, ol_empty, ol_tex) = resolve_store_material_textures(
+            &mut store,
+            "Client/Content/Aki/Character/Role/Test/Md10011/Model",
+            &ParsedMaterial {
+                name: "MI_Eye_OL".into(),
+                package: "Client/Content/Aki/Character/MaterialInstance/Outline/MI_Eye_OL".into(),
+            },
+            &|_| {},
+        )
+        .unwrap();
+        assert!(ol_empty);
+        assert!(!ol_tex.contains_key("diffuse"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

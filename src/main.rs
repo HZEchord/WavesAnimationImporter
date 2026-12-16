@@ -865,7 +865,7 @@ fn cmd_pak_import(args: &[String]) -> Result<()> {
         Some(&tdir),
         None,
         true,
-        pak_reader::ROLE_PREFIX,
+        pak_reader::CHARACTER_PREFIX,
         &|m| eprintln!("{m}"),
     )?;
     let vfs_s = vfs.context("--vfs is required")?;

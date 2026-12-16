@@ -24,7 +24,7 @@ use crate::paired::{
 };
 use crate::pak_reader::{
     discover_pak_characters, ensure_character_morph_buffers, import_character_from_store,
-    KuroPakStore, PakCharacterCandidate, ROLE_PREFIX,
+    KuroPakStore, PakCharacterCandidate, CHARACTER_PREFIX,
 };
 use crate::retarget::{leg_height_scale, retarget, MotionSource, RetargetOptions};
 use crate::skeleton::{Clip, SectionDef, Skeleton, FORMAT_NAME};
@@ -773,7 +773,7 @@ impl PakJob {
             Some(&self.tools_dir),
             Some(&self.user_keys),
             true,
-            ROLE_PREFIX,
+            CHARACTER_PREFIX,
             progress,
         )?;
         store.require_characters()?;

@@ -1,3 +1,11 @@
+## 1.2.4（2026-12-16）
+
+- **修復少數角色從遊戲直讀時部分部位缺少貼圖或誤報白模**（`src/pak_reader.rs`、`src/library.rs`、`src/main.rs`、`src/fmodel_char.rs`）：
+  - **跨目錄共用材質與貼圖**：直讀匯入時將封包掛載範圍擴充至整個 `Client/Content/Aki/Character/`，修復引用 `Character/NPC/` 或 `Character/MaterialInstance/` 共用資源的部位（例如「秧秧（無帽）」的頭髮 `MI_NHT1YangyangWumaoHair`）。
+  - **支援 UE4 `MaterialInstance` 父材質鏈貼圖與混合模式繼承**：子材質未覆寫貼圖時自動沿 `Parent` 鏈向上查找（最多 8 層並防循環），修復由父材質繼承貼圖的部位（例如「Daniya」毛領 `MI_R2T1DaniyaMd10011Fur`、「莫寧（外觀 2）」眼睛 `MI_R2T1MoneMd20011Eye`）。
+  - **自動略過空描邊材質（`M_Empty` / 無貼圖 `*_OL`）**：將母材質為 `M_Empty` 或無貼圖的 `*_OL` 描邊分段（例如「嘉貝莉娜」的 `MI_Eye_OL`）自動標記為 `hidden`，不再產生多餘白模渲染或跳出缺貼圖警告。
+- **已經在舊版匯入過上述 4 位角色的玩家**：更新後請按「從遊戲直讀角色」重新匯入這幾位角色，再按「套用舞台到遊戲」並回遊戲按 `F10` 即可。
+
 ## 1.2.3（2026-12-16）
 
 - **修復從遊戲匯入的角色全白**（`src/pak_reader.rs`）：遊戲只下載 UHD 畫質資源時，貼圖放在 `Client\Content\UHD`，舊版只找 `HD` 資料夾，因此讀不到貼圖。現在兩種畫質都支援。
