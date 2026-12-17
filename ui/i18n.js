@@ -24,7 +24,7 @@ I18N_TABLES.push(String.raw`
 檢查版本更新…¦Check for Updates…¦アップデート確認…
 匯出診斷 Log…¦Export Diagnostic Log…¦診断ログを出力…
 重新檢測¦Rescan¦再検出
-XXMI 設定¦XXMI Settings¦XXMI 設定
+XXMI 設定¦XXMI Settings¦XXMI の設定
 遊戲懸浮面板 (Alt+Num0)¦In-Game Overlay (Alt+Num0)¦ゲーム内パネル (Alt+Num0)
 啟動鳴潮（自動掛載 WWMI）¦Launch WuWa (WWMI)¦鳴潮を起動 (WWMI)
 場上主控¦Host Actor¦操作キャラ
@@ -50,7 +50,10 @@ XXMI 設定¦XXMI Settings¦XXMI 設定
 互動音效連動¦Enable Audio Link¦音声連動を有効化
 3D 骨架微調¦3D Bone Studio¦3D ボーン調整
 3D 雙人舞台預覽¦3D Stage Preview¦3D ステージプレビュー
-僅更新站位（0.01 秒免重烘）¦Update Placement Only (0.01s)¦配置のみ更新 (0.01秒)
+遊戲裡的舞台沒辦法單獨移除這位角色，請按一次「套用舞台到遊戲」。¦The stage in the game cannot remove this character on its own. Click "Apply Stage to Game" once.¦ゲーム内のステージからこのキャラだけを外すことはできません。「ゲームへ適用」を一度押してください。
+已移除「{0}」，到遊戲按 F10 就會消失。¦"{0}" removed. Press F10 in game and it disappears.¦「{0}」を外しました。ゲームで F10 を押すと消えます。
+僅更新站位¦Update Position Only¦位置のみ更新
+只更新站位和朝向，不用重新套用整個舞台。完成後到遊戲按 F10。¦Updates only position and facing, without applying the whole stage again. Press F10 in game afterwards.¦位置と向きだけを更新します。ステージ全体の再適用は不要です。終わったらゲームで F10 を押してください。
 套用舞台到遊戲（自動轉動作＋烘焙部署）¦Apply Stage to Game (Bake & Deploy)¦ゲームへ適用（ベイク＆配置）
 儲存設定¦Save Settings¦設定を保存
 從 WWMI Mod 新增場上宿主…¦Register Host from WWMI Mod…¦WWMI Mod からホスト追加…
@@ -332,10 +335,11 @@ Z 滾轉¦Z roll¦Z ロール
 小寫英數字底線（留空自動產生）¦Lowercase letters, digits, underscore (empty = automatic)¦英小文字・数字・_（空欄で自動生成）
 開始轉換¦Convert¦変換開始
 從 WWMI 外觀 Mod 註冊場上宿主¦Register an In-Game Host from a WWMI Mod¦WWMI 外見 Mod からホストを登録
-支援從已下載的 WWMI 角色外觀 Mod（.zip 或展開資料夾）自動解析 Position / Blend Hash，擴充場上主控宿主清單（寫入¦Reads the Position / Blend hashes from a downloaded WWMI appearance mod (.zip or extracted folder) and adds it to the host list (written to¦ダウンロード済みの WWMI 外見 Mod（.zip または展開フォルダ）から Position / Blend ハッシュを読み取り、ホスト一覧に追加します（保存先：
+支援從已下載的 WWMI 角色外觀 Mod（.zip、.rar、.7z 或展開資料夾）自動解析 Position / Blend Hash，擴充場上主控宿主清單（寫入¦Reads the Position / Blend hashes from a downloaded WWMI appearance mod (.zip, .rar, .7z or extracted folder) and adds it to the host list (written to¦ダウンロード済みの WWMI 外見 Mod（.zip、.rar、.7z または展開フォルダ）から Position / Blend ハッシュを読み取り、ホスト一覧に追加します（保存先：
 ）。¦).¦）。
-選擇 WWMI Mod .zip 或資料夾…¦Choose a WWMI mod .zip or folder…¦WWMI Mod の .zip またはフォルダを選択…
-選 .zip…¦Choose .zip…¦.zip を選択…
+選擇 WWMI Mod 壓縮檔或資料夾…¦Choose a WWMI mod archive or folder…¦WWMI Mod の圧縮ファイルまたはフォルダを選択…
+選壓縮檔…¦Choose Archive…¦圧縮ファイルを選択…
+正在讀取 Mod 的選項…¦Reading the mod's options…¦Mod の項目を読み込み中…
 選資料夾…¦Choose Folder…¦フォルダを選択…
 例如：守岸人（場上宿主）¦e.g. Shorekeeper (in-game host)¦例：ショアキーパー（ゲーム内ホスト）
 宿主代號：¦Host id:¦ホスト ID：
@@ -378,6 +382,51 @@ Z 滾轉¦Z roll¦Z ロール
 有新版本可以更新¦A New Version Is Available¦新しいバージョンがあります
 檢查軟體更新¦Check for Updates¦アップデート確認
 檢查更新失敗：{0}¦Could not check for updates: {0}¦アップデートの確認に失敗：{0}
+其他工具¦More Tools¦その他のツール
+① 場上主控¦① Host Actor¦① 操作キャラ
+遊戲裡請讓「{0}」上場。¦In the game, put "{0}" on the field.¦ゲーム内では「{0}」を出場させてください。
+角色：¦Character:¦キャラ：
+匯入主控外觀…¦Import Host Appearance…¦操作キャラの外見を読込…
+動作：¦Motion:¦モーション：
+② 生成角色（站在面前的角色）¦② Spawned Character (stands in front of you)¦② 召喚キャラ（目の前に立つキャラ）
+清單裡沒有？¦Not in the list?¦一覧にない場合：
+③ 站位與朝向¦③ Position and Facing¦③ 位置と向き
+這兩個動作是一對，已自動對好距離和朝向。¦These two motions are a pair. Distance and facing were set automatically.¦この 2 つはペアのモーションです。距離と向きを自動で合わせました。
+重新對位¦Align Again¦もう一度合わせる
+進階設定¦Advanced¦詳細設定
+表情、音樂、配對存檔…¦Expressions, music, saved stages…¦表情、音楽、ペア保存…
+＋ 生成角色 #{0}¦＋ Spawn Character #{0}¦＋ 召喚キャラ #{0}
+顯示與播放¦Display and Playback¦表示と再生
+主控顯示：¦Host view:¦操作表示：
+生成方式：¦Spawn as:¦召喚方式：
+篩選角色：¦Filter:¦絞り込み：
+站位¦Position¦位置
+只預覽主控¦Preview Host Only¦操作キャラのみプレビュー
+配對存檔¦Saved Stages¦ペアの保存
+3D 預覽¦3D Preview¦3D プレビュー
+套用舞台到遊戲¦Apply Stage to Game¦ゲームへ適用
+遊戲裡：¦In the game:¦ゲーム内：
+重新載入｜¦reload |¦再読込｜
+顯示/收起生成角色｜¦show/hide spawned character |¦召喚キャラの表示切替｜
+切換主控動作或外觀¦switch the host's motion or appearance¦操作キャラの動き・外見の切替
+全部快捷鍵¦All Hotkeys¦ショートカット一覧
+重新載入¦Reload¦再読込
+顯示/收起生成角色¦Show/hide the spawned character¦召喚キャラの表示切替
+動作從頭播放¦Play the motion from the start¦モーションを最初から再生
+切換動作槽位¦Switch motion slot¦モーションスロットの切替
+切換動作槽位（無小鍵盤模式）¦Switch motion slot (no-numpad mode)¦モーションスロットの切替（テンキーなしモード）
+動作加快或放慢¦Play the motion faster or slower¦モーションの速度変更
+切換生成角色¦Switch spawned character¦召喚キャラの切替
+切換主控的顯示方式¦Switch how the host is shown¦操作キャラの表示方法の切替
+切換表情預設¦Switch expression preset¦表情プリセットの切替
+遊戲懸浮面板¦In-game overlay¦ゲーム内パネル
+匯入的外觀無法跟著遊戲原動作走。進遊戲後會先看到主角原本的樣子，按 F7 才會切換成這個外觀並站著不動。¦An imported appearance cannot follow the game's own motion. In the game you first see the original character; press F7 to switch to this appearance, which then stands still.¦読み込んだ外見は、ゲーム本来の動きには対応していません。ゲーム内では最初に元の姿で表示され、F7 を押すとこの外見に切り替わって、その場に立ったままになります。
+請重新套用舞台¦Please Apply the Stage Again¦ステージを適用し直してください
+遊戲裡的舞台是舊版程式產生的，新版的修正還沒有生效。¦The stage in the game was made by an older version, so the fixes in this version are not active yet.¦ゲーム内のステージは以前のバージョンで作られたもので、新しいバージョンの修正がまだ反映されていません。
+按下面的「立即重新套用」，完成後回到遊戲按 F10。角色、動作和站位都會保留。¦Click "Apply Again Now" below, then press F10 in the game. Your characters, motions and placement are kept.¦下の「今すぐ適用し直す」を押し、終わったらゲーム内で F10 を押してください。キャラ、モーション、配置はそのまま残ります。
+請選好角色後按「套用舞台到遊戲」，完成後回到遊戲按 F10。¦Choose your characters and click "Apply Stage to Game", then press F10 in the game.¦キャラを選んで「ゲームへ適用」を押し、終わったらゲーム内で F10 を押してください。
+立即重新套用¦Apply Again Now¦今すぐ適用し直す
+舞台已重新套用，請回到遊戲按 F10。¦The stage has been applied again. Press F10 in the game.¦ステージを適用し直しました。ゲーム内で F10 を押してください。
 注意：有 {0} 個外觀 Mod 和舞台使用同一位場上角色，可能造成貼圖錯亂：{1}¦Note: {0} appearance mod(s) change the same on-field character as the stage and may break textures: {1}¦注意：ステージと同じ操作キャラを変更する外見 Mod が {0} 個あり、テクスチャが崩れる可能性があります：{1}
 有外觀 Mod 和舞台衝突¦An Appearance Mod Conflicts with the Stage¦外見 Mod がステージと競合しています
 舞台已經套用，但下面的 Mod 也會改變場上的同一位角色。兩邊同時開著時，可能出現貼圖錯亂，或是生成的角色不出現。¦The stage has been applied, but the mods below change the same on-field character. With both active, textures may break or the spawned character may not appear.¦ステージは適用されましたが、次の Mod も同じ操作キャラを変更します。両方が有効だと、テクスチャが崩れたり、召喚キャラが表示されなかったりすることがあります。
@@ -385,7 +434,7 @@ Z 滾轉¦Z roll¦Z ロール
 1. 按下面的「開啟 Mods 資料夾」。¦1. Click "Open Mods Folder" below.¦1. 下の「Mods フォルダを開く」を押します。
 2. 在上面列出的名稱最前面加上 DISABLED_（有多層時，改最後一層的名稱）。¦2. Add DISABLED_ to the front of each name listed above (for nested folders, rename the last one).¦2. 上の名前の先頭に DISABLED_ を付けます（階層がある場合は一番最後の名前）。
 3. 回到遊戲按 F10。¦3. Go back to the game and press F10.¦3. ゲームに戻って F10 を押します。
-想恢復時，把 DISABLED_ 刪掉再按 F10 就可以了。想在舞台上使用這個外觀，請改用「主控外觀…」匯入。¦To turn the mod back on, remove DISABLED_ and press F10. To use this appearance on the stage, import it with "Host Appearance…" instead.¦元に戻すには DISABLED_ を消して F10 を押します。この外見をステージで使いたい場合は「操作キャラ外見…」から読み込んでください。
+想恢復時，把 DISABLED_ 刪掉再按 F10 就可以了。想在舞台上使用這個外觀，請改用「匯入主控外觀…」。¦To turn the mod back on, remove DISABLED_ and press F10. To use this appearance on the stage, use "Import Host Appearance…" instead.¦元に戻すには DISABLED_ を消して F10 を押します。この外見をステージで使いたい場合は「操作キャラの外見を読込…」を使ってください。
 我知道了¦Got It¦わかりました
 匯出診斷報告¦Export Diagnostic Report¦診断レポートの出力
 遇到什麼問題？（可以複選）¦What went wrong? (Choose all that apply)¦どのような問題ですか？（複数選択可）
@@ -418,7 +467,8 @@ Z 滾轉¦Z roll¦Z ロール
 已透過 XXMI 啟動鳴潮¦Game started through XXMI¦XXMI 経由で鳴潮を起動しました
 已綁定舞蹈 BGM：{0}¦Music bound: {0}¦BGM を設定しました：{0}
 請輸入配對舞台名稱：¦Name for this pair stage:¦ペアステージの名前：
-已即時寫入站位（{0}）— 遊戲內按 F10 立即生效！¦Position written ({0}) – press F10 in game to apply it.¦位置を書き込みました（{0}）— ゲーム内で F10 を押すと反映されます。
+站位已更新，到遊戲按 F10 就會生效。¦Position updated. Press F10 in game to see it.¦位置を更新しました。ゲームで F10 を押すと反映されます。
+這次只更新了站位。你換過的角色或動作還沒進遊戲，請按「套用舞台到遊戲」。¦Only the position was updated. The character or motion you changed is not in the game yet. Click "Apply Stage to Game".¦更新したのは位置だけです。変更したキャラやモーションはまだゲームに入っていません。「ゲームへ適用」を押してください。
 套用完成：{0} 幀 @ {1} fps → {2}¦Applied: {0} frames @ {1} fps → {2}¦適用完了：{0} フレーム @ {1} fps → {2}
 英文代號（小寫）：¦Id (lowercase letters):¦ID（英小文字）：
 調整部位分類與隱藏¦Adjust and Hide Model Parts¦モデル部位の分類と非表示
@@ -434,7 +484,7 @@ Z 滾轉¦Z roll¦Z ロール
 匯入金鑰失敗：{0}¦Could not import the keys: {0}¦キーの読込に失敗：{0}
 已清空 wai.log 診斷紀錄¦wai.log cleared¦wai.log を消去しました
 已自動寫入站位／表情，按 F10 立即生效¦Position / expression written, press F10 to apply¦位置／表情を書き込みました。F10 で反映
-還沒有可以生成的角色。請先按上方「從遊戲直讀角色」，勾選角色後按「匯入勾選角色」，完成後就會出現在這個選單。¦There is no character to spawn yet. Press "Import from Game" above, tick the characters you want and press "Import Selected". They will then appear in this list.¦召喚できるキャラがまだいません。上の「ゲームから読込」を押し、キャラにチェックを入れて「選択したキャラを読込」を押すと、このリストに表示されます。
+還沒有可以生成的角色。請先按下方「從遊戲直讀角色」，勾選角色後按「匯入勾選角色」，完成後就會出現在這個選單。¦There is no character to spawn yet. Press "Import from Game" below, tick the characters you want and press "Import Selected". They will then appear in this list.¦召喚できるキャラがまだいません。下の「ゲームから読込」を押し、キャラにチェックを入れて「選択したキャラを読込」を押すと、このリストに表示されます。
 還沒有可以生成的角色。請先按「從遊戲直讀角色」匯入角色，再選擇並套用。¦There is no character to spawn yet. Import one with "Import from Game" first, then choose it and apply.¦召喚できるキャラがまだいません。先に「ゲームから読込」で読み込み、選択してから適用してください。
 還沒選擇要生成的角色。請在「生成角色」選單選一位，再按套用。¦No character to spawn is chosen. Pick one in the "Character" list, then apply again.¦召喚するキャラが未選択です。「キャラ」のリストから選び、もう一度適用してください。
 接下來在遊戲中：1. 讓「{0}」上場　2. 按 F10 重新載入¦Next, in the game: 1. Switch to {0}  2. Press F10 to reload¦次にゲーム内で：1.「{0}」を出場させる　2. F10 で再読込
@@ -452,7 +502,7 @@ Z 滾轉¦Z roll¦Z ロール
 操作失敗：{0}¦That did not work: {0}¦処理に失敗しました：{0}
 主控外觀…¦Host Appearance…¦操作キャラ外見…
 服裝部件開關：¦Outfit / part toggles:¦衣装・パーツ切替：
-請先選擇 WWMI Mod .zip 或資料夾。¦Please choose a WWMI mod .zip or folder first.¦先に WWMI Mod の .zip またはフォルダを選択してください。
+請先選擇 WWMI Mod 壓縮檔或資料夾。¦Please choose a WWMI mod archive or folder first.¦先に WWMI Mod の圧縮ファイルまたはフォルダを選択してください。
 正在轉換外部 WWMI Mod…¦Converting the WWMI mod…¦WWMI Mod を変換中…
 WAI 遊戲懸浮面板¦WAI Overlay¦WAI ゲーム内パネル
 鳴潮動畫匯入器 {0}¦Waves Animation Importer {0}¦鳴潮アニメーションインポーター {0}
@@ -469,8 +519,8 @@ glTF / GLB 動作 (*.glb;*.gltf)¦glTF / GLB motion (*.glb;*.gltf)¦glTF / GLB �
 所有檔案 (*.*)¦All files (*.*)¦すべてのファイル (*.*)
 選擇搭配的音樂檔案¦Choose a Music File¦音楽ファイルを選択
 音訊檔案 (*.mp3;*.wav;*.m4a;*.flac;*.ogg)¦Audio files (*.mp3;*.wav;*.m4a;*.flac;*.ogg)¦音声ファイル (*.mp3;*.wav;*.m4a;*.flac;*.ogg)
-選擇外部 WWMI Mod 壓縮包 (.zip)¦Choose a WWMI Mod Archive (.zip)¦WWMI Mod のアーカイブを選択 (.zip)
-壓縮包 (*.zip)¦Archives (*.zip)¦アーカイブ (*.zip)
+選擇外部 WWMI Mod 壓縮包 (.zip / .rar / .7z)¦Choose a WWMI Mod Archive (.zip / .rar / .7z)¦WWMI Mod のアーカイブを選択 (.zip / .rar / .7z)
+壓縮包 (*.zip;*.rar;*.7z)¦Archives (*.zip;*.rar;*.7z)¦アーカイブ (*.zip;*.rar;*.7z)
 選擇 FModel 匯出的角色模型 (.glb / .gltf)¦Choose a Character Model Exported from FModel (.glb / .gltf)¦FModel で出力したキャラモデルを選択 (.glb / .gltf)
 匯入雙人配對包 (.zip)¦Import Pair Stages (.zip)¦ペアステージを読込 (.zip)
 配對壓縮包 (*.zip)¦Pair stage archive (*.zip)¦ペアステージのアーカイブ (*.zip)

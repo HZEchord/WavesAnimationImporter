@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
-<title>鳴潮動畫匯入器 1.2.8</title>
+<title>鳴潮動畫匯入器 1.2.9</title>
 <link rel="icon" type="image/png" href="/icon.png" />
 <style>
   :root {
@@ -139,13 +139,28 @@
      action bar never covers them. */
   .stage-grid {
     display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr); gap: 10px;
-    flex: 1 1 0; min-height: 200px; overflow-y: auto; align-items: start; scrollbar-gutter: stable;
+    flex: 1 1 0; min-height: 200px; overflow-y: auto; align-items: start; align-content: start; scrollbar-gutter: stable;
   }
   #page0 > :not(.stage-grid) { flex-shrink: 0; }
   .action-bar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 9px 12px; }
   #stageSummary { flex: 1 1 130px; min-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .one-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .stage-grid .row > .muted:not(.grow) { flex-shrink: 0; white-space: nowrap; }
+
+  .field { width: 68px; flex-shrink: 0; }
+  .host-card { background: #142830; border-color: #2a5560; }
+  .host-card > .row, .stage-grid .card > .row { margin-top: 6px; }
+  .hint-box {
+    display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12px;
+    background: #15301f; border: 1px solid #2f6b45; border-radius: 6px; color: #a9e8bf;
+  }
+  #advStage { grid-column: 1 / -1; padding: 0; }
+  #btnAdvanced.on, #btnSideMore.on { background: #263547; border-color: var(--accent); color: var(--accent); }
+  .adv-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; padding: 12px; align-items: start; }
+  .adv-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .adv-col .card-title { margin: 4px 0 0; }
+  .side-sep { height: 1px; background: #243242; margin: 6px 0; }
+  #sideMore { display: flex; flex-direction: column; gap: 6px; padding-left: 10px; border-left: 2px solid #2a394b; }
 
   /* Fine-step slider */
   .fine-step { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
@@ -165,6 +180,7 @@
     flex-shrink: 0; background: #131b25; border: 1px solid var(--border); border-radius: 8px;
     padding: 7px 10px;
   }
+  .log-box b { margin: 0 3px; }
   #logText {
     width: 100%; height: 78px; background: var(--input); border: 1px solid #253445; border-radius: 5px;
     color: #c8d6e5; font-family: Consolas, "Microsoft JhengHei UI", monospace; font-size: 11.5px;
@@ -248,7 +264,7 @@
     .action-bar button { padding-left: 8px; padding-right: 8px; font-size: 12px; }
     .top-bar button { padding-left: 8px; padding-right: 8px; font-size: 12px; }
   }
-  @media (max-width: 980px) { .stage-grid { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 980px) { .stage-grid, .adv-grid { grid-template-columns: minmax(0, 1fr); } }
 </style>
 </head>
 <body>
@@ -260,7 +276,7 @@
       <img src="/icon.png" alt="WAI" style="width:40px;height:40px;border-radius:9px;flex-shrink:0" />
       <div style="min-width:0">
         <div class="brand-logo" style="font-size:24px;line-height:1">WAI</div>
-        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter<br>v1.2.8</div>
+        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter<br>v1.2.9</div>
       </div>
     </div>
     <div class="row" id="langSwitch" style="gap:4px;margin-bottom:8px">
@@ -272,15 +288,21 @@
     <button class="nav-btn active" data-tab="0">&#x1F3AD;  雙人舞台・生成角色</button>
     <button class="nav-btn" data-tab="1">&#x1F4E6;  動作庫與角色模型</button>
     <button class="nav-btn" data-tab="2">&#x2699;  物理與系統設定</button>
-    <div style="flex:1"></div>
-    <div class="muted" style="margin-bottom:2px">快捷工具與目錄</div>
+    <div class="side-sep"></div>
     <button class="side-btn" id="btnOpenMods">&#x1F4C2;  開啟 Mods 資料夾</button>
-    <button class="side-btn" id="btnOpenData">&#x1F5C2;  開啟資料目錄</button>
-    <button class="side-btn" id="btnSidePak">&#x26A1;  從鳴潮直讀角色…</button>
-    <button class="side-btn" id="btnSideMod">&#x1F457;  匯入外部外觀 Mod…</button>
-    <button class="side-btn" id="btnSideSetup">&#x1F527;  首次設定精靈…</button>
-    <button class="side-btn" id="btnCheckUpdate">&#x1F504;  檢查版本更新…</button>
     <button class="side-btn" id="btnSideDiag">&#x1F4CB;  匯出診斷 Log…</button>
+    <!-- Stays where it is when the list below it opens, so a second click closes it again. -->
+    <button class="side-btn" id="btnSideMore" aria-expanded="false">&#x1F9F0;  其他工具</button>
+    <div id="sideMore" class="hidden">
+      <button class="side-btn" id="btnSidePak">&#x26A1;  從鳴潮直讀角色…</button>
+      <button class="side-btn" id="btnSideMod">&#x1F457;  匯入外部外觀 Mod…</button>
+      <button class="side-btn" id="btnOpenData">&#x1F5C2;  開啟資料目錄</button>
+      <button class="side-btn" id="btnSideSetup">&#x1F527;  首次設定精靈…</button>
+      <button class="side-btn" id="btnCheckUpdate">&#x1F504;  檢查版本更新…</button>
+      <button class="side-btn" id="btnRefreshWwmi">&#x1F50D;  重新檢測</button>
+      <button class="side-btn" id="btnOpenXxmi">&#x2699;  XXMI 設定</button>
+      <button class="side-btn" id="btnToggleOverlay">&#x1F4CC;  遊戲懸浮面板 (Alt+Num0)</button>
+    </div>
   </aside>
 
   <main id="mainArea">
@@ -288,16 +310,142 @@
     <div class="top-bar">
       <div id="wwmiStatusText" class="grow" style="font-size:12.5px">載入器檢測中…</div>
       <button class="teal hidden" id="btnUpdateTop">&#x2B06; 發現新版</button>
-      <button id="btnRefreshWwmi">重新檢測</button>
-      <button id="btnOpenXxmi">XXMI 設定</button>
-      <button class="teal" id="btnToggleOverlay">&#x1F4CC; 遊戲懸浮面板 (Alt+Num0)</button>
       <button class="primary" id="btnLaunchGame">&#x25B6; 啟動鳴潮（自動掛載 WWMI）</button>
     </div>
 
     <div class="pages">
       <!-- TAB 0: STAGE -->
       <section class="page active" id="page0">
-        <!-- Pairs bar -->
+        <div class="stage-grid">
+          <!-- Left: who, and what they do -->
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div class="card host-card">
+              <div class="card-title">&#x2460; 場上主控</div>
+              <div class="row">
+                <span class="muted field">角色：</span>
+                <select id="stageHostChar" class="grow"></select>
+                <button id="btnHostSkin">&#x1F457; 匯入主控外觀…</button>
+              </div>
+              <div class="row">
+                <span class="muted field">動作：</span>
+                <select id="stageHostMotion" class="grow"></select>
+                <button id="btnPickHostMotion">&#x1F4C1; 挑動作檔…</button>
+              </div>
+          <div id="hostFieldHint" class="muted" style="margin-top:6px"></div>
+          <div id="hostNativeHint" class="hidden" style="flex-basis:100%;color:#ffd8a8;font-size:12px;line-height:1.5">匯入的外觀無法跟著遊戲原動作走。進遊戲後會先看到主角原本的樣子，按 F7 才會切換成這個外觀並站著不動。</div>
+        <!-- Contact Offset Row (shown for pose:* interaction) -->
+        <div class="card row-wrap hidden" id="contactOffsetRow" style="padding:6px 10px">
+          <span class="muted">&#x1F91D; 雙手接觸微調（公分）：</span>
+          <label class="row">右偏移 <input type="number" id="offRight" step="1" style="width:72px" /></label>
+          <label class="row">前距離 <input type="number" id="offFwd" step="1" style="width:72px" /></label>
+          <label class="row">高度 <input type="number" id="offUp" step="1" style="width:72px" /></label>
+        </div>
+
+            </div>
+            <div class="card">
+              <div class="card-title">&#x2461; 生成角色（站在面前的角色）</div>
+              <div class="row-wrap" id="partnerPillRow" style="margin-bottom:6px">
+                <div id="partnerPills" class="row-wrap" style="gap:5px"></div>
+                <div class="grow"></div>
+                <button id="btnRemovePartner">&#x2715; 移除此欄位角色</button>
+              </div>
+              <div class="row">
+                <span class="muted field">角色：</span>
+                <select id="partnerChar" class="grow"></select>
+              </div>
+            <div id="noSpawnableHint" class="hidden" style="color:#ffd8a8;font-size:12px;line-height:1.5">還沒有可以生成的角色。請先按下方「從遊戲直讀角色」，勾選角色後按「匯入勾選角色」，完成後就會出現在這個選單。</div>
+              <div class="row">
+                <span class="muted field">動作：</span>
+                <select id="partnerMotion" class="grow"></select>
+                <button id="btnPickPartnerMotion">&#x1F4C1; 挑動作檔…</button>
+              </div>
+              <div class="row-wrap" style="margin-top:8px">
+                <span class="muted">清單裡沒有？</span>
+                <button class="teal" id="btnStagePak">&#x26A1; 從遊戲直讀角色</button>
+                <button id="btnStageMod">&#x1F457; 匯入外觀 Mod…</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: where -->
+          <div class="card" style="display:flex;flex-direction:column;gap:7px">
+            <div class="card-title">&#x2462; 站位與朝向</div>
+            <div id="pairHint" class="hint-box hidden">
+              <span class="grow">這兩個動作是一對，已自動對好距離和朝向。</span>
+              <button id="btnRealign">重新對位</button>
+            </div>
+            <canvas id="radarCanvas" width="460" height="225"></canvas>
+            <div class="fine-step">
+              <span class="lbl">往前距離</span>
+              <button class="step-btn" data-target="slFwd" data-delta="-5">−</button>
+              <input type="range" id="slFwd" min="-500" max="500" step="1" value="120" />
+              <button class="step-btn" data-target="slFwd" data-delta="5">＋</button>
+              <input type="number" id="numFwd" step="1" value="120" />
+            </div>
+            <div class="fine-step">
+              <span class="lbl">往右偏移</span>
+              <button class="step-btn" data-target="slRight" data-delta="-5">−</button>
+              <input type="range" id="slRight" min="-500" max="500" step="1" value="0" />
+              <button class="step-btn" data-target="slRight" data-delta="5">＋</button>
+              <input type="number" id="numRight" step="1" value="0" />
+            </div>
+            <div class="fine-step">
+              <span class="lbl">上下高度</span>
+              <button class="step-btn" data-target="slUp" data-delta="-2">−</button>
+              <input type="range" id="slUp" min="-200" max="200" step="1" value="0" />
+              <button class="step-btn" data-target="slUp" data-delta="2">＋</button>
+              <input type="number" id="numUp" step="1" value="0" />
+            </div>
+            <div class="fine-step">
+              <span class="lbl">面對朝向</span>
+              <button class="step-btn" data-target="slYaw" data-delta="-15">−</button>
+              <input type="range" id="slYaw" min="-180" max="180" step="5" value="180" />
+              <button class="step-btn" data-target="slYaw" data-delta="15">＋</button>
+              <input type="number" id="numYaw" step="5" value="180" />
+            </div>
+          </div>
+
+          <!-- Everything most players never need -->
+          <div class="card hidden" id="advStage">
+            <div class="adv-grid">
+              <div class="adv-col">
+                <div class="card-title">顯示與播放</div>
+                <div class="row"><span class="muted field">主控顯示：</span>
+          <select id="selHostVis" title="主控角色遊戲內可見模式 (Ctrl+Alt+Insert 循環)">
+            <option value="0">全部顯示</option>
+            <option value="1">僅隱藏頭部（第一人稱）</option>
+            <option value="2">僅下半身</option>
+            <option value="3">全部隱藏</option>
+          </select>
+                </div>
+                <div class="row"><span class="muted field">生成方式：</span>
+              <select id="partnerMode" class="grow">
+                <option value="spawn">面前生成（預設，遊戲內可開關／切換）</option>
+                <option value="companion">固定同框（並肩常駐顯示）</option>
+                <option value="alternate">替換主角色（Alt+←/→ 輪流替換）</option>
+              </select>
+                </div>
+                <div class="row"><span class="muted field">動作槽位：</span><select id="partnerSlot" class="grow"></select></div>
+                <div class="row"><span class="muted field">篩選角色：</span><input type="text" id="partnerFilter" class="grow" placeholder="輸入名稱篩選角色（例如：守岸人、長離、千咲…）" /></div>
+                <div class="row-wrap">
+                  <label class="chk"><input type="checkbox" id="chkPartnerInPlace" checked /> 原地播放</label>
+                  <label class="chk"><input type="checkbox" id="chkSpawnEnabled" checked /> 預設顯示生成</label>
+                  <label class="chk" title="無右側小鍵盤的筆電／80% 鍵盤，改用 Ctrl+Alt+主鍵盤 1~9 切換動作槽位"><input type="checkbox" id="chkNoNumpad" /> &#x2328; 無小鍵盤模式</label>
+                </div>
+                <div class="card-title">站位</div>
+            <div class="row-wrap">
+              <button class="preset-btn" data-r="0" data-f="120" data-u="0" data-y="180">面對面 120cm</button>
+              <button class="preset-btn" data-r="0" data-f="48" data-u="0" data-y="180">近距互動 48cm</button>
+              <button class="preset-btn" data-r="0" data-f="44" data-u="0" data-y="0">背後環抱 44cm</button>
+              <button class="preset-btn" data-r="55" data-f="0" data-u="0" data-y="0">右側並肩</button>
+              <button class="preset-btn" data-r="-55" data-f="0" data-u="0" data-y="0">左側並肩</button>
+            </div>
+                <div class="row-wrap">
+                  <button id="btnStageBones">&#x1F9B4; 3D 骨架微調</button>
+                  <button id="btnPreviewHost">&#x1F441; 只預覽主控</button>
+                </div>
+                <div class="card-title">配對存檔</div>
+        <!-- Saved stages -->
         <div class="row-wrap">
           <span class="muted">&#x1F4BE; 已儲存配對舞台：</span>
           <select id="pairSelect" style="min-width:210px"></select>
@@ -307,75 +455,8 @@
           <button id="btnExpZip">&#x1F4E4; 匯出 ZIP</button>
           <button id="btnImpZip">&#x1F4E5; 匯入 ZIP</button>
         </div>
-
-        <!-- Host bar -->
-        <div class="actor-bar row-wrap">
-          <span style="color:#7ee0d8;font-weight:700">&#x1F3AE; 場上主控</span>
-          <select id="stageHostChar"></select><button id="btnHostSkin">&#x1F457; 主控外觀…</button>
-          <span style="color:#7ee0d8;font-weight:700">主控動作</span>
-          <select id="stageHostMotion" class="grow"></select>
-          <button id="btnPickHostMotion">&#x1F4C1; 挑動作…</button>
-          <button id="btnPreviewHost">&#x1F441; 預覽</button>
-          <select id="selHostVis" title="主控角色遊戲內可見模式 (Ctrl+Alt+Insert 循環)">
-            <option value="0">全部顯示</option>
-            <option value="1">僅隱藏頭部（第一人稱）</option>
-            <option value="2">僅下半身</option>
-            <option value="3">全部隱藏</option>
-          </select>
-        </div>
-
-        <!-- Contact Offset Row (shown for pose:* interaction) -->
-        <div class="card row-wrap hidden" id="contactOffsetRow" style="padding:6px 10px">
-          <span class="muted">&#x1F91D; 雙手接觸微調（公分）：</span>
-          <label class="row">右偏移 <input type="number" id="offRight" step="1" style="width:72px" /></label>
-          <label class="row">前距離 <input type="number" id="offFwd" step="1" style="width:72px" /></label>
-          <label class="row">高度 <input type="number" id="offUp" step="1" style="width:72px" /></label>
-        </div>
-
-        <!-- Partner slot pills -->
-        <div class="row-wrap">
-          <span class="muted">&#x2728; 面前生成角色欄位：</span>
-          <div id="partnerPills" class="row" style="gap:5px"></div>
-          <div class="grow"></div>
-          <button id="btnRemovePartner">&#x2715; 移除此欄位角色</button>
-        </div>
-
-        <!-- Main Stage 2-Column Grid -->
-        <div class="stage-grid">
-          <!-- Left: Partner character & motion & BGM -->
-          <div class="card" style="display:flex;flex-direction:column;gap:8px">
-            <div class="card-title">&#x2460; 選擇生成角色與動作</div>
-            <div class="row">
-              <input type="text" id="partnerFilter" class="grow" placeholder="輸入名稱篩選角色（例如：守岸人、長離、千咲…）" />
-              <button class="teal" id="btnStagePak" style="padding:5px 9px">&#x26A1; 從遊戲直讀角色</button>
-              <button id="btnStageMod" style="padding:5px 9px">&#x1F457; 匯入外觀 Mod…</button>
-            </div>
-            <div class="row">
-              <span class="muted" style="width:68px">生成角色：</span>
-              <select id="partnerChar" class="grow"></select>
-            </div>
-            <div id="noSpawnableHint" class="hidden" style="color:#ffd8a8;font-size:12px;line-height:1.5">還沒有可以生成的角色。請先按上方「從遊戲直讀角色」，勾選角色後按「匯入勾選角色」，完成後就會出現在這個選單。</div>
-            <div class="row">
-              <span class="muted" style="width:68px">顯示模式：</span>
-              <select id="partnerMode" class="grow">
-                <option value="spawn">面前生成（預設，遊戲內可開關／切換）</option>
-                <option value="companion">固定同框（並肩常駐顯示）</option>
-                <option value="alternate">替換主角色（Alt+←/→ 輪流替換）</option>
-              </select>
-              <span class="muted">槽位</span>
-              <select id="partnerSlot" style="min-width:78px"></select>
-            </div>
-            <div class="row">
-              <span class="muted" style="width:68px">播放動作：</span>
-              <select id="partnerMotion" class="grow"></select>
-            </div>
-            <div class="row-wrap">
-              <button id="btnPickPartnerMotion">&#x1F4C1; 挑動作檔…</button>
-              <label class="chk"><input type="checkbox" id="chkPartnerInPlace" checked /> 原地播放</label>
-              <label class="chk"><input type="checkbox" id="chkPaired1to1" /> &#x1F517; 雙人 1:1 鎖定</label>
-              <label class="chk"><input type="checkbox" id="chkSpawnEnabled" checked /> 預設顯示生成</label>
-              <label class="chk" title="無右側小鍵盤的筆電／80% 鍵盤，改用 Ctrl+Alt+主鍵盤 1~9 切換動作槽位"><input type="checkbox" id="chkNoNumpad" /> &#x2328; 無小鍵盤模式</label>
-            </div>
+              </div>
+              <div class="adv-col">
             <!-- Collapsible Expression Studio (GPU Live Override) -->
             <div class="card" style="padding:7px 9px;background:#101720">
               <div class="row">
@@ -445,6 +526,13 @@
                 <div class="fine-step"><span class="lbl">人聲音量</span><input type="range" id="slVoiceVol" min="0" max="100" step="5" value="75" /><span id="valVoiceVol" class="muted" style="width:36px;text-align:right">75</span></div>
               </div>
             </div>
+        <!-- Climax Live Gauge -->
+        <div id="climaxBarWrap" class="card row hidden" style="padding:6px 12px;gap:10px">
+          <span id="climaxStageBadge" style="color:#ff9ac2;font-weight:700;font-size:12px">高潮階段 1/3</span>
+          <div class="climax-track"><div id="climaxFill" class="climax-fill"></div></div>
+          <span id="climaxMeta" class="muted" style="min-width:115px;text-align:right">0% &middot; 1.0x &middot; 0 次</span>
+        </div>
+
             <!-- BGM Row -->
             <div class="card" style="padding:7px 9px;background:#101720">
               <div class="row">
@@ -461,64 +549,17 @@
                 <label class="chk muted"><input type="checkbox" id="chkBgmSync" checked /> &#x1F3B6; 跟隨遊戲 F5/F7/Alt+1~9</label>
               </div>
             </div>
-          </div>
-
-          <!-- Right: Radar + Sliders -->
-          <div class="card" style="display:flex;flex-direction:column;gap:7px">
-            <div class="card-title">&#x2461; 決定站位與朝向（相對主控角色）</div>
-            <canvas id="radarCanvas" width="460" height="225"></canvas>
-            <div class="fine-step">
-              <span class="lbl">往前距離</span>
-              <button class="step-btn" data-target="slFwd" data-delta="-5">−</button>
-              <input type="range" id="slFwd" min="-500" max="500" step="1" value="120" />
-              <button class="step-btn" data-target="slFwd" data-delta="5">＋</button>
-              <input type="number" id="numFwd" step="1" value="120" />
-            </div>
-            <div class="fine-step">
-              <span class="lbl">往右偏移</span>
-              <button class="step-btn" data-target="slRight" data-delta="-5">−</button>
-              <input type="range" id="slRight" min="-500" max="500" step="1" value="0" />
-              <button class="step-btn" data-target="slRight" data-delta="5">＋</button>
-              <input type="number" id="numRight" step="1" value="0" />
-            </div>
-            <div class="fine-step">
-              <span class="lbl">上下高度</span>
-              <button class="step-btn" data-target="slUp" data-delta="-2">−</button>
-              <input type="range" id="slUp" min="-200" max="200" step="1" value="0" />
-              <button class="step-btn" data-target="slUp" data-delta="2">＋</button>
-              <input type="number" id="numUp" step="1" value="0" />
-            </div>
-            <div class="fine-step">
-              <span class="lbl">面對朝向</span>
-              <button class="step-btn" data-target="slYaw" data-delta="-15">−</button>
-              <input type="range" id="slYaw" min="-180" max="180" step="5" value="180" />
-              <button class="step-btn" data-target="slYaw" data-delta="15">＋</button>
-              <input type="number" id="numYaw" step="5" value="180" />
-            </div>
-            <div class="row-wrap">
-              <button class="preset-btn" data-r="0" data-f="120" data-u="0" data-y="180">面對面 120cm</button>
-              <button class="preset-btn" data-r="0" data-f="48" data-u="0" data-y="180">近距互動 48cm</button>
-              <button class="preset-btn" data-r="0" data-f="44" data-u="0" data-y="0">背後環抱 44cm</button>
-              <button class="preset-btn" data-r="55" data-f="0" data-u="0" data-y="0">右側並肩</button>
-              <button class="preset-btn" data-r="-55" data-f="0" data-u="0" data-y="0">左側並肩</button>
+              </div>
             </div>
           </div>
         </div>
 
-        <!-- Climax Live Gauge -->
-        <div id="climaxBarWrap" class="card row hidden" style="padding:6px 12px;gap:10px">
-          <span id="climaxStageBadge" style="color:#ff9ac2;font-weight:700;font-size:12px">高潮階段 1/3</span>
-          <div class="climax-track"><div id="climaxFill" class="climax-fill"></div></div>
-          <span id="climaxMeta" class="muted" style="min-width:115px;text-align:right">0% &middot; 1.0x &middot; 0 次</span>
-        </div>
-
-        <!-- Stage Bottom Action Bar -->
         <div class="card action-bar">
           <div id="stageSummary" class="muted">舞台配置就緒</div>
-          <button id="btnStageBones">&#x1F9B4; 3D 骨架微調</button>
-          <button id="btnStagePreview3d">&#x1F441; 3D 雙人舞台預覽</button>
-          <button class="teal" id="btnLivePlace">&#x26A1; 僅更新站位（0.01 秒免重烘）</button>
-          <button class="primary" id="btnApplyStage">&#x1F680; 套用舞台到遊戲（自動轉動作＋烘焙部署）</button>
+          <button id="btnAdvanced" aria-expanded="false" title="表情、音樂、配對存檔…">&#x2699; 進階設定</button>
+          <button id="btnStagePreview3d">&#x1F441; 3D 預覽</button>
+          <button class="teal" id="btnLivePlace" title="只更新站位和朝向，不用重新套用整個舞台。完成後到遊戲按 F10。">&#x26A1; 僅更新站位</button>
+          <button class="primary" id="btnApplyStage">&#x1F680; 套用舞台到遊戲</button>
         </div>
       </section>
 
@@ -638,11 +679,9 @@
     <!-- Bottom Log -->
     <div class="log-box">
       <div class="row" style="margin-bottom:4px;gap:8px">
-        <div class="muted grow">
-          快捷鍵：<b>Alt+Num0</b>（或 <b>Ctrl+Alt+0</b>）懸浮面板｜<b>Ctrl+Alt+M</b> 表情預設｜<b>Ctrl+Alt+Insert</b> 隱藏主控｜<b>F10</b> 重載｜<b>Alt+Insert</b> 顯示/收起生成｜<b>Alt+←/→</b> 切換生成｜<b>Alt+小鍵盤 1–9</b>（無小鍵盤開 <b>Ctrl+Alt+1–9</b>）槽位｜<b>Alt+↑/↓</b> 變速｜<b>F7</b> 開關主控
-        </div>
+        <div class="muted grow">遊戲裡：<b>F10</b> 重新載入｜<b>Alt+Insert</b> 顯示/收起生成角色｜<b>F7</b> 切換主控動作或外觀</div>
+        <button id="btnAllKeys" style="padding:2px 8px;font-size:11.5px">全部快捷鍵</button>
         <button id="btnOpenLogMini" style="padding:2px 8px;font-size:11.5px">開啟 Log</button>
-        <button id="btnExportDiagMini" style="padding:2px 8px;font-size:11.5px">&#x1F4CB; 匯出診斷 Log…</button>
       </div>
       <textarea id="logText" readonly>準備就緒。在「雙人舞台・生成角色」選好面前要生成的角色、動作與站位後，按「套用舞台到遊戲」即可！</textarea>
     </div>
@@ -851,11 +890,11 @@ async function refreshState(reset = false) {
   if (reset === true) DRAFT_MOTIONS = {};
   const editedMotion = reset !== true && !hostChanged && SYNCED.motion && DRAFT_HOST_MOTION !== SYNCED.motion ? DRAFT_HOST_MOTION : '';
   DRAFT_SLOTS = JSON.parse(JSON.stringify(s.slots || {}));
-  if (s.applied && s.applied[s.character]) {
-    DRAFT_HOST_MOTION = s.applied[s.character];
-  } else {
-    DRAFT_HOST_MOTION = (s.host_native_pose && s.host_native_pose[s.character]) ? 'native' : 'builtin:idle';
-  }
+  const appliedMotion = s.applied?.[s.character] || '';
+  if (s.host_native_pose?.[s.character]) DRAFT_HOST_MOTION = 'native';
+  // Versions up to 1.2.8 saved the bare clip id, which the menu does not know.
+  else if ((APP.index.clips || []).some(c => c.id === appliedMotion)) DRAFT_HOST_MOTION = 'clip:' + appliedMotion;
+  else DRAFT_HOST_MOTION = appliedMotion || 'builtin:idle';
   if (s.host_pose_action && s.host_pose_action[s.character]) {
     DRAFT_HOST_MOTION = 'pose:' + s.host_pose_action[s.character];
   }
@@ -1114,6 +1153,7 @@ function renderMain() {
   const hmSel = document.getElementById('stageHostMotion');
   fillMotionSelect(hmSel, s.character, true);
   selectMotion(hmSel, DRAFT_HOST_MOTION);
+  updateHostNativeHint();
   const isPose = hmSel.value.startsWith('pose:');
   document.getElementById('contactOffsetRow').classList.toggle('hidden', !isPose);
   const off = s.contact_offset || [0, 0, 0];
@@ -1121,20 +1161,8 @@ function renderMain() {
   document.getElementById('offFwd').value = off[1];
   document.getElementById('offUp').value = off[2];
 
-  // Partner pills
-  const pills = document.getElementById('partnerPills');
-  pills.innerHTML = '';
-  for (let i = 0; i < 6; i++) {
-    const p = DRAFT_PARTNERS[i];
-    const cname = p && p.character ? (APP.characters.find(x => x.id === p.character)?.name || p.character) : '空';
-    const b = document.createElement('button');
-    b.className = 'pill' + (i === ACTIVE_P_IDX ? ' active' : '');
-    b.textContent = `#${i + 1} ${cname}`;
-    b.onclick = () => { ACTIVE_P_IDX = i; renderPartnerControls(); drawRadar(); };
-    pills.appendChild(b);
-  }
-
   renderPartnerControls();
+  alignPair(false);
   syncInterUi();
   drawRadar();
   renderLibraryTab();
@@ -1144,13 +1172,7 @@ function renderMain() {
 function renderPartnerControls() {
   if (!APP) return;
   const s = APP.settings;
-  const pills = document.getElementById('partnerPills').children;
-  for (let i = 0; i < pills.length; i++) {
-    pills[i].classList.toggle('active', i === ACTIVE_P_IDX);
-    const p = DRAFT_PARTNERS[i];
-    const cname = p && p.character ? (APP.characters.find(x => x.id === p.character)?.name || p.character) : '空';
-    pills[i].textContent = `#${i + 1} ${cname}`;
-  }
+  renderPartnerPills();
 
   const filter = (document.getElementById('partnerFilter').value || '').trim().toLowerCase();
   const pChar = document.getElementById('partnerChar');
@@ -1189,7 +1211,6 @@ function renderPartnerControls() {
   syncVal('slUp', 'numUp', cur.up ?? 0);
   syncVal('slYaw', 'numYaw', cur.yaw ?? 180);
 
-  document.getElementById('chkPaired1to1').checked = !!s.paired_1to1;
   document.getElementById('chkSpawnEnabled').checked = s.spawn_enabled !== false;
   document.getElementById('chkNoNumpad').checked = !!s.no_numpad_mode;
   DRAFT_EXPR = {
@@ -1427,7 +1448,7 @@ function buildStageSavePayload() {
     hide_host: hv === 3,
     host_vis_mode: hv,
     spawn_enabled: document.getElementById('chkSpawnEnabled').checked,
-    paired_1to1: document.getElementById('chkPaired1to1').checked,
+    paired_1to1: false,
     no_numpad_mode: document.getElementById('chkNoNumpad').checked,
     expr_preset: DRAFT_EXPR.expr_preset ?? 0,
     expr_blend: DRAFT_EXPR.expr_blend ?? 0.0,
@@ -1896,7 +1917,7 @@ function warnConflicts(result) {
     <div>1. 按下面的「開啟 Mods 資料夾」。</div>
     <div>2. 在上面列出的名稱最前面加上 DISABLED_（有多層時，改最後一層的名稱）。</div>
     <div>3. 回到遊戲按 F10。</div>
-    <div class="muted">想恢復時，把 DISABLED_ 刪掉再按 F10 就可以了。想在舞台上使用這個外觀，請改用「主控外觀…」匯入。</div>
+    <div class="muted">想恢復時，把 DISABLED_ 刪掉再按 F10 就可以了。想在舞台上使用這個外觀，請改用「匯入主控外觀…」。</div>
   `, [
     { label: '開啟 Mods 資料夾', cls: 'primary', onClick: () => POST('open-mods').catch(e => alert(e.message)) },
     { label: '我知道了', onClick: closeModal }
@@ -1946,7 +1967,10 @@ function stageImported(summary) {
   const id = summary?.character?.id;
   if (!id || !APP.characters.some(c => c.id === id)) return;
   LIB_SELECTED_CHAR = id;
-  if (!DRAFT_PARTNERS[ACTIVE_P_IDX] && id !== APP.settings.character) DRAFT_PARTNERS[ACTIVE_P_IDX] = { ...emptyPartner(), character: id };
+  if (!DRAFT_PARTNERS[ACTIVE_P_IDX] && id !== APP.settings.character) {
+    DRAFT_PARTNERS[ACTIVE_P_IDX] = { ...emptyPartner(), character: id };
+    stepAside(DRAFT_PARTNERS[ACTIVE_P_IDX]);
+  }
   renderMain();
 }
 
@@ -2037,8 +2061,8 @@ async function openWwmiModModal(opts = {}) {
       <span>想要穩定的效果，請用「從遊戲直讀角色」匯入官方角色。</span>
     </div>
     <div class="row">
-      <input type="text" id="wmSource" class="grow" placeholder="選擇 WWMI Mod .zip 或資料夾…" />
-      <button id="btnWmPickZip">選 .zip…</button>
+      <input type="text" id="wmSource" class="grow" placeholder="選擇 WWMI Mod 壓縮檔或資料夾…" />
+      <button id="btnWmPickZip">選壓縮檔…</button>
       <button id="btnWmPickDir">選資料夾…</button>
     </div>
     <div class="row"><span style="width:95px">基底骨架：</span><select id="wmBase" class="grow"><option value="">自動辨識（建議）</option>${charOpts}</select></div>
@@ -2047,13 +2071,14 @@ async function openWwmiModModal(opts = {}) {
     <div class="row"><span style="width:95px">替換宿主：</span><select id="wmHost" class="grow">${hostOpts}</select></div>
     <div id="wmTogglesWrap" class="hidden" style="margin-top:6px;border-top:1px solid var(--border);padding-top:8px">
       <div class="muted" style="margin-bottom:4px">服裝部件開關：</div>
+      <div id="wmReading" class="muted hidden">正在讀取 Mod 的選項…</div>
       <div id="wmToggles" class="row-wrap" style="max-height:130px;overflow-y:auto;gap:10px"></div>
     </div>
   `, [
     { label: '取消', onClick: closeModal },
     { label: '開始轉換', cls: 'primary', onClick: async () => {
       const source = document.getElementById('wmSource').value.trim();
-      if (!source) { alert('請先選擇 WWMI Mod .zip 或資料夾。'); return; }
+      if (!source) { alert('請先選擇 WWMI Mod 壓縮檔或資料夾。'); return; }
       const base = document.getElementById('wmBase').value;
       const name = document.getElementById('wmName').value;
       const char_id = document.getElementById('wmId').value;
@@ -2103,6 +2128,15 @@ async function openWwmiModModal(opts = {}) {
   };
   const probeWwmiSource = async (srcPath) => {
     if (!srcPath) return;
+    const reading = on => {
+      const note = document.getElementById('wmReading');
+      if (!note) return;
+      note.classList.toggle('hidden', !on);
+      if (on) document.getElementById('wmTogglesWrap').classList.remove('hidden');
+      else if (!document.getElementById('wmToggles').children.length) document.getElementById('wmTogglesWrap').classList.add('hidden');
+    };
+    document.getElementById('wmToggles').innerHTML = '';
+    reading(true);
     try {
       const guess = await POST('guess-base-char', { source: srcPath });
       const wmBase = document.getElementById('wmBase');
@@ -2145,6 +2179,7 @@ async function openWwmiModModal(opts = {}) {
         box.appendChild(lbl);
       }
     } catch (_) {}
+    reading(false);
   };
 
   if (forHost) {
@@ -2166,10 +2201,10 @@ async function openWwmiModModal(opts = {}) {
 
 async function openHostModModal() {
   showModal('從 WWMI 外觀 Mod 註冊場上宿主', `
-    <div class="muted">支援從已下載的 WWMI 角色外觀 Mod（.zip 或展開資料夾）自動解析 Position / Blend Hash，擴充場上主控宿主清單（寫入 <code>userdata/skeletons/hosts.json</code>）。</div>
+    <div class="muted">支援從已下載的 WWMI 角色外觀 Mod（.zip、.rar、.7z 或展開資料夾）自動解析 Position / Blend Hash，擴充場上主控宿主清單（寫入 <code>userdata/skeletons/hosts.json</code>）。</div>
     <div class="row">
-      <input type="text" id="hmSource" class="grow" placeholder="選擇 WWMI Mod .zip 或資料夾…" />
-      <button id="btnHmPickZip">選 .zip…</button>
+      <input type="text" id="hmSource" class="grow" placeholder="選擇 WWMI Mod 壓縮檔或資料夾…" />
+      <button id="btnHmPickZip">選壓縮檔…</button>
       <button id="btnHmPickDir">選資料夾…</button>
     </div>
     <div class="row"><span style="width:95px">顯示名稱：</span><input type="text" id="hmName" class="grow" placeholder="例如：守岸人（場上宿主）" /></div>
@@ -2267,6 +2302,114 @@ async function openSetupWizard() {
 const SKIP_UPDATE_KEY = 'wai_skip_update_version';
 function skippedUpdateVersion() {
   try { return localStorage.getItem(SKIP_UPDATE_KEY) || ''; } catch (e) { return ''; }
+}
+
+function showAllKeys() {
+  const rows = [
+    ['F10', '重新載入'], ['Alt + Insert', '顯示/收起生成角色'], ['F7', '切換主控動作或外觀'], ['F5', '動作從頭播放'],
+    ['Alt + Num1–9', '切換動作槽位'], ['Ctrl + Alt + 1–9', '切換動作槽位（無小鍵盤模式）'],
+    ['Alt + ↑ / ↓', '動作加快或放慢'], ['Alt + ← / →', '切換生成角色'],
+    ['Ctrl + Alt + Insert', '切換主控的顯示方式'], ['Ctrl + Alt + M', '切換表情預設'], ['Alt + Num0 / Ctrl + Alt + 0', '遊戲懸浮面板'],
+  ];
+  showModal('全部快捷鍵', `<table>${rows.map(([k, t]) => `<tr><td style="width:46%"><b translate="no">${k}</b></td><td>${t}</td></tr>`).join('')}</table>`,
+    [{ label: '關閉', cls: 'primary', onClick: closeModal }]);
+}
+
+// Two motion files made as a pair already contain how far apart the characters are and which
+// way they face. `move` puts the active spawned character there; otherwise only the hint is shown.
+const AUTO_PLACED = new Set();
+let PAIR_CHECK = 0;
+async function alignPair(move) {
+  const run = ++PAIR_CHECK, idx = ACTIVE_P_IDX, p = DRAFT_PARTNERS[idx];
+  const hint = document.getElementById('pairHint');
+  const partner_motion = document.getElementById('partnerMotion').value;
+  const isFile = t => /^(file|clip|reuse):/.test(t);
+  let r = null;
+  if (p?.character && p.mode !== 'alternate' && isFile(DRAFT_HOST_MOTION) && isFile(partner_motion)) {
+    r = await POST('pair-align', {
+      host_id: APP.settings.character, host_motion: DRAFT_HOST_MOTION, partner_id: p.character, partner_motion,
+      in_place: document.getElementById('chkPartnerInPlace').checked
+    }).catch(() => null);
+  }
+  if (run !== PAIR_CHECK) return;
+  hint.classList.toggle('hidden', !r?.pair);
+  // A loaded stage that already stands as the files say counts as placed automatically.
+  if (r?.pair && p.right === r.right && p.forward === r.forward && p.yaw === 0) AUTO_PLACED.add(idx);
+  if (!move || !p) return;
+  if (r?.pair) {
+    Object.assign(p, { right: r.right, forward: r.forward, up: 0, yaw: 0 });
+    AUTO_PLACED.add(idx);
+    logLine('這兩個動作是一對，已自動對好距離和朝向。');
+  } else if (AUTO_PLACED.delete(idx)) {
+    const { right, forward, up, yaw } = emptyPartner();
+    Object.assign(p, { right, forward, up, yaw });
+  } else return;
+  renderPartnerControls(); drawRadar();
+}
+
+// One button per spawned character, and one for the next.
+function renderPartnerPills() {
+  const used = [0, 1, 2, 3, 4, 5].filter(i => DRAFT_PARTNERS[i]?.character);
+  const free = [0, 1, 2, 3, 4, 5].find(i => !used.includes(i));
+  const pills = document.getElementById('partnerPills');
+  pills.innerHTML = '';
+  for (let i = 0; i < 6; i++) {
+    const filled = used.includes(i);
+    if (!filled && i !== free && i !== ACTIVE_P_IDX) continue;
+    const id = DRAFT_PARTNERS[i]?.character;
+    const b = document.createElement('button');
+    b.className = 'pill' + (i === ACTIVE_P_IDX ? ' active' : '');
+    b.textContent = filled ? `#${i + 1} ${APP.characters.find(x => x.id === id)?.name || id}` : `＋ 生成角色 #${i + 1}`;
+    b.onclick = () => {
+      ACTIVE_P_IDX = i;
+      renderPartnerControls(); drawRadar(); alignPair(false);
+      if (!filled) document.getElementById('partnerChar').focus();
+    };
+    pills.appendChild(b);
+  }
+  document.getElementById('partnerPillRow').classList.toggle('hidden', !used.length && ACTIVE_P_IDX === 0);
+  document.getElementById('btnRemovePartner').classList.toggle('hidden', used.length < 2 || !used.includes(ACTIVE_P_IDX));
+}
+
+// A character that was just added must not stand inside another one.
+function stepAside(p) {
+  const others = DRAFT_PARTNERS.filter(o => o && o !== p && o.character);
+  const taken = r => others.some(o => Math.hypot(o.right - r, o.forward - p.forward) < 40);
+  const spot = [0, 80, -80, 160, -160, 240, -240].map(d => p.right + d).find(r => !taken(r));
+  if (spot !== undefined) p.right = spot;
+}
+
+function updateHostNativeHint() {
+  const imported = APP.characters.find(c => c.id === APP.settings.character)?.custom_mesh;
+  const native = document.getElementById('stageHostMotion').value === 'native';
+  document.getElementById('hostNativeHint').classList.toggle('hidden', !(imported && native));
+  const me = APP.characters.find(c => c.id === APP.settings.character);
+  const field = APP.hosts.find(h => h.id === (imported ? me.host : me?.id))?.name || me?.name || '';
+  document.getElementById('hostFieldHint').textContent = `遊戲裡請讓「${field}」上場。`;
+}
+
+// The game keeps using the stage files from the last time a stage was applied, so fixes in a
+// new version only reach the game after applying again.
+async function remindOutdatedStage() {
+  const modalBusy = () => !document.getElementById('modalRoot').classList.contains('hidden');
+  if (modalBusy()) return;
+  const r = await POST('outdated-stage').catch(() => null);
+  if (!r?.outdated || modalBusy()) return;
+  const body = `
+    <div>遊戲裡的舞台是舊版程式產生的，新版的修正還沒有生效。</div>
+    <div>${r.char_id ? '按下面的「立即重新套用」，完成後回到遊戲按 F10。角色、動作和站位都會保留。'
+      : '請選好角色後按「套用舞台到遊戲」，完成後回到遊戲按 F10。'}</div>`;
+  const btns = [{ label: '稍後再說', onClick: closeModal }];
+  if (r.char_id) btns.push({ label: '立即重新套用', cls: 'primary', onClick: async () => {
+    closeModal();
+    try {
+      const res = await POST('apply', { char_id: r.char_id });
+      await refreshState();
+      logLine('舞台已重新套用，請回到遊戲按 F10。');
+      warnConflicts(res);
+    } catch (e) { alert(e.message); }
+  }});
+  showModal('請重新套用舞台', body, btns);
 }
 
 // silent = startup check: only prompts when a newer release exists, the user has not
@@ -2368,7 +2511,7 @@ function wireMainEvents() {
     ]);
   };
   document.getElementById('btnSideDiag').onclick = exportDiagnosticFlow;
-  document.getElementById('btnExportDiagMini').onclick = exportDiagnosticFlow;
+  document.getElementById('btnAllKeys').onclick = showAllKeys;
   document.getElementById('btnOpenLogMini').onclick = () => POST('open-log').catch(e => alert(e.message));
   document.getElementById('chkNoNumpad').onchange = (e) => {
     POST('set-settings', { no_numpad_mode: e.target.checked })
@@ -2387,6 +2530,27 @@ function wireMainEvents() {
     };
   });
 
+  document.getElementById('btnRealign').onclick = () => alignPair(true);
+  const toggles = (btnId, panelId, changed) => {
+    const btn = document.getElementById(btnId), panel = document.getElementById(panelId);
+    const show = on => {
+      panel.classList.toggle('hidden', !on);
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-expanded', on);
+    };
+    btn.onclick = () => {
+      const on = panel.classList.contains('hidden');
+      show(on);
+      if (changed) changed(on, panel);
+    };
+    return show;
+  };
+  toggles('btnSideMore', 'sideMore');
+  const showAdvanced = toggles('btnAdvanced', 'advStage', (on, panel) => {
+    try { localStorage.setItem('wai_advanced_open', on ? '1' : '0'); } catch (e) {}
+    if (on) panel.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  });
+  try { showAdvanced(localStorage.getItem('wai_advanced_open') === '1'); } catch (e) {}
   document.getElementById('btnExprToggle').onclick = () => {
     document.getElementById('exprStudioBody').classList.toggle('hidden');
   };
@@ -2506,27 +2670,47 @@ function wireMainEvents() {
     DRAFT_HOST_MOTION = e.target.value;
     document.getElementById('contactOffsetRow').classList.toggle('hidden', !DRAFT_HOST_MOTION.startsWith('pose:'));
     updateBgmUi(APP?.bgm_status);
+    updateHostNativeHint();
+    alignPair(true);
   };
   document.getElementById('partnerFilter').oninput = renderPartnerControls;
   document.getElementById('partnerChar').onchange = (e) => {
+    const before = DRAFT_PARTNERS[ACTIVE_P_IDX]?.character;
+    if (!e.target.value) {
+      if (before) removePartner(before);
+      return;
+    }
     const p = ensureActivePartner();
     p.character = e.target.value;
-    if (!p.character) DRAFT_PARTNERS[ACTIVE_P_IDX] = null;
-    else recallPairCalibration(APP.settings.character, p.character);
+    recallPairCalibration(APP.settings.character, p.character);
+    stepAside(p);
     renderPartnerControls(); drawRadar();
+    alignPair(true);
   };
   document.getElementById('partnerMotion').onchange = (e) => {
     DRAFT_MOTIONS[partnerMotionKey()] = e.target.value;
     updateBgmUi(APP?.bgm_status);
+    alignPair(true);
   };
   document.getElementById('partnerSlot').onchange = () => renderPartnerControls();
   document.getElementById('partnerMode').onchange = (e) => {
     ensureActivePartner().mode = e.target.value;
     renderPartnerControls(); drawRadar();
   };
-  document.getElementById('btnRemovePartner').onclick = () => {
+  // Takes effect in the game right away, only F10 is needed there.
+  const removePartner = async (id) => {
+    const name = tr(APP.characters.find(c => c.id === id)?.name || id);
     DRAFT_PARTNERS[ACTIVE_P_IDX] = null;
-    renderPartnerControls(); drawRadar();
+    ACTIVE_P_IDX = Math.max(0, DRAFT_PARTNERS.findIndex(p => p?.character));
+    renderPartnerControls(); drawRadar(); alignPair(false);
+    const res = await POST('live-spawn-config', buildStageSavePayload()).catch(() => null);
+    if (!res) return; // no stage in the game yet
+    if (res.cannot_hide) alert('遊戲裡的舞台沒辦法單獨移除這位角色，請按一次「套用舞台到遊戲」。');
+    else logLine(`已移除「${name}」，到遊戲按 F10 就會消失。`);
+  };
+  document.getElementById('btnRemovePartner').onclick = () => {
+    const id = DRAFT_PARTNERS[ACTIVE_P_IDX]?.character;
+    if (id) removePartner(id);
   };
 
   // Fine step sliders
@@ -2567,6 +2751,7 @@ function wireMainEvents() {
       DRAFT_MOTIONS[partnerMotionKey()] = 'file:' + r.path;
       selectMotion(document.getElementById('partnerMotion'), 'file:' + r.path);
       updateBgmUi(APP?.bgm_status);
+      alignPair(true);
     }
   };
   document.getElementById('btnPickHostMotion').onclick = async () => {
@@ -2575,6 +2760,8 @@ function wireMainEvents() {
       DRAFT_HOST_MOTION = 'file:' + r.path;
       selectMotion(document.getElementById('stageHostMotion'), DRAFT_HOST_MOTION);
       updateBgmUi(APP?.bgm_status);
+      updateHostNativeHint();
+      alignPair(true);
     }
   };
 
@@ -2644,9 +2831,22 @@ function wireMainEvents() {
   document.getElementById('btnStagePreview3d').onclick = () => launchStagePreview(false);
   document.getElementById('btnStageBones').onclick = () => launchStagePreview(true);
   document.getElementById('btnPreviewHost').onclick = () => openPreview3D({ stage: false, char_id: APP.settings.character, motion_token: document.getElementById('stageHostMotion').value }).catch(e => alert(e.message));
+  // What the stage in the game was made from. Moving characters does not change it.
+  const stageParts = p => ({
+    host: p.host_motion,
+    motions: p.active_partner_char ? { [p.active_partner_char + '/' + p.active_partner_slot]: p.active_partner_motion } : {}
+  });
+  const appliedParts = () => { try { return JSON.parse(localStorage.getItem('wai_applied_parts')) || {}; } catch (e) { return {}; } };
+  const onlyInWindow = p => {
+    const was = appliedParts()[p.host_id], now = stageParts(p);
+    return Boolean(was) && (Boolean(was.host) && was.host !== now.host || Object.entries(now.motions).some(([k, m]) => was.motions[k] && was.motions[k] !== m));
+  };
   document.getElementById('btnLivePlace').onclick = async () => {
-    const res = await POST('live-spawn-config', buildStageSavePayload()).catch(e => { alert(e.message); return null; });
-    if (res) logLine('已即時寫入站位（' + res.path + '）— 遊戲內按 F10 立即生效！');
+    const payload = buildStageSavePayload();
+    const res = await POST('live-spawn-config', payload).catch(e => { alert(e.message); return null; });
+    if (!res) return;
+    logLine('站位已更新，到遊戲按 F10 就會生效。');
+    if (res.missing || res.cannot_hide || onlyInWindow(payload)) alert('這次只更新了站位。你換過的角色或動作還沒進遊戲，請按「套用舞台到遊戲」。');
   };
   document.getElementById('btnApplyStage').onclick = async () => {
     const payload = buildStageSavePayload();
@@ -2663,6 +2863,9 @@ function wireMainEvents() {
       const host = APP.characters.find(c => c.id === payload.host_id);
       const onField = APP.hosts.find(h => h.id === (host?.custom_mesh ? host.host : payload.host_id))?.name || payload.host_id;
       await refreshState(true);
+      const now = buildStageSavePayload(), all = appliedParts(), parts = stageParts(now);
+      all[now.host_id] = { host: parts.host, motions: { ...all[now.host_id]?.motions, ...parts.motions } };
+      try { localStorage.setItem('wai_applied_parts', JSON.stringify(all)); } catch (e) {}
       logLine(payload.partners.length
         ? `接下來在遊戲中：1. 讓「${onField}」上場　2. 按 F10 重新載入　3. 沒看到生成角色時按 Alt+Insert`
         : `接下來在遊戲中：1. 讓「${onField}」上場　2. 按 F10 重新載入`);
@@ -2961,7 +3164,10 @@ window.addEventListener('DOMContentLoaded', async () => {
   }
   await refreshState();
   if (!IS_OVERLAY) {
-    setTimeout(() => openUpdateModal(true), 1500);
+    // Nothing works before XXMI and WWMI are there, so a new player starts with the setup.
+    if (!APP.wwmi_status?.ready) openSetupWizard();
+    // An available update comes first: the stage has to be applied again after it anyway.
+    setTimeout(() => openUpdateModal(true).then(remindOutdatedStage), 1500);
   }
 });
 </script>

@@ -9,7 +9,7 @@ use crate::library::{Library, PairCalibration, PartnerConfigEntry};
 use crate::paired::INTERACTION_PRESETS;
 use crate::preview::{build_preview_payload, PreviewRequest};
 use crate::wwmi_loader;
-use crate::wwmi_mod_import::{guess_base_character, inspect_wwmi_mod_toggles};
+use crate::wwmi_mod_import::{guess_base_character, inspect_wwmi_mod_toggles, open_mod};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -277,9 +277,9 @@ mod win32 {
                 "",
             ),
             "wwmi_mod_zip" => (
-                "選擇外部 WWMI Mod 壓縮包 (.zip)",
+                "選擇外部 WWMI Mod 壓縮包 (.zip / .rar / .7z)",
                 &[
-                    ("壓縮包 (*.zip)", "*.zip"),
+                    ("壓縮包 (*.zip;*.rar;*.7z)", "*.zip;*.rar;*.7z"),
                     ("所有檔案 (*.*)", "*.*"),
                 ],
                 false,
@@ -1180,8 +1180,8 @@ fn handle_api(
             let host_id = apply_stage_draft(&mut st.lib, &body, false, proxy)?;
             st.key_sync.set_no_numpad(st.lib.settings.no_numpad_mode);
             st.sync_sfx();
-            let out_path = st.lib.update_spawn_config_live(Some(&host_id))?;
-            Ok(serde_json::json!({ "path": out_path.to_string_lossy() }))
+            let (_, sync) = st.lib.update_spawn_config_live(Some(&host_id))?;
+            Ok(serde_json::json!(sync))
         }
         "apply-stage" => {
             let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
@@ -1393,8 +1393,15 @@ fn handle_api(
             Ok(serde_json::json!(imported))
         }
         "guess-base-char" => {
+            let mut src = PathBuf::from(str_req("source")?);
+            // Entries of a .zip can be read one by one, the others have to be unpacked first.
+            let mut _unpacked = None;
+            if crate::archive::is_archive(&src) && !crate::archive::is_zip(&src) {
+                let (root, guard) = open_mod(&src)?;
+                src = root;
+                _unpacked = Some(guard);
+            }
             let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
-            let src = PathBuf::from(str_req("source")?);
             let guess = guess_base_character(&src, &st.lib.characters);
             let toggles = inspect_wwmi_mod_toggles(&src);
             Ok(serde_json::json!({ "base_character": guess, "toggles": toggles }))
@@ -1627,6 +1634,32 @@ fn handle_api(
             push_progress(proxy, "已從 WWMI Mod 註冊新場上宿主！");
             push_state(proxy);
             Ok(entry)
+        }
+        "pair-align" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let in_place = body.get("in_place").and_then(|v| v.as_bool()).unwrap_or(false);
+            let found = st.lib.pair_placement(
+                &str_req("host_id")?,
+                &str_req("host_motion")?,
+                &str_req("partner_id")?,
+                &str_req("partner_motion")?,
+                in_place,
+            )?;
+            Ok(match found {
+                Some(p) => serde_json::json!({ "pair": true, "right": p.right, "forward": p.forward }),
+                None => serde_json::json!({ "pair": false }),
+            })
+        }
+        "outdated-stage" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            Ok(match st.lib.outdated_stage() {
+                Some((folder, who)) => serde_json::json!({
+                    "outdated": true,
+                    "folder": folder,
+                    "char_id": who.map(|c| c.id.as_str()).unwrap_or_default(),
+                }),
+                None => serde_json::json!({ "outdated": false }),
+            })
         }
         "check-update" => {
             let info = deps::check_app_update()?;

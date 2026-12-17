@@ -10,14 +10,15 @@ use crate::fmodel_char::{
 };
 use crate::gltf_anim::load_gltf_motions;
 use crate::group_bake::{
-    add_partners_ext, write_spawn_config_ext, LiveStageOptions, PartnerMode, PartnerSpec,
-    MAX_PARTNERS,
+    add_partners_ext, stage_partners, write_spawn_config_ext, LiveStageOptions, PartnerMode,
+    PartnerSpec, StagePlace, MAX_PARTNERS,
 };
 use crate::interaction::{
     analyze_pair_contact_and_apply_mouth, ensure_sounds_folders, ContactAnalysis,
     InteractionAudioConfig,
 };
 use crate::live_bridge::clean_live_buffers;
+use crate::pair_align::{is_pair, placement, MotionOrigin, Moved, PairPlacement};
 use crate::paired::{
     compute_partner_gaze_yaw, find_preset, generate_host_interaction_clip,
     generate_natural_idle_clip, Placement,
@@ -111,6 +112,9 @@ pub struct Settings {
     pub setup_done: bool,
     #[serde(default)]
     pub motion_dirs: Vec<String>,
+    /// Where the motion files of converted clips were, by clip id.
+    #[serde(default)]
+    pub motion_files: BTreeMap<String, String>,
     #[serde(default = "default_true")]
     pub hair_physics: bool,
     #[serde(default = "default_true")]
@@ -248,6 +252,7 @@ impl Default for Settings {
             xxmi_root: String::new(),
             setup_done: false,
             motion_dirs: Vec::new(),
+            motion_files: BTreeMap::new(),
             hair_physics: true,
             chest_physics: true,
             foot_ik: true,
@@ -797,6 +802,51 @@ impl PakJob {
     }
 }
 
+/// How a stage in the game compares with the characters chosen in the window.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct StageSync {
+    /// Someone was chosen who is not part of the stage.
+    pub missing: bool,
+    /// Someone was removed, but this stage cannot hide single characters.
+    pub cannot_hide: bool,
+}
+
+/// Placement for everyone baked into the stage. Who is no longer wanted gets hidden, and the
+/// others keep their own place even when the list became shorter.
+fn place_on_stage(wanted: &[PartnerConfigEntry], mod_ini: &str) -> (Vec<StagePlace>, StageSync) {
+    let place = |p: &PartnerConfigEntry, shown| StagePlace {
+        mode: PartnerMode::from_opts(Some(p.mode.as_str()), p.alternate),
+        right: p.right,
+        forward: p.forward,
+        up: p.up,
+        yaw: p.yaw,
+        shown,
+    };
+    let stage = stage_partners(mod_ini);
+    if stage.is_empty() {
+        let baked = (1..=6).filter(|n| mod_ini.contains(&format!("global $p{n}_right = "))).count();
+        let sync = StageSync { missing: wanted.len() > baked, cannot_hide: wanted.len() < baked };
+        // With fewer characters there is no telling who is who: leave everyone in place.
+        let known = if sync.cannot_hide { &[] } else { wanted };
+        return (known.iter().take(baked).map(|p| place(p, None)).collect(), sync);
+    }
+    let mut left: Vec<&PartnerConfigEntry> = wanted.iter().collect();
+    let mut sync = StageSync { missing: false, cannot_hide: false };
+    let placed = stage
+        .iter()
+        .map(|(mode, id)| {
+            let same = |p: &&PartnerConfigEntry| p.character == *id && place(p, None).mode == *mode;
+            if let Some(k) = left.iter().position(same) {
+                return place(left.remove(k), Some(true));
+            }
+            sync.cannot_hide |= *mode == PartnerMode::Alternate;
+            StagePlace { mode: *mode, right: 0.0, forward: 0.0, up: 0.0, yaw: 0.0, shown: Some(false) }
+        })
+        .collect();
+    sync.missing = !left.is_empty();
+    (placed, sync)
+}
+
 impl Library {
     pub fn open(app_root: Option<&Path>, data_dir: Option<&Path>) -> Result<Self> {
         let app_root = app_root
@@ -829,6 +879,8 @@ impl Library {
         } else {
             settings.hide_host = settings.host_vis_mode == 3;
         }
+        // An old switch that only ever changed the preview; pairs are recognised by themselves now.
+        settings.paired_1to1 = false;
 
         let lib_path = data_dir.join("library.json");
         let index: LibraryIndex = if lib_path.is_file() {
@@ -1518,6 +1570,69 @@ impl Library {
         dirs
     }
 
+    /// The files a motion of the stage may come from, how its conversion moved it, and its
+    /// length in seconds when known. `in_place` applies to files that are not converted yet.
+    fn motion_files(&self, token: &str, in_place: bool, all: &[PathBuf]) -> (Vec<PathBuf>, Moved, Option<f64>) {
+        let still = if in_place { Moved::EveryFrame } else { Moved::FirstFrame };
+        let is_vmd = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("vmd"));
+        if let Some(p) = token.strip_prefix("file:").map(PathBuf::from) {
+            return (if is_vmd(&p) && p.is_file() { vec![p] } else { Vec::new() }, still, None);
+        }
+        let reuse = token.strip_prefix("reuse:");
+        let Some(entry) = token.strip_prefix("clip:").or(reuse).and_then(|id| self.get_entry(id).ok()) else {
+            return (Vec::new(), still, None);
+        };
+        let known = self.settings.motion_files.get(&entry.id).map(PathBuf::from).filter(|p| p.is_file());
+        let files = known
+            .iter()
+            .chain(all)
+            .filter(|p| is_vmd(p) && p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&entry.source)))
+            .cloned()
+            .collect();
+        let moved = if entry.paired_1to1 {
+            Moved::Not
+        } else if if reuse.is_some() { in_place } else { entry.in_place } {
+            Moved::EveryFrame
+        } else {
+            Moved::FirstFrame
+        };
+        (files, moved, Some(entry.duration))
+    }
+
+    /// Where the partner has to stand if the two motions were made as a pair.
+    pub fn pair_placement(
+        &self,
+        host_id: &str,
+        host_motion: &str,
+        partner_id: &str,
+        partner_motion: &str,
+        in_place: bool,
+    ) -> Result<Option<PairPlacement>> {
+        let all = self.available_motions();
+        // The host's motions are always converted with their walking kept.
+        let (h_files, h_moved, h_len) = self.motion_files(host_motion, false, &all);
+        let (p_files, p_moved, p_len) = self.motion_files(partner_motion, in_place, &all);
+        if h_files.is_empty() || p_files.is_empty() {
+            return Ok(None);
+        }
+        let load = |files: &[PathBuf], id: &str, len: Option<f64>| -> Result<Vec<MotionOrigin>> {
+            let sk = self.skeleton_of(id)?;
+            Ok(files
+                .iter()
+                .filter_map(|p| MotionOrigin::load(p, &sk).ok())
+                // Several motions may share a file name such as "guy.vmd".
+                .filter(|m| !len.is_some_and(|l| (m.seconds - l).abs() > 0.1))
+                .collect())
+        };
+        let hosts = load(&h_files, host_id, h_len)?;
+        let partners = load(&p_files, partner_id, p_len)?;
+        let pairs = || hosts.iter().flat_map(|h| partners.iter().map(move |p| (h, p))).filter(|(h, p)| is_pair(h, p));
+        Ok(pairs()
+            .find(|(h, p)| h.path.parent() == p.path.parent())
+            .or_else(|| pairs().next())
+            .map(|(h, p)| placement((h, h_moved), (p, p_moved))))
+    }
+
     pub fn available_motions(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
@@ -1737,12 +1852,19 @@ impl Library {
                                 && e.source.eq_ignore_ascii_case(&src_tag)
                                 && e.in_place == in_place
                                 && e.paired_1to1 == paired_tag
+                                // Many packs name their files alike, such as "guy.vmd".
+                                && self
+                                    .settings
+                                    .motion_files
+                                    .get(&e.id)
+                                    .map_or(true, |known| Path::new(known) == source_path)
                         })
                         .cloned()
                     {
                         if take_idx == 0 && slot >= 1 {
                             self.set_slot(char_id, slot, Some(&existing.id))?;
                         }
+                        self.settings.motion_files.insert(existing.id.clone(), source_path.to_string_lossy().into_owned());
                         added.push(existing);
                         continue;
                     }
@@ -1788,6 +1910,7 @@ impl Library {
                     if take_idx == 0 && slot >= 1 {
                         self.set_slot(&entry.character, slot, Some(&entry.id))?;
                     }
+                    self.settings.motion_files.insert(entry.id.clone(), source_path.to_string_lossy().into_owned());
                     added.push(entry);
                 }
             }
@@ -1825,7 +1948,8 @@ impl Library {
 
         let src_base = src_entry.source.split('#').next().unwrap_or(&src_entry.source);
         if !src_base.is_empty() && src_entry.kind != "Builtin" && src_entry.kind != "JSON" {
-            let p_direct = PathBuf::from(src_base);
+            let known = self.settings.motion_files.get(&src_entry.id).map(PathBuf::from);
+            let p_direct = known.filter(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(src_base));
             let mut found_path = p_direct.is_file().then_some(p_direct);
             if found_path.is_none() {
                 for dir in self.motion_dirs() {
@@ -1909,6 +2033,9 @@ impl Library {
             det,
             target_char_id,
         )?;
+        if let Some(path) = self.settings.motion_files.get(&src_entry.id).cloned() {
+            self.settings.motion_files.insert(entry.id.clone(), path);
+        }
         self.save()?;
         Ok(entry)
     }
@@ -1979,13 +2106,14 @@ impl Library {
             let _ = fs::remove_file(&p);
         }
         for (_, cid) in self.settings.applied.iter_mut() {
-            if cid == clip_id {
+            if cid.strip_prefix("clip:").unwrap_or(cid.as_str()) == clip_id {
                 *cid = String::new();
             }
         }
         for (_, slot_map) in self.settings.slots.iter_mut() {
             slot_map.retain(|_, v| v != clip_id);
         }
+        self.settings.motion_files.remove(clip_id);
         self.save()
     }
 
@@ -2303,7 +2431,7 @@ impl Library {
         self.settings.character = host_id.clone();
         self.settings.hide_host = pair.hide_host;
         self.settings.spawn_enabled = pair.spawn_enabled;
-        self.settings.paired_1to1 = pair.paired_1to1;
+        self.settings.paired_1to1 = false;
         self.settings.contact_offset = pair.contact_offset;
         if !pair.host_pose_action.is_empty() {
             self.set_host_pose_action(&host_id, &pair.host_pose_action)?;
@@ -2321,7 +2449,8 @@ impl Library {
                 }
             }
         }
-        if !h_slots.is_empty() {
+        if let Some(first) = h_slots.values().next() {
+            self.settings.applied.insert(host_id.clone(), format!("clip:{first}"));
             self.settings.slots.insert(host_id.clone(), h_slots);
         }
 
@@ -2569,6 +2698,32 @@ impl Library {
             .unwrap_or_default()
     }
 
+    /// The stage in the game folder if an older version of this tool made it and it has to be
+    /// applied again: its folder name and, when still known, its character.
+    pub fn outdated_stage(&self) -> Option<(String, Option<&CharacterEntry>)> {
+        let mods_dir = Path::new(&self.settings.wwmi_mods_dir);
+        if self.settings.wwmi_mods_dir.is_empty() {
+            return None;
+        }
+        let mut names: Vec<String> = fs::read_dir(mods_dir)
+            .ok()?
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n == MOD_NAME || n.starts_with(&format!("{MOD_NAME}_")))
+            .collect();
+        names.sort();
+        names.into_iter().find_map(|name| {
+            let ini = fs::read(mods_dir.join(&name).join("mod.ini")).ok()?;
+            if crate::bake::stage_format_of(&String::from_utf8_lossy(&ini)) >= crate::bake::STAGE_FORMAT {
+                return None;
+            }
+            let who = self.characters.iter().find(|c| {
+                (if c.mod_name.is_empty() { MOD_NAME } else { c.mod_name.as_str() }) == name
+            });
+            Some((name, who))
+        })
+    }
+
     /// Active mods made by others that change the same on-field character.
     pub fn conflicting_mods(&self, host_id: &str) -> Vec<String> {
         let mods_dir = Path::new(&self.settings.wwmi_mods_dir);
@@ -2720,7 +2875,11 @@ impl Library {
             if p_slot_nums.is_empty() {
                 p_slot_nums.push(1);
             }
-            let placeholder = Clip {
+            // F7 shows an imported look, which then stands naturally instead of in its bind pose.
+            let placeholder = if sk.custom_mesh {
+                self.ensure_builtin_idle_clip(&cid, &sk)?
+            } else {
+                Clip {
                 format: FORMAT_NAME.to_string(),
                 version: 1,
                 name: "主控保持遊戲原動作".to_string(),
@@ -2731,20 +2890,22 @@ impl Library {
                 morphs: HashMap::new(),
                 gaze_yaw: None,
                 gentle_smile: 0.0,
+                }
             };
             for s in p_slot_nums {
                 primary_slots.insert(s, placeholder.clone());
             }
-            applied_token = saved_slots
-                .values()
-                .next()
-                .cloned()
-                .unwrap_or_else(|| "native".to_string());
+            applied_token = "native".to_string();
         } else {
             for (&slot, tok) in &saved_slots {
                 primary_slots.insert(slot, self.clip_for_bake(tok, &sk)?);
             }
-            applied_token = saved_slots.values().next().cloned().unwrap_or_default();
+            // Same form as the motion menu uses, or the menu cannot show what was applied.
+            applied_token = saved_slots
+                .values()
+                .next()
+                .map(|id| format!("clip:{id}"))
+                .unwrap_or_default();
         }
 
         let spring = self.springs_enabled();
@@ -2793,6 +2954,7 @@ impl Library {
             let mode = PartnerMode::from_opts(Some(pcfg.mode.as_str()), pcfg.alternate);
             partner_specs.push(PartnerSpec {
                 skeleton: psk,
+                id: pcfg.character.clone(),
                 name: p_name,
                 clips: p_clips,
                 right: pcfg.right,
@@ -2848,7 +3010,7 @@ impl Library {
             &primary_slots,
             &build_dir,
             &host.cb_hash,
-            spring && !keep_native,
+            spring && (!keep_native || sk.custom_mesh),
             &mod_name,
             self.settings.compact_buffers,
             !keep_native,
@@ -2882,7 +3044,7 @@ impl Library {
         write_spawn_config_ext(
             &build_dir,
             &mod_name,
-            &partner_specs,
+            &partner_specs.iter().map(PartnerSpec::placement).collect::<Vec<_>>(),
             self.settings.spawn_enabled,
             -1,
             self.settings.hide_host,
@@ -2927,7 +3089,7 @@ impl Library {
         Ok((summary, deployed))
     }
 
-    pub fn update_spawn_config_live(&self, char_id: Option<&str>) -> Result<PathBuf> {
+    pub fn update_spawn_config_live(&self, char_id: Option<&str>) -> Result<(PathBuf, StageSync)> {
         let cid = char_id
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.settings.character);
@@ -2944,26 +3106,11 @@ impl Library {
         };
         let mod_dir = PathBuf::from(&self.settings.wwmi_mods_dir).join(&mod_name);
         if !mod_dir.is_dir() {
-            bail!("尚未套用 Mod 至遊戲資料夾：{}", mod_dir.display());
+            bail!("這位主控還沒有套用過舞台。請先按「套用舞台到遊戲」。");
         }
-        let partners_cfg = self.partners_of(cid);
-        let specs: Vec<PartnerSpec> = partners_cfg
-            .iter()
-            .filter_map(|p| {
-                let sk = self.skeleton_of(&p.character).ok()?;
-                Some(PartnerSpec {
-                    skeleton: sk,
-                    name: p.character.clone(),
-                    clips: BTreeMap::new(),
-                    right: p.right,
-                    forward: p.forward,
-                    up: p.up,
-                    yaw: p.yaw,
-                    mode: PartnerMode::from_opts(Some(p.mode.as_str()), p.alternate),
-                    bone_offsets: None,
-                })
-            })
-            .collect();
+        let wanted = self.partners_of(cid);
+        let ini = fs::read(mod_dir.join("mod.ini")).unwrap_or_default();
+        let (placed, sync) = place_on_stage(&wanted, &String::from_utf8_lossy(&ini));
         let contact_hint = if !self.settings.attach_mode.eq_ignore_ascii_case("off") {
             let lm = match self.settings.attach_mode.as_str() {
                 "mouth" => 2,
@@ -2981,15 +3128,16 @@ impl Library {
             None
         };
         let live = self.live_stage_options_with_contact(cid, contact_hint);
-        write_spawn_config_ext(
+        let path = write_spawn_config_ext(
             &mod_dir,
             &mod_name,
-            &specs,
+            &placed,
             self.settings.spawn_enabled,
             -1,
             self.settings.hide_host,
             &live,
-        )
+        )?;
+        Ok((path, sync))
     }
 
     pub fn remove_from_game(&mut self, char_id: Option<&str>) -> Result<usize> {
@@ -3167,5 +3315,33 @@ mod import_sanitize_tests {
         assert_eq!(strip_verbatim_prefix(r"\\?\D:\a.wav"), r"D:\a.wav");
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn removed_characters_are_hidden_and_the_rest_stay_put() {
+        let want = |id: &str, right: f64| PartnerConfigEntry {
+            character: id.to_string(),
+            mode: "spawn".to_string(),
+            right,
+            ..PartnerConfigEntry::default()
+        };
+        let ini = "; WAI PARTNER 1 = spawn a\n; WAI PARTNER 2 = spawn b\n; WAI PARTNER 3 = spawn c\n";
+        let seen = |w: &[PartnerConfigEntry]| {
+            let (p, sync) = place_on_stage(w, ini);
+            (p.iter().map(|p| (p.shown, p.right)).collect::<Vec<_>>(), sync)
+        };
+        let fine = StageSync { missing: false, cannot_hide: false };
+        // the first one removed: the others must not move up into its place
+        let (p, sync) = seen(&[want("b", 80.0), want("c", -80.0)]);
+        assert_eq!((p, sync), (vec![(Some(false), 0.0), (Some(true), 80.0), (Some(true), -80.0)], fine));
+        let (p, sync) = seen(&[]);
+        assert!(p.iter().all(|p| p.0 == Some(false)) && sync == fine);
+        assert!(seen(&[want("a", 0.0), want("new", 0.0)]).1.missing);
+        // a stage from an older version
+        let old = "global $p1_right = 0\nglobal $p2_right = 0\n";
+        let (p, sync) = place_on_stage(&[want("a", 5.0)], old);
+        assert!(p.is_empty() && sync.cannot_hide);
+        let (p, sync) = place_on_stage(&[want("a", 5.0), want("b", 6.0)], old);
+        assert_eq!((p[0].shown, p[1].right, sync), (None, 6.0, fine));
     }
 }

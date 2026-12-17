@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod archive;
 mod bake;
 mod bgm;
 mod deps;
@@ -16,6 +17,7 @@ mod library;
 mod live_bridge;
 mod math;
 mod mod_scan;
+mod pair_align;
 mod paired;
 mod pak_reader;
 mod physics;
@@ -534,6 +536,7 @@ fn build_partner_specs(
         }
         specs.push(PartnerSpec {
             skeleton: sk,
+            id: job.name.clone(),
             name: job.name.clone(),
             clips,
             right: job.right.unwrap_or(0.0),
@@ -1260,8 +1263,17 @@ fn cmd_library_cmd(args: &[String]) -> Result<()> {
                 "conflicts": sum.conflicts,
             })
         }
+        "pair-align" => serde_json::json!(lib
+            .pair_placement(
+                &str_arg("host_id").context("host_id required")?,
+                &str_arg("host_motion").context("host_motion required")?,
+                &str_arg("partner_id").context("partner_id required")?,
+                &str_arg("partner_motion").context("partner_motion required")?,
+                json_args.get("in_place").and_then(|v| v.as_bool()).unwrap_or(false),
+            )?
+            .map(|p| serde_json::json!({ "right": p.right, "forward": p.forward }))),
         "update-spawn-config" => {
-            let p = lib.update_spawn_config_live(str_arg("char_id").as_deref())?;
+            let (p, _) = lib.update_spawn_config_live(str_arg("char_id").as_deref())?;
             serde_json::json!({"path": p.to_string_lossy()})
         }
         "remove-from-game" => {

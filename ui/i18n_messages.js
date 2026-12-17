@@ -159,7 +159,7 @@ GLB 角色匯入完成：{0} ({1})¦GLB character imported: {0} ({1})¦GLB キ�
 這個角色還沒有任何動畫放進槽位。¦This character has no motion in any slot yet.¦このキャラのスロットにモーションがまだありません。
 主控保持遊戲原動作¦Host keeps the game's own motion¦操作キャラはゲーム本来の動きのまま
 尚未設定 WWMI Mods 資料夾¦The WWMI Mods folder is not set¦WWMI Mods フォルダが未設定です
-尚未套用 Mod 至遊戲資料夾：{0}¦The mod has not been applied to the game folder yet: {0}¦Mod がまだゲームフォルダに適用されていません：{0}
+這位主控還沒有套用過舞台。請先按「套用舞台到遊戲」。¦No stage has been applied for this on-field character yet. Click "Apply Stage to Game" first.¦この操作キャラのステージはまだ適用されていません。先に「ゲームへ適用」を押してください。
 {0} 看起來不是本工具產生的模組，未刪除。¦{0} does not look like a mod made by this tool, so it was not deleted.¦{0} はこのツールが作成した Mod ではないようなので、削除しませんでした。
 不在允許清單裡的位址：{0}¦Address not on the allow list: {0}¦許可リストにないアドレス：{0}
 只支援 HTTPS 安全連線¦Only HTTPS is supported¦HTTPS 接続のみ対応しています
@@ -207,6 +207,7 @@ GitHub release JSON 缺少 tag_name¦The GitHub release data has no tag_name¦Gi
 以系統管理員權限啟動 XXMI Launcher 失敗（錯誤碼：{0}）。¦Could not start XXMI Launcher as administrator (error {0}).¦XXMI Launcher を管理者権限で起動できませんでした（エラー {0}）。
 已呼叫 XXMI 載入器啟動《鳴潮》（WWMI {0}，超時等待 {1} 秒）…¦Starting the game through XXMI (WWMI {0}, timeout {1} s)…¦XXMI 経由で鳴潮を起動中（WWMI {0}、タイムアウト {1} 秒）…
 已開啟 XXMI Launcher 設定視窗（{0}）。¦XXMI Launcher opened ({0}).¦XXMI Launcher を開きました（{0}）。
+這個資料夾裡沒有 Mod 設定檔（.ini），可能只是替換貼圖用的附加包。請選擇主要的外觀 Mod；附加包要先照作者的說明放進主要 Mod 裡。¦This folder has no mod settings file (.ini). It may be an add-on that only replaces textures. Choose the main appearance mod; add-ons must first be copied into it as their author describes.¦このフォルダーには Mod の設定ファイル（.ini）がありません。テクスチャを差し替えるだけの追加パックかもしれません。本体の外観 Mod を選んでください。追加パックは、作者の説明に従って先に本体へ入れてください。
 在 {0} 找不到任何有效的 .ini 設定檔¦No valid .ini file found in {0}¦{0} に有効な .ini がありません
 此 WWMI Mod 缺少必要的網格緩衝區：{0}¦This WWMI mod lacks a required mesh buffer: {0}¦この WWMI Mod に必要なメッシュバッファがありません：{0}
 在此 WWMI Mod 的 .ini 內找不到任何有效的 drawindexed 繪製區段¦No valid drawindexed section in this WWMI mod's .ini¦この WWMI Mod の .ini に有効な drawindexed がありません
@@ -214,7 +215,7 @@ GitHub release JSON 缺少 tag_name¦The GitHub release data has no tag_name¦Gi
 找不到基底角色：{0}¦Base character not found: {0}¦ベースキャラが見つかりません：{0}
 基底角色 bone_map 缺少 bones¦The base character's bone_map has no bones¦ベースキャラの bone_map に bones がありません
 解壓縮外部 WWMI 外觀壓縮包：{0}…¦Extracting the WWMI appearance mod: {0}…¦WWMI 外見 Mod を展開中：{0}…
-找不到外部 WWMI Mod：{0}¦WWMI mod not found: {0}¦WWMI Mod が見つかりません：{0}
+無法解開這個壓縮檔。請先用 7-Zip 之類的工具解壓縮，再選擇解開後的資料夾。有設密碼的壓縮檔也要這樣做。¦This archive could not be opened. Extract it with a tool such as 7-Zip first, then choose the extracted folder. Archives with a password need this too.¦この圧縮ファイルを展開できませんでした。先に 7-Zip などで展開してから、展開後のフォルダを選択してください。パスワード付きの場合も同様です。
 解析 WWMI 外觀設定與網格緩衝區：{0}…¦Reading the WWMI mod's settings and meshes: {0}…¦WWMI 外見 Mod を解析中：{0}…
 外部 WWMI Mod 的繪製區段索引超出緩衝區範圍，無法轉換¦A draw range in the WWMI mod exceeds its buffer, so it cannot be converted¦WWMI Mod の描画範囲がバッファを超えているため変換できません
 找不到 WWMI 外觀資料夾或壓縮包：{0}¦WWMI appearance folder or archive not found: {0}¦WWMI 外見フォルダまたはアーカイブが見つかりません：{0}

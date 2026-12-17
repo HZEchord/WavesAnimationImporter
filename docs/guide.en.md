@@ -32,7 +32,7 @@ There are five steps:
 1. **Extract** the downloaded ZIP to a normal folder such as `D:\WAI`. Do not run it from inside the ZIP, and do not put it in `C:\Program Files`.
 2. Run `WavesAnimationImporter.exe`. If Windows shows a blue warning, click "More info", then "Run anyway".
 3. To switch the language, click **EN** at the top left.
-4. Click "Setup Wizard…" at the lower left.
+4. Click "More Tools" on the left, then "Setup Wizard…". It opens by itself the first time.
 
 ![Setup Wizard](images/guide/en/01-setup.png)
 
@@ -70,7 +70,7 @@ A fresh installation has no characters to spawn. Read them from your own game fi
 | 1 | **Import from Game** | Reads the game files on your PC and imports **official characters**. **Start with this one** |
 | 2 | Import Appearance Mod… | Imports **community models** you downloaded. Textures may be wrong, see "Advanced" below |
 
-"Import from Game" only reads the game files and never changes them. "Import from WuWa Pak…" in the left menu does the same thing.
+"Import from Game" only reads the game files and never changes them.
 
 ### Import a character
 
@@ -94,23 +94,24 @@ The stage decides who is on the field, who stands in front of them, and where.
 
 ![The stage](images/guide/en/04-stage.png)
 
-1. **Host Actor**: the character you actually control in the game. **If this is wrong, nothing appears in the game.** Rover (Male) and Yangyang are built in.
-2. **Slots #1 to #6**: up to six characters. Click a slot, then choose a character.
-3. **Character**: the character you just imported.
-4. **Motion**: explained in the next step.
-5. **Position map**: the blue dot is the host, the orange dot is the selected character.
+1. **Host character**: the character you actually control in the game. The line below tells you who has to be on the field. **With anyone else on the field, nothing appears in the game.** Rover (Male) and Yangyang are built in.
+2. **Host motion**: we recommend "**Keep the game's own motion**" so you can still walk around. With any other choice, your character plays that motion instead.
+3. **Spawned character**: the character you just imported.
+4. **Spawned character's motion**: explained in the next step.
+5. **Position map**: the blue dot is the host, the orange dot is the spawned character.
 6. **Apply Stage to Game**: press this when everything is set.
 
-For "Host Motion" next to number 1, we recommend "**Keep the game's own motion**" so you can still walk around. With any other choice, your character plays that motion instead.
+For more than one spawned character, choose the first one, then click "＋ Spawn Character #2" above it and choose the next character and motion. Up to six are possible. Click a name to switch between them. To take one away, click "Clear This Slot" and press F10 in the game. There is no need to apply the stage again.
 
 ### Adjust the position
 
 ![Adjust the position](images/guide/en/06-position.png)
 
 1. Click or drag on the map to move the character.
-2. Forward distance, in centimetres.
+2. Forward distance, in centimetres. Try 120 first.
 3. Facing: 180 faces the host, 0 looks the same way as the host.
-4. Common positions, applied with one click. Try "Face to face 120cm" first.
+
+**Two motion files made as a pair need no adjusting.** Choose one for the host and the other for the spawned character. Distance and facing are then set automatically and a green note appears. You can still move the sliders afterwards; "Align Again" restores the pair's position.
 
 ---
 
@@ -120,13 +121,16 @@ For "Host Motion" next to number 1, we recommend "**Keep the game's own motion**
 
 1. **Motion**: pick one from the list. "Breathing idle" is built in and good for a first test.
 2. **Pick Motion File…**: choose a `.vmd`, `.fbx` or `.glb` you downloaded. You can also put files in the `motions` folder next to the program. They appear in the list after a restart.
-3. **Slot**: each character can have up to nine motions. Choose slot 2 and pick another motion, then switch between them with hotkeys in the game.
-4. **In place**: keeps the character from moving away during the motion. Recommended for dances.
-5. **No-numpad mode**: required if your keyboard has no number pad. Most laptops need it.
+
+"Advanced" has more options for when you need them:
+
+- **Slot**: each character can have up to nine motions. Choose slot 2 and pick another motion, then switch between them with hotkeys in the game.
+- **In place**: keeps the character from moving away during the motion. Recommended for dances.
+- **No-numpad mode**: required if your keyboard has no number pad. Most laptops need it.
 
 "converted on apply" is normal and handled automatically. Motions marked "shared" were imported for another character and can be used directly.
 
-To check the result first, click "3D Stage Preview" at the bottom. It only shows bones and outline points, so missing textures are normal there. Drag with the left button to rotate, use the wheel to zoom.
+To check the result first, click "3D Preview" at the bottom. It only shows bones and outline points, so missing textures are normal there. Drag with the left button to rotate, use the wheel to zoom.
 
 ![3D preview](images/guide/en/08-preview.png)
 
@@ -137,8 +141,7 @@ To check the result first, click "3D Stage Preview" at the bottom. It only shows
 ![Apply to the game](images/guide/en/07-apply.png)
 
 1. Click "Apply Stage to Game".
-2. Later, if you **only changed positions**, "Update Placement Only" is faster.
-3. "Applied" means it worked. The next steps are listed right below it.
+2. "Applied" means it worked. The next steps are listed right below it.
 
 Back in the game:
 
@@ -146,7 +149,9 @@ Back in the game:
 2. Press **F10** to reload.
 3. If the spawned character is not visible, press **Alt + Insert**.
 
-Press F10 in the game again every time you apply the stage or update the placement.
+Press F10 in the game again every time you apply the stage.
+
+**If you only changed position or facing**, click "Update Position Only" next to it. It takes a moment, then press F10 in the game. After changing a character or motion you must click "Apply Stage to Game".
 
 ### Common hotkeys
 
@@ -159,7 +164,7 @@ Press F10 in the game again every time you apply the stage or update the placeme
 | F5 | Restart the motion |
 | F7 | Turn the motion on or off. When off, the host returns to normal |
 | Alt + ↑ / ↓ | Faster or slower |
-| Alt + Home / End | Choose which spawned character is shown |
+| Alt + Home / End | With several spawned characters: show just one of them, or all |
 | Alt + Numpad 0 | Open the in-game overlay. Ctrl + Alt + 0 also works |
 
 ---
@@ -174,8 +179,8 @@ To give a spawned character a WWMI appearance you downloaded, click "Import Appe
 
 ![Import an appearance mod](images/guide/en/09-mod.png)
 
-1. For a `.zip` file, click here.
-2. For `.rar` or `.7z`, extract it yourself first, then choose the folder here.
+1. For an archive (`.zip`, `.rar`, `.7z`), click here. There is no need to extract it.
+2. If it is already extracted, choose the folder here. Archives with a password must be extracted first.
 3. Leave "Base skeleton" on "**Detect automatically**". The program compares the mod with the game's models to find the right character, and reads that character from the game if needed.
 4. Click "Convert". This takes about 5 to 15 seconds.
 
@@ -183,7 +188,7 @@ If "Outfit / part toggles" appears, leaving it untouched keeps the mod author's 
 
 After importing, **do not put the same appearance mod in `WWMI\Mods` as well**. The two would interfere with each other.
 
-To change only the host's own appearance, use "Host Appearance…" next to "Host Actor". This is also a community model and carries the same risk.
+To change only the host's own appearance, use "Import Host Appearance…" next to the host character. This is also a community model and carries the same risk.
 
 ### When a community model has wrong textures
 
@@ -196,7 +201,7 @@ To change only the host's own appearance, use "Host Appearance…" next to "Host
 
 ## Saving, disabling and updating
 
-**Save a stage**: click "Save Current…" at the top of the first page. Next time, choose it from the list and click "Load".
+**Save a stage**: click the "Advanced" button, then "Save Current…". Next time, choose it from the list and click "Load".
 
 **Pause all mods**: press F6 in the game. Press it again to bring them back.
 
@@ -217,8 +222,10 @@ To change only the host's own appearance, use "Host Appearance…" next to "Host
 | The character is completely white | No textures were read. Download all resources in the game, then **import the character again** and apply |
 | A community model has broken textures or a stretched body | This risk still exists for community models. Follow "When a community model has wrong textures" |
 | The character does not move | Press Alt + Numpad 1. On a laptop, tick "No-numpad mode", apply again, then press Ctrl + Alt + 1 |
+| It still looks the same after updating | Apply the stage again, then press F10 in the game. The program also reminds you at startup when the stage is too old |
+| An imported appearance is the host, but the game shows the original look | With "Keep the game's own motion", the original look is shown first. Press F7 to switch to the imported one. To always show it, choose another "Host Motion" |
 | The host cannot walk | Set "Host Motion" to "Keep the game's own motion" and apply again |
-| Ankles or hands look wrong | Click "3D Bone Studio", select the joint in the picture, move the sliders, and apply again |
+| Ankles or hands look wrong | Click "3D Bone Studio" in "Advanced", select the joint in the picture, move the sliders, and apply again |
 | "Import from Game" finds no characters | Check the game folder in "Physics & Settings", then click "Sync Latest Keys Online" |
 | It stopped working after restarting the game | Start the game from this program or XXMI, not from the official launcher |
 

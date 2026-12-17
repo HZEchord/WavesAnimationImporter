@@ -105,21 +105,36 @@ pub fn read_all_components(text: &str) -> Vec<ModComponent> {
 /// (first index, index count, bone count) of every drawn part of a game model.
 pub type MeshParts = Vec<(usize, usize, usize)>;
 
-/// 0.0 to 1.0: how well the mod's parts fit a game model.
-fn match_score(mod_parts: &[ModComponent], mesh: &MeshParts) -> f64 {
+/// Which part of a game model each of the mod's parts stands for, and 0.0 to 1.0 for how well
+/// they fit. A mod may leave parts out, and a game update can move parts or change them.
+pub fn align_parts(mod_parts: &[ModComponent], mesh: &MeshParts) -> (Vec<Option<usize>>, f64) {
+    let mut to: Vec<Option<usize>> = vec![None; mod_parts.len()];
     if mod_parts.is_empty() {
-        return 0.0;
+        return (to, 0.0);
     }
     let mut points = 0usize;
-    for (i, c) in mod_parts.iter().enumerate() {
-        let exact = mesh.iter().any(|&(f, n, b)| {
-            f == c.first_index && n == c.index_count && c.vg_count.map(|v| v == b).unwrap_or(true)
-        });
-        // After a game update the triangle count may change while the bones stay the same.
-        let same_bones = c.vg_count.is_some() && mesh.get(i).map(|m| m.2) == c.vg_count;
-        points += if exact { 3 } else if same_bones { 2 } else { 0 };
+    let bones_fit = |c: &ModComponent, b: usize| c.vg_count.map(|v| v == b).unwrap_or(true);
+    type Fits<'a> = &'a dyn Fn(usize, &ModComponent, usize, (usize, usize, usize)) -> bool;
+    let steps: [(usize, Fits); 3] = [
+        (3, &|_, c, _, (f, n, b)| f == c.first_index && n == c.index_count && bones_fit(c, b)),
+        // the same triangles and bones, only moved by an update
+        (3, &|_, c, _, (_, n, b)| n == c.index_count && c.vg_count == Some(b)),
+        // other triangles, but the same place in the order and the same bones
+        (2, &|i, c, k, (_, _, b)| i == k && c.vg_count == Some(b)),
+    ];
+    for (worth, fits) in steps {
+        for (i, c) in mod_parts.iter().enumerate() {
+            if to[i].is_some() {
+                continue;
+            }
+            let free = |k: usize| !to.contains(&Some(k));
+            if let Some(k) = mesh.iter().enumerate().find(|&(k, &m)| free(k) && fits(i, c, k, m)).map(|m| m.0) {
+                to[i] = Some(k);
+                points += worth;
+            }
+        }
     }
-    points as f64 / (mod_parts.len() * 3) as f64
+    (to, points as f64 / (mod_parts.len() * 3) as f64)
 }
 
 /// Index of the only model that clearly fits.
@@ -127,7 +142,7 @@ pub fn pick_best_match(mod_parts: &[ModComponent], meshes: &[MeshParts]) -> Opti
     let mut scored: Vec<(f64, usize)> = meshes
         .iter()
         .enumerate()
-        .map(|(i, m)| (match_score(mod_parts, m), i))
+        .map(|(i, m)| (align_parts(mod_parts, m).1, i))
         .collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     let &(best, idx) = scored.first()?;
@@ -139,7 +154,7 @@ pub fn pick_best_match(mod_parts: &[ModComponent], meshes: &[MeshParts]) -> Opti
 pub fn find_base_in_game(
     store: &mut KuroPakStore,
     mod_parts: &[ModComponent],
-) -> Option<PakCharacterCandidate> {
+) -> Option<(PakCharacterCandidate, MeshParts)> {
     if mod_parts.is_empty() {
         return None;
     }
@@ -164,7 +179,7 @@ pub fn find_base_in_game(
         );
         found.push(c);
     }
-    pick_best_match(mod_parts, &meshes).map(|i| found.swap_remove(i))
+    pick_best_match(mod_parts, &meshes).map(|i| (found.swap_remove(i), meshes.swap_remove(i)))
 }
 
 // ---------------------------------------------------------------------------
@@ -326,6 +341,8 @@ pub struct ModTexture {
     /// Slot guessed from the picture, per part kind it may be used on.
     pub looks_like: HashSet<String>,
     pub small: bool,
+    /// Nothing in the mod tells which part this picture is for, so it must not fill a gap.
+    pub unplaced: bool,
 }
 
 /// Result: which mod texture goes into each (part, slot).
@@ -420,7 +437,7 @@ pub fn plan_textures(
         let Some(role) = used.first().map(|k| k.1.as_str()) else { continue };
         let want: BTreeSet<usize> = used.iter().map(|k| k.0).collect();
         for (ti, t) in textures.iter().enumerate() {
-            if taken.contains(&ti) || plan.identity.contains_key(&ti) || !looks_compatible(t, role) {
+            if t.unplaced || taken.contains(&ti) || plan.identity.contains_key(&ti) || !looks_compatible(t, role) {
                 continue;
             }
             if !t.parts.is_empty() && t.parts.is_disjoint(&want) {
@@ -495,6 +512,14 @@ mod tests {
         assert_eq!(pick_best_match(&parts, &[other]), None, "must not guess");
     }
 
+    #[test]
+    fn parts_are_found_after_an_update_moved_them() {
+        let parts = read_mod_components([INI]);
+        // hair added in front; the mod knows nothing about it
+        let moved = vec![(0, 70, 30), (70, 100, 5), (170, 60, 7), (230, 9, 2)];
+        assert_eq!(align_parts(&parts, &moved), (vec![Some(1), Some(2), Some(3)], 1.0));
+    }
+
     fn flat(v: u8) -> Thumb {
         Thumb::new(&[v; 64], 4, 4).unwrap()
     }
@@ -525,6 +550,7 @@ mod tests {
             thumbs: vec![flat(v)],
             looks_like: HashSet::from([looks.to_string()]),
             small: false,
+            unplaced: false,
         };
         let mods = [
             m(&[0, 1], 10, "diffuse"),  // Cloth_D, listed for both parts
@@ -540,5 +566,10 @@ mod tests {
         assert_eq!(slot(0, "normal"), None, "the original is used instead of a wrong one");
         assert_eq!(plan.known_role(&game, 0, 1), Some(None));
         assert_eq!(plan.known_role(&game, 1, 2), None);
+        // a picture nothing points to must not stand in for a missing one
+        let mut stray = m(&[], 70, "diffuse");
+        stray.unplaced = true;
+        let plan = plan_textures(&game, &[stray], &BTreeSet::from([0, 1]));
+        assert!(plan.slots.is_empty());
     }
 }

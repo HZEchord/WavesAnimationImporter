@@ -1,5 +1,5 @@
 use crate::bake::{
-    compact_skin_and_clip, fmt_fps, morph_weights_bytes, pack_section, route_primitives_to_host,
+    compact_skin_and_clip, copy_blend, copy_texcoords, copy_vertex_colors, fmt_fps, morph_weights_bytes, pack_section, route_primitives_to_host,
     section_layout, write_atomic, HostProfile, LayoutEntry, PoseEntry, MOD_NAME,
 };
 use crate::embedded;
@@ -15,12 +15,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const MAX_PARTNERS: usize = 6;
-pub const MESH_FILES: [&str; 5] = [
+pub const MESH_FILES: [&str; 3] = [
     "Index.buf",
     "Position.buf",
     "Vector.buf",
-    "Texcoord.buf",
-    "Color.buf",
 ];
 pub const SPAWN_CONFIG_MARKER: &str = "; WWAI SPAWN CONFIG v1";
 
@@ -172,6 +170,7 @@ impl PartnerMode {
 
 pub struct PartnerSpec {
     pub skeleton: Skeleton,
+    pub id: String,
     pub name: String,
     pub clips: BTreeMap<usize, Clip>,
     pub right: f64,
@@ -180,6 +179,46 @@ pub struct PartnerSpec {
     pub yaw: f64,
     pub mode: PartnerMode,
     pub bone_offsets: Option<BTreeMap<String, [f64; 3]>>,
+}
+
+/// What can change on a finished stage without baking it again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StagePlace {
+    pub mode: PartnerMode,
+    pub right: f64,
+    pub forward: f64,
+    pub up: f64,
+    pub yaw: f64,
+    /// `None` on stages from versions that cannot hide a single character.
+    pub shown: Option<bool>,
+}
+
+impl PartnerSpec {
+    pub fn placement(&self) -> StagePlace {
+        StagePlace {
+            mode: self.mode,
+            right: self.right,
+            forward: self.forward,
+            up: self.up,
+            yaw: self.yaw,
+            shown: Some(true),
+        }
+    }
+}
+
+const PARTNER_PREFIX: &str = "; WAI PARTNER ";
+
+/// Mode and character of everyone baked into a stage, in the order of `$p1`, `$p2` and so on.
+/// Empty for stages of versions that did not note it down.
+pub fn stage_partners(mod_ini: &str) -> Vec<(PartnerMode, String)> {
+    mod_ini
+        .lines()
+        .filter_map(|l| {
+            let (_, rest) = l.trim().strip_prefix(PARTNER_PREFIX)?.split_once(" = ")?;
+            let (mode, id) = rest.split_once(' ')?;
+            Some((PartnerMode::from_opts(Some(mode), false), id.to_string()))
+        })
+        .collect()
 }
 
 pub fn placement_matrix(right_cm: f64, forward_cm: f64, up_cm: f64, yaw_deg: f64) -> Mat4 {
@@ -227,7 +266,7 @@ pub struct LiveStageOptions {
 
 pub fn build_spawn_config_ini(
     mod_name: &str,
-    partners: &[PartnerSpec],
+    partners: &[StagePlace],
     spawn_enabled: bool,
     default_spawn_sel: i32,
     hide_host: bool,
@@ -244,28 +283,13 @@ pub fn build_spawn_config_ini(
 
 pub fn build_spawn_config_ini_ext(
     mod_name: &str,
-    partners: &[PartnerSpec],
+    partners: &[StagePlace],
     spawn_enabled: bool,
     default_spawn_sel: i32,
     hide_host: bool,
     live: &LiveStageOptions,
 ) -> String {
-    let spawns: Vec<i32> = partners
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| {
-            if p.mode == PartnerMode::Spawn {
-                Some((i + 1) as i32)
-            } else {
-                None
-            }
-        })
-        .collect();
-    let sel = if default_spawn_sel < 0 {
-        spawns.first().copied().unwrap_or(0)
-    } else {
-        default_spawn_sel
-    };
+    let sel = default_spawn_sel.max(0); // 0 = everyone
 
     let eff_host_vis = if hide_host { 3 } else { live.host_vis.min(3) };
     let eff_climax_set = live.climax_expr_set.clamp(1, 3);
@@ -312,6 +336,9 @@ pub fn build_spawn_config_ini_ext(
         lines.push(format!("post $p{n}_forward = {}", fmt_fps(f)));
         lines.push(format!("post $p{n}_up = {}", fmt_fps(u)));
         lines.push(format!("post $p{n}_yaw = {}", fmt_fps(y)));
+        if let Some(shown) = p.shown {
+            lines.push(format!("post $p{n}_on = {}", u8::from(shown)));
+        }
     }
     lines.push(String::new());
     lines.join("\n")
@@ -328,7 +355,7 @@ pub fn write_spawn_config(
     write_spawn_config_ext(
         mod_dir,
         mod_name,
-        partners,
+        &partners.iter().map(PartnerSpec::placement).collect::<Vec<_>>(),
         spawn_enabled,
         default_spawn_sel,
         hide_host,
@@ -339,7 +366,7 @@ pub fn write_spawn_config(
 pub fn write_spawn_config_ext(
     mod_dir: &Path,
     mod_name: &str,
-    partners: &[PartnerSpec],
+    partners: &[StagePlace],
     spawn_enabled: bool,
     default_spawn_sel: i32,
     hide_host: bool,
@@ -532,15 +559,14 @@ pub(crate) fn add_partners_ext(
                 mod_dir.join("Meshes").join(format!("P{n}_{name}")),
             )?;
         }
+        copy_vertex_colors(sk, mesh_dir, &mod_dir.join("Meshes").join(format!("P{n}_Color.buf")))?;
+        copy_texcoords(mesh_dir, &mod_dir.join("Meshes").join(format!("P{n}_Texcoord.buf")))?;
         let blend_src = if blend_stride == 8 {
             "Blend8.buf"
         } else {
             "Blend16.buf"
         };
-        fs::copy(
-            mesh_dir.join(blend_src),
-            mod_dir.join("Meshes").join(format!("P{n}_Blend.buf")),
-        )?;
+        copy_blend(sk, mesh_dir, blend_src, &mod_dir.join("Meshes").join(format!("P{n}_Blend.buf")))?;
 
         let p_morph_verts = face_morph::morph_vertex_count(Some(mesh_dir));
         if p_morph_verts > 0 {
@@ -608,6 +634,8 @@ pub(crate) fn add_partners_ext(
         extra_globals.push(format!("global $p{n}_forward = {}", fmt_fps(f0)));
         extra_globals.push(format!("global $p{n}_up = {}", fmt_fps(u0)));
         extra_globals.push(format!("global $p{n}_yaw = {}", fmt_fps(y0)));
+        extra_globals.push(format!("global $p{n}_on = 1"));
+        extra_globals.push(format!("{PARTNER_PREFIX}{n} = {} {}", partner.mode.as_str(), partner.id));
 
         let plan = &plans[idx];
         let unique_sources: BTreeSet<usize> = plan.values().copied().collect();
@@ -1022,7 +1050,7 @@ vb6 = null\n",
                 w
             } else if partner.mode == PartnerMode::Spawn {
                 let mut w = vec![
-                    "    if $spawn_enabled == 1".to_string(),
+                    format!("    if $spawn_enabled == 1 && $p{n}_on == 1"),
                     format!("    if $spawn_sel == 0 || $spawn_sel == {n}"),
                 ];
                 w.extend(block);
@@ -1030,7 +1058,7 @@ vb6 = null\n",
                 w.push("    endif".to_string());
                 w
             } else {
-                let mut w = vec!["    if $spawn_enabled == 1".to_string()];
+                let mut w = vec![format!("    if $spawn_enabled == 1 && $p{n}_on == 1")];
                 w.extend(block);
                 w.push("    endif".to_string());
                 w
@@ -1073,16 +1101,13 @@ vb6 = null\n",
 
     ini = ini.replace("; @ACTOR_PARAMS", &actor_params.join("\n"));
 
-    let default_spawn_sel = spawns.first().map(|&v| v as i32).unwrap_or(0);
-    extra_globals[1] = format!("global $spawn_sel = {default_spawn_sel}");
-
     if !spawns.is_empty() || !companions.is_empty() {
         decl.push(SPAWN_LIVE_KEYS_INI.to_string());
     }
     if !spawns.is_empty() {
         let mut cycle_vals = spawns.clone();
         if spawns.len() > 1 {
-            cycle_vals.push(0);
+            cycle_vals.insert(0, 0);
         }
         if cycle_vals.len() > 1 {
             let choices: String = cycle_vals
@@ -1091,7 +1116,7 @@ vb6 = null\n",
                 .collect::<Vec<_>>()
                 .join(", ");
             decl.push(format!(
-                "; Alt+Home / Alt+End 輪流切換生成的未擁有角色（最後一檔為全部同框）\n\
+                "; Alt+Home / Alt+End 輪流切換生成的未擁有角色（第一檔為全部同框）\n\
 [KeyCycleSpawnedCharacter]\n\
 Key = NO_CTRL ALT VK_HOME\n\
 Back = NO_CTRL ALT VK_END\n\
@@ -1108,6 +1133,13 @@ $spawn_sel = {choices}\n\n"
             ));
         }
     }
+
+    let alternate_skip = if alternates.is_empty() {
+        ""
+    } else {
+        "    if $char_sel != 0\n        handling = skip\n    endif\n"
+    };
+    ini = ini.replace("; @ALTERNATE_SKIP\n", alternate_skip);
 
     if !alternates.is_empty() {
         if !ini.contains("; @PRIMARY_BEGIN") {
@@ -1129,7 +1161,7 @@ $spawn_sel = {choices}\n\n"
         ));
     } else if spawns.len() > 1 {
         let mut choices_vec = spawns.clone();
-        choices_vec.push(0);
+        choices_vec.insert(0, 0);
         let choices = choices_vec
             .iter()
             .map(|v| v.to_string())
@@ -1185,9 +1217,9 @@ dispatch = {req_groups}, 1, 1\n\n"
     write_spawn_config_ext(
         mod_dir,
         &eff_mod_name,
-        partners,
+        &partners.iter().map(PartnerSpec::placement).collect::<Vec<_>>(),
         spawn_enabled,
-        default_spawn_sel,
+        0,
         hide_host,
         &live_opts,
     )?;

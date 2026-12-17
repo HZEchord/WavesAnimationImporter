@@ -1,4 +1,4 @@
-use crate::deps::safe_extract;
+use crate::archive::{extract, is_archive, is_zip};
 use crate::fmodel_char::{
     classify_primitive, compact_primitive_bones, compute_rgba_dhash, decode_dds_rgba8,
     write_character_bundle, write_dds_bc3, write_dds_rgba8, BundleSummary, CharacterEntry, CharactersFile, PrimCloud,
@@ -10,7 +10,7 @@ use crate::pak_reader::{
 };
 use crate::skeleton::{BoneJson, SectionDef};
 use crate::wwmi_base::{
-    find_base_in_game, plan_textures, read_mod_components, GameTextures, ModTexture, PakSource,
+    align_parts, find_base_in_game, plan_textures, ModComponent, read_mod_components, GameTextures, ModTexture, PakSource,
     TexturePlan, Thumb,
 };
 use anyhow::{bail, Context, Result};
@@ -825,13 +825,7 @@ pub fn guess_base_character(mod_source: &Path, existing_chars: &[CharacterEntry]
                 probe_text.push_str(&String::from_utf8_lossy(&raw[..lim]).to_ascii_lowercase());
             }
         }
-    } else if mod_source.is_file()
-        && mod_source
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|e| e.eq_ignore_ascii_case("zip"))
-            .unwrap_or(false)
-    {
+    } else if is_archive(mod_source) && is_zip(mod_source) {
         if let Ok(f) = File::open(mod_source) {
             if let Ok(mut za) = ZipArchive::new(f) {
                 let mut count = 0usize;
@@ -1095,13 +1089,7 @@ pub fn inspect_wwmi_mod_toggles(mod_source: &Path) -> Vec<serde_json::Value> {
                 parse_toggles_from_ini_text(&String::from_utf8_lossy(&raw), &mut found);
             }
         }
-    } else if mod_source.is_file()
-        && mod_source
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|e| e.eq_ignore_ascii_case("zip"))
-            .unwrap_or(false)
-    {
+    } else if is_archive(mod_source) && is_zip(mod_source) {
         if let Ok(f) = File::open(mod_source) {
             if let Ok(mut za) = ZipArchive::new(f) {
                 let mut candidates: Vec<(usize, String, u64, String)> = Vec::new();
@@ -1123,6 +1111,13 @@ pub fn inspect_wwmi_mod_toggles(mod_source: &Path) -> Vec<serde_json::Value> {
                 candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.2.cmp(&a.2)).then_with(|| a.1.cmp(&b.1)));
                 if let Some((_, _, _, txt)) = candidates.first() {
                     parse_toggles_from_ini_text(txt, &mut found);
+                    if let Some(space) = ini_namespace(txt) {
+                        for (_, _, _, other) in &candidates[1..] {
+                            if ini_namespace(other).as_ref() == Some(&space) {
+                                parse_toggles_from_ini_text(other, &mut found);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1131,6 +1126,16 @@ pub fn inspect_wwmi_mod_toggles(mod_source: &Path) -> Vec<serde_json::Value> {
         .into_iter()
         .map(|t| serde_json::json!({ "name": t.name, "default": t.default, "values": t.values }))
         .collect()
+}
+
+/// The name that files of one mod share, from the lines before the first section.
+fn ini_namespace(text: &str) -> Option<String> {
+    text.lines()
+        .map(|l| l.trim().trim_start_matches('\u{feff}'))
+        .take_while(|l| !l.starts_with('['))
+        .filter_map(|l| l.split_once('='))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("namespace"))
+        .map(|(_, v)| v.trim().to_ascii_lowercase())
 }
 
 fn select_active_mod_root_and_inis(mod_root: &Path) -> (PathBuf, Vec<PathBuf>) {
@@ -1190,7 +1195,16 @@ fn select_active_mod_root_and_inis(mod_root: &Path) -> (PathBuf, Vec<PathBuf>) {
         .into_iter()
         .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)))
     {
-        (best_dir, best_inis)
+        // One mod can be spread over several files, which then share a namespace.
+        let space = |p: &PathBuf| fs::read(p).ok().and_then(|raw| ini_namespace(&String::from_utf8_lossy(&raw)));
+        let spaces: HashSet<String> = best_inis.iter().filter_map(space).collect();
+        let mut inis = best_inis;
+        for ini in &all_inis {
+            if !inis.contains(ini) && space(ini).is_some_and(|s| spaces.contains(&s)) {
+                inis.push(ini.clone());
+            }
+        }
+        (best_dir, inis)
     } else {
         (mod_root.to_path_buf(), all_inis)
     }
@@ -1757,6 +1771,44 @@ pub fn parse_wwmi_mod_folder(
         }
     }
 
+    // Many mods work out every frame which pieces their switches show. Do that once, or pieces
+    // meant as alternatives would all be drawn on top of each other.
+    let mut switches: Vec<ToggleEntry> = Vec::new();
+    for ini_path in &inis {
+        parse_toggles_from_ini_text(&String::from_utf8_lossy(&fs::read(ini_path)?), &mut switches);
+    }
+    let mut frame = WalkState {
+        section_name: String::new(),
+        mesh_label: String::new(),
+        match_first_index: -1,
+        env: constants.clone(),
+        textures: BTreeMap::new(),
+    };
+    for (_, _, lines) in sections_raw.iter().filter(|(_, n, _)| n.eq_ignore_ascii_case("present")) {
+        walk_lines(
+            lines,
+            &mut frame,
+            &section_map,
+            &resources,
+            &remap_buf_to_id,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut HashSet::new(),
+            &re_mesh,
+            &re_draw_comment,
+            &re_ref_prefix,
+            0,
+        );
+    }
+    for (name, value) in constants.iter_mut() {
+        let chosen = switches.iter().any(|t| t.name.eq_ignore_ascii_case(name));
+        if name.starts_with('$') && !chosen && !is_internal_wwmi_var(name) {
+            if let Some(v) = frame.env.get(name) {
+                *value = *v;
+            }
+        }
+    }
+
     for (_, sname, lines) in &sections_raw {
         if sname.to_ascii_lowercase().starts_with("textureoverride") {
             let mut st = WalkState {
@@ -2171,7 +2223,7 @@ impl TextureLookup {
                 None => fresh,
             };
             if g == fresh {
-                groups.push(ModTexture { small: true, ..Default::default() });
+                groups.push(ModTexture { small: true, unplaced: hash.is_none(), ..Default::default() });
                 members.push(Vec::new());
             }
             group_of.insert(path.clone(), g);
@@ -2200,6 +2252,7 @@ impl TextureLookup {
             if !parts.is_empty() {
                 groups[g].parts = parts;
             }
+            groups[g].unplaced &= groups[g].parts.is_empty();
         }
         let plan = plan_textures(&game, &groups, &present);
         let mut files = BTreeMap::new();
@@ -2254,7 +2307,36 @@ impl TextureLookup {
     }
 }
 
-struct TempDirGuard(Option<PathBuf>);
+const PART_KIND_NAMES: [&str; 10] =
+    ["bangs", "hair", "face", "eye", "up", "down", "cloth", "alpha", "star", "hidden"];
+
+pub struct TempDirGuard(Option<PathBuf>);
+
+/// Folder with the files of a mod. Archives are unpacked to a temporary place, which disappears
+/// with the guard; the folder there has the name of the archive.
+pub fn open_mod(mod_source: &Path) -> Result<(PathBuf, TempDirGuard)> {
+    if mod_source.is_dir() {
+        return Ok((mod_source.to_path_buf(), TempDirGuard(None)));
+    }
+    if !is_archive(mod_source) {
+        bail!("找不到 WWMI 外觀資料夾或壓縮包：{}", mod_source.display());
+    }
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "wwai_mod_{}_{}",
+        std::process::id(),
+        COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    if tmp.exists() {
+        let _ = fs::remove_dir_all(&tmp);
+    }
+    let guard = TempDirGuard(Some(tmp.clone()));
+    let stem = mod_source.file_stem().and_then(|s| s.to_str()).unwrap_or("").trim_end_matches(['.', ' ']);
+    let root = tmp.join(if stem.is_empty() { "mod" } else { stem });
+    fs::create_dir_all(&root)?;
+    extract(mod_source, &root)?;
+    Ok((root, guard))
+}
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
         if let Some(ref p) = self.0 {
@@ -2284,51 +2366,24 @@ pub fn import_wwmi_mod(
     };
     let mut chars_data = read_chars()?;
 
-    let mut _tmp_guard = TempDirGuard(None);
-    let is_zip = mod_source.is_file()
-        && mod_source
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|e| e.eq_ignore_ascii_case("zip"))
-            .unwrap_or(false);
-    let mod_root = if is_zip {
-        let mname = mod_source
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("mod.zip");
-        progress(&format!("解壓縮外部 WWMI 外觀壓縮包：{mname}…"));
-        let tmp = std::env::temp_dir().join(format!(
-            "wwai_wwmi_mod_{}_{}",
-            std::process::id(),
-            slugify(
-                mod_source
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("mod")
-            )
-        ));
-        if tmp.exists() {
-            let _ = fs::remove_dir_all(&tmp);
-        }
-        fs::create_dir_all(&tmp)?;
-        safe_extract(mod_source, &tmp)?;
-        _tmp_guard = TempDirGuard(Some(tmp.clone()));
-        tmp
-    } else if mod_source.is_dir() {
-        mod_source.to_path_buf()
-    } else {
-        bail!("找不到外部 WWMI Mod：{}", mod_source.display());
-    };
+    if is_archive(mod_source) {
+        let name = mod_source.file_name().and_then(|s| s.to_str()).unwrap_or("mod");
+        progress(&format!("解壓縮外部 WWMI 外觀壓縮包：{name}…"));
+    }
+    let (mod_root, _tmp_guard) = open_mod(mod_source)?;
 
     // The .ini records where each part of the original model starts and how many bones it has,
     // which tells the characters apart reliably. Names in the mod are only the second choice.
     let (_, ini_files) = select_active_mod_root_and_inis(&mod_root);
+    if ini_files.is_empty() {
+        bail!("這個資料夾裡沒有 Mod 設定檔（.ini），可能只是替換貼圖用的附加包。請選擇主要的外觀 Mod；附加包要先照作者的說明放進主要 Mod 裡。");
+    }
     let ini_texts: Vec<String> = ini_files
         .iter()
         .filter_map(|p| fs::read(p).ok())
         .map(|raw| String::from_utf8_lossy(&raw).into_owned())
         .collect();
-    let mod_parts = read_mod_components(ini_texts.iter().map(String::as_str));
+    let mut mod_parts = read_mod_components(ini_texts.iter().map(String::as_str));
     let mut store = match pak.map(|src| src.open(skeleton_dir, true, progress)) {
         Some(Ok(s)) => Some(s),
         Some(Err(e)) => {
@@ -2337,10 +2392,29 @@ pub fn import_wwmi_mod(
         }
         None => None,
     };
-    let original = store.as_mut().and_then(|s| {
+    let found = store.as_mut().and_then(|s| {
         progress("正在比對遊戲模型，辨認這個外觀屬於哪位角色…");
         find_base_in_game(s, &mod_parts)
     });
+    // From here on parts are numbered and placed as in the current game model.
+    let mut moved: HashMap<i64, i64> = HashMap::new();
+    let mut left_out: Vec<usize> = Vec::new();
+    if let Some((_, mesh)) = &found {
+        let (to, _) = align_parts(&mod_parts, mesh);
+        for (c, k) in mod_parts.iter().zip(&to) {
+            if let Some(k) = k {
+                moved.insert(c.first_index as i64, mesh[*k].0 as i64);
+            }
+        }
+        if to.iter().all(Option::is_some) {
+            left_out = (0..mesh.len()).filter(|k| !to.contains(&Some(*k))).map(|k| mesh[k].0).collect();
+        }
+        mod_parts = mesh
+            .iter()
+            .map(|&(first_index, index_count, bones)| ModComponent { first_index, index_count, vg_count: Some(bones) })
+            .collect();
+    }
+    let original = found.map(|(cand, _)| cand);
     let chosen = base_char_id_in.map(str::trim).filter(|s| !s.is_empty());
     let base_char_id = if let (Some(cand), Some(store)) = (&original, store.as_mut()) {
         progress(&format!("辨認結果：這個外觀屬於「{}」", cand.name));
@@ -2424,7 +2498,18 @@ pub fn import_wwmi_mod(
         .unwrap_or("yangyang");
 
     progress(&format!("解析 WWMI 外觀設定與網格緩衝區：{mod_label}…"));
-    let parsed = parse_wwmi_mod_folder(&mod_root, var_overrides)?;
+    let mut parsed = parse_wwmi_mod_folder(&mod_root, var_overrides)?;
+    for first in parsed
+        .draws
+        .iter_mut()
+        .map(|d| &mut d.match_first_index)
+        .chain(parsed.vg_merges.iter_mut().map(|m| &mut m.match_first_index))
+    {
+        if let Some(now) = moved.get(first) {
+            *first = *now;
+        }
+    }
+    let parsed = parsed;
     let bufs = &parsed.buffers;
     let (vg_to_skel, mut matched_pak_secs) = build_vg_to_skeleton_map(
         &base_char_id,
@@ -2984,8 +3069,22 @@ pub fn import_wwmi_mod(
 
         // 4-tier texture assignment
         let mut role_dds: HashMap<String, String> = HashMap::new();
+        // Of several textures bound to this piece, the one recognised for a slot goes first.
+        if let Some((l, p)) = lookup.as_ref().zip(part) {
+            let same = |a: &Path, b: &Path| fs::canonicalize(a).ok() == fs::canonicalize(b).ok();
+            for (role, file) in l.files_for(p) {
+                if d.textures.values().any(|r| same(&r.abs_path, file)) {
+                    role_dds.insert(role.to_string(), stage_dds(file)?);
+                }
+            }
+        }
         let has_pst3 = d.textures.contains_key("ps-t3");
         for (slot_k, rinfo) in &d.textures {
+            // Shader add-ons such as RabbitFX pass their effect pictures in high slots.
+            let slot_no = slot_k.to_ascii_lowercase().strip_prefix("ps-t").and_then(|n| n.parse::<u32>().ok());
+            if slot_no.is_some_and(|n| n >= 20) {
+                continue;
+            }
             let known = lookup
                 .as_ref()
                 .zip(part)
@@ -3258,6 +3357,66 @@ pub fn import_wwmi_mod(
         bail!("外部 WWMI Mod 的繪製區段索引超出緩衝區範圍，無法轉換");
     }
 
+    // In the game, parts the mod does not mention keep their original look.
+    let own_mesh = skeleton_dir.join("meshes").join(&base_char_id);
+    let original_secs: Vec<SectionDef> = base_bone_map
+        .get("sections")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let kept: Vec<&SectionDef> = original_secs
+        .iter()
+        .filter(|s| s.ue4_base_index.is_some_and(|b| left_out.contains(&b)) && s.index_count > 0)
+        .collect();
+    if !kept.is_empty() && own_mesh.join("Index.buf").is_file() {
+        let read = |n: &str| fs::read(own_mesh.join(n));
+        let (pos, vec8, uv, col) = (read("Position.buf")?, read("Vector.buf")?, read("Texcoord.buf")?, read("Color.buf")?);
+        let (b8, b16) = (read("Blend8.buf")?, read("Blend16.buf")?);
+        let index: Vec<u32> =
+            read("Index.buf")?.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        for s in kept {
+            let Some(tri) = index.get(s.first_index..s.first_index + s.index_count) else { continue };
+            let (lo, hi) = (*tri.iter().min().unwrap() as usize, *tri.iter().max().unwrap() as usize + 1);
+            if hi * 12 > pos.len() || hi * 16 > uv.len() || hi * 16 > b16.len() {
+                continue;
+            }
+            for &i in tri {
+                idx_bytes.extend_from_slice(&(i - lo as u32 + vertex_offset).to_le_bytes());
+            }
+            pos_bytes.extend_from_slice(&pos[lo * 12..hi * 12]);
+            vec_bytes.extend_from_slice(&vec8[lo * 8..hi * 8]);
+            uv_bytes.extend_from_slice(&uv[lo * 16..hi * 16]);
+            col_bytes.extend_from_slice(&col[lo * 4..hi * 4]);
+            b8_bytes.extend_from_slice(&b8[lo * 8..hi * 8]);
+            b16_bytes.extend_from_slice(&b16[lo * 16..hi * 16]);
+            let bone = |i: u8| s.local_to_skeleton.get(&i.to_string()).copied().unwrap_or(0) as i32;
+            let f = |o: usize| f32::from_le_bytes([pos[o], pos[o + 1], pos[o + 2], pos[o + 3]]);
+            owned_clouds.push(OwnedCloud {
+                kind: PART_KIND_NAMES.iter().find(|k| **k == s.kind).copied().unwrap_or("cloth"),
+                pos_cm: (lo..hi).map(|v| [f(v * 12), f(v * 12 + 4), f(v * 12 + 8)]).collect(),
+                joints4: (lo..hi).map(|v| [0, 1, 2, 3].map(|k| bone(b8[v * 8 + k]))).collect(),
+                weights4: (lo..hi).map(|v| [0, 1, 2, 3].map(|k| b8[v * 8 + 4 + k] as f32 / 255.0)).collect(),
+            });
+            let mut textures = HashMap::new();
+            for (role, name) in &s.textures {
+                let file = own_mesh.join("Textures").join(name);
+                if file.is_file() {
+                    textures.insert(role.clone(), stage_dds(&file)?);
+                }
+            }
+            sections_meta.push(SectionDef {
+                section: sections_meta.len(),
+                first_index: index_offset,
+                vertex_count: hi - lo,
+                ue4_base_index: None,
+                ue4_bone_map: Vec::new(),
+                textures,
+                ..s.clone()
+            });
+            vertex_offset += (hi - lo) as u32;
+            index_offset += s.index_count;
+        }
+    }
+
     let clouds: Vec<PrimCloud<'_>> = owned_clouds
         .iter()
         .map(|c| PrimCloud {
@@ -3304,36 +3463,7 @@ pub fn import_host_from_wwmi_mod(
     display_name_in: Option<&str>,
     skeletons_write_dir: &Path,
 ) -> Result<serde_json::Value> {
-    let mut _tmp_guard = TempDirGuard(None);
-    let is_zip = mod_source.is_file()
-        && mod_source
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|e| e.eq_ignore_ascii_case("zip"))
-            .unwrap_or(false);
-    let mod_root = if is_zip {
-        let tmp = std::env::temp_dir().join(format!(
-            "wwai_host_mod_{}_{}",
-            std::process::id(),
-            slugify(
-                mod_source
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("host")
-            )
-        ));
-        if tmp.exists() {
-            let _ = fs::remove_dir_all(&tmp);
-        }
-        fs::create_dir_all(&tmp)?;
-        safe_extract(mod_source, &tmp)?;
-        _tmp_guard = TempDirGuard(Some(tmp.clone()));
-        tmp
-    } else if mod_source.is_dir() {
-        mod_source.to_path_buf()
-    } else {
-        bail!("找不到 WWMI 外觀資料夾或壓縮包：{}", mod_source.display());
-    };
+    let (mod_root, _tmp_guard) = open_mod(mod_source)?;
 
     let parsed = parse_wwmi_mod_folder(&mod_root, None)?;
     if parsed.draws.is_empty() {

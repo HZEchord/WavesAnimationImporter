@@ -931,20 +931,17 @@ endif
             "Index.buf",
             "Position.buf",
             "Vector.buf",
-            "Texcoord.buf",
-            "Color.buf",
         ] {
             fs::copy(mesh_dir.join(buf_name), mod_dir.join("Meshes").join(buf_name))?;
         }
+        copy_vertex_colors(skeleton, mesh_dir, &mod_dir.join("Meshes").join("Color.buf"))?;
+        copy_texcoords(mesh_dir, &mod_dir.join("Meshes").join("Texcoord.buf"))?;
         let blend_src = if blend_stride == 8 {
             "Blend8.buf"
         } else {
             "Blend16.buf"
         };
-        fs::copy(
-            mesh_dir.join(blend_src),
-            mod_dir.join("Meshes").join("Blend.buf"),
-        )?;
+        copy_blend(skeleton, mesh_dir, blend_src, &mod_dir.join("Meshes").join("Blend.buf"))?;
 
         let m_count = face_morph::morph_vertex_count(Some(mesh_dir));
         let mut head_text = mod_ini_head(
@@ -1103,13 +1100,30 @@ dispatch = {dispatch_groups}, 1, 1\n"
         }
         for (si, shash) in skip_hashes.iter().enumerate() {
             ini_parts.push(format!(
-                "[TextureOverride_SkipHostAttachment{si}]\nhash = {shash}\nif $body_anim_enabled == 1\n    handling = skip\nendif\n\n"
+                "[TextureOverride_SkipHostAttachment{si}]\nhash = {shash}\nif $body_anim_enabled == 1 || $host_vis >= 2 || $hide_host == 1\n    handling = skip\nendif\n\n"
             ));
         }
 
         for hsec in &host.sections {
             let hs = hsec.section;
             let prims = &routed[&hs];
+            // An imported look cannot follow the game's own motion. With "keep the game's own
+            // motion" the original character therefore stays on screen, the spawned characters
+            // are drawn right away, and F7 swaps in the imported look.
+            let native_block = if host_anim_enabled {
+                String::new()
+            } else {
+                format!(
+                    "; @PARTNERS_FULL {hs}\n\
+if $body_anim_enabled == 0\n\
+    if $host_vis >= {} || $hide_host == 1\n\
+        handling = skip\n\
+    endif\n\
+; @ALTERNATE_SKIP\n\
+endif\n",
+                    host_vis_limit_for_kind(&hsec.kind)
+                )
+            };
             if prims.is_empty() {
                 ini_parts.push(format!(
                     "; Host Section {hs}: {} (hidden)\n\
@@ -1118,11 +1132,15 @@ hash = {host_vb0}\n\
 match_first_index = {}\n\
 match_index_count = {}\n\
 match_priority = -1\n\
+{native_block}\
 if $body_anim_enabled == 1\n\
     handling = skip\n\
-; @PARTNERS_FULL {hs}\n\
+{}\
 endif\n\n",
-                    hsec.material, hsec.first_index, hsec.index_count
+                    hsec.material,
+                    hsec.first_index,
+                    hsec.index_count,
+                    if host_anim_enabled { format!("; @PARTNERS_FULL {hs}\n") } else { String::new() }
                 ));
                 continue;
             }
@@ -1133,7 +1151,7 @@ endif\n\n",
                 format!("hash = {host_vb0}"),
                 format!("match_first_index = {}", hsec.first_index),
                 format!("match_index_count = {}", hsec.index_count),
-                "match_priority = -1".to_string(),
+                format!("match_priority = -1\n{}", native_block.trim_end()).trim_end().to_string(),
                 "if $body_anim_enabled == 1".to_string(),
                 "    handling = skip".to_string(),
                 "    run = SnapshotInitialTextures".to_string(),
@@ -1172,7 +1190,9 @@ endif\n\n",
                 lines.push("    endif".to_string());
             }
             lines.push("; @PRIMARY_END".to_string());
-            lines.push(format!("; @PARTNERS_INNER {hs}"));
+            if host_anim_enabled {
+                lines.push(format!("; @PARTNERS_INNER {hs}"));
+            }
             lines.push("    run = CommandList_CleanupCustomMesh".to_string());
             lines.push("endif\n\n".to_string());
             ini_parts.push(lines.join("\n"));
@@ -1366,9 +1386,199 @@ $anim_start = time
     if !host_anim_enabled {
         ini = ini.replace("global $body_anim_enabled = 1", "global $body_anim_enabled = 0");
     }
-    let full_ini = format!("{ini}\n{extra}");
+    let full_ini = format!("{STAGE_FORMAT_PREFIX}{STAGE_FORMAT}\n{ini}\n{extra}");
     write_atomic(&mod_dir.join("mod.ini"), full_ini.as_bytes())?;
     Ok(baked_meta)
+}
+
+/// Red, green and blue that Blender gives to geometry without vertex colours. Parts that a mod
+/// author added (bodies under removed clothes, mostly) often still have it. No game model uses
+/// it, and the game reads outline width and shading from these values.
+const UNPAINTED: [u8; 3] = [255, 128, 128];
+/// Colour of ordinary skin and clothes in the game's models.
+const PLAIN_COLOR: [u8; 4] = [0, 90, 0, 255];
+
+/// Gives unpainted vertices the typical colour of the painted ones in the same part.
+fn repair_vertex_colors(colors: &mut [u8], indices: &[u32], sections: &[SectionDef]) -> usize {
+    let mut repaired = 0;
+    for sec in sections {
+        let end = (sec.first_index + sec.index_count).min(indices.len());
+        let mut verts: Vec<usize> = indices[sec.first_index.min(end)..end]
+            .iter()
+            .map(|&v| v as usize)
+            .filter(|&v| v * 4 + 4 <= colors.len())
+            .collect();
+        verts.sort_unstable();
+        verts.dedup();
+        let (bare, painted): (Vec<usize>, Vec<usize>) =
+            verts.into_iter().partition(|&v| colors[v * 4..v * 4 + 3] == UNPAINTED);
+        if bare.is_empty() {
+            continue;
+        }
+        let mut fill = PLAIN_COLOR;
+        if !painted.is_empty() {
+            for (c, f) in fill.iter_mut().enumerate() {
+                let mut vals: Vec<u8> = painted.iter().map(|&v| colors[v * 4 + c]).collect();
+                vals.sort_unstable();
+                *f = vals[vals.len() / 2];
+            }
+        }
+        for &v in &bare {
+            colors[v * 4..v * 4 + 4].copy_from_slice(&fill);
+        }
+        repaired += bare.len();
+    }
+    repaired
+}
+
+/// Copies Color.buf into the stage. The repair happens here rather than while importing, so
+/// characters that were imported earlier only have to be applied again.
+pub(crate) fn copy_vertex_colors(skeleton: &Skeleton, mesh_dir: &Path, dst: &Path) -> Result<()> {
+    let mut colors = fs::read(mesh_dir.join("Color.buf"))?;
+    let indices: Vec<u32> = fs::read(mesh_dir.join("Index.buf"))?
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    let repaired = repair_vertex_colors(&mut colors, &indices, &skeleton.sections);
+    if repaired > 0 {
+        crate::diag::info("STAGE", &format!("gave {repaired} unpainted vertices a normal colour"));
+    }
+    write_atomic(dst, &colors)
+}
+
+/// Replaces texture coordinates that are not numbers with 0; returns how many there were.
+/// The values are 16-bit floats, where an exponent of all ones means infinity or NaN.
+fn repair_texcoords(uv: &mut [u8]) -> usize {
+    let mut repaired = 0;
+    for v in uv.chunks_exact_mut(2) {
+        if v[1] & 0x7C == 0x7C {
+            v.copy_from_slice(&[0, 0]);
+            repaired += 1;
+        }
+    }
+    repaired
+}
+
+/// Copies Texcoord.buf into the stage. Geometry that a mod author added can have NaN in the
+/// second UV set (the outline direction, where 0 means "along the normal"). The male Rover's
+/// shaders drop every triangle that touches such a vertex, so the whole body vanishes.
+pub(crate) fn copy_texcoords(mesh_dir: &Path, dst: &Path) -> Result<()> {
+    let mut uv = fs::read(mesh_dir.join("Texcoord.buf"))?;
+    let repaired = repair_texcoords(&mut uv);
+    if repaired > 0 {
+        crate::diag::info("STAGE", &format!("replaced {repaired} invalid texture coordinates"));
+    }
+    write_atomic(dst, &uv)
+}
+
+/// How far above and below the ankle joint (cm) an added leg goes over from calf to foot.
+const ANKLE_BLEND_CM: f32 = 3.0;
+
+/// Lets the end of an added leg follow the foot. Authors who put a bare leg into a shoe often
+/// bind all of it to the calf, so its end pokes out of the shoe as soon as the ankle bends.
+/// `added` tells which vertices a mod author added; everything else keeps its weights.
+fn bind_leg_ends_to_feet(
+    blend: &mut [u8],
+    stride: usize,
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    added: &dyn Fn(usize) -> bool,
+    skeleton: &Skeleton,
+) -> usize {
+    let half = stride / 2;
+    let mut done = HashSet::new();
+    let mut changed = 0;
+    for sec in &skeleton.sections {
+        let bones: HashMap<u8, usize> = sec
+            .local_to_skeleton
+            .iter()
+            .filter_map(|(k, &v)| Some((k.parse::<u8>().ok()?, v)))
+            .collect();
+        let feet: Vec<(u8, [f32; 3])> = bones
+            .iter()
+            .filter(|(_, &b)| matches!(skeleton.names[b].as_str(), "Bip001LFoot" | "Bip001RFoot"))
+            .map(|(&l, &b)| (l, [0, 1, 2].map(|r| skeleton.bind[b][r][3] as f32)))
+            .collect();
+        if feet.is_empty() {
+            continue;
+        }
+        let end = (sec.first_index + sec.index_count).min(indices.len());
+        for &v in &indices[sec.first_index.min(end)..end] {
+            let v = v as usize;
+            if v >= positions.len() || (v + 1) * stride > blend.len() || !added(v) || !done.insert(v) {
+                continue;
+            }
+            let p = positions[v];
+            let side = |f: &[f32; 3]| (f[0] - p[0]).hypot(f[1] - p[1]);
+            let Some(&(foot, joint)) = feet.iter().min_by(|a, b| side(&a.1).total_cmp(&side(&b.1))) else {
+                continue;
+            };
+            let t = ((joint[2] + ANKLE_BLEND_CM - p[2]) / (2.0 * ANKLE_BLEND_CM)).clamp(0.0, 1.0);
+            let share = (t * t * (3.0 - 2.0 * t) * 255.0).round() as u8;
+            let (ids, weights) = blend[v * stride..(v + 1) * stride].split_at_mut(half);
+            let only_calf = ids.iter().zip(weights.iter()).filter(|(_, &w)| w > 0).all(|(i, _)| {
+                bones.get(i).is_some_and(|&b| skeleton.names[b].contains("Calf"))
+            });
+            let Some(free) = weights.iter().position(|&w| w == 0) else { continue };
+            if share == 0 || !only_calf || side(&joint) > 12.0 {
+                continue;
+            }
+            let keep = 255 - share as u32;
+            for w in weights.iter_mut() {
+                *w = (*w as u32 * keep / 255) as u8;
+            }
+            let rest = keep - weights.iter().map(|&w| w as u32).sum::<u32>();
+            if let Some(w) = weights.iter_mut().max_by_key(|w| **w) {
+                *w += rest as u8;
+            }
+            // With nothing left for the calf the rounding rest is 0, so this slot is still free.
+            ids[free] = foot;
+            weights[free] = share;
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// Copies the bone weights into the stage.
+pub(crate) fn copy_blend(skeleton: &Skeleton, mesh_dir: &Path, src: &str, dst: &Path) -> Result<()> {
+    let mut blend = fs::read(mesh_dir.join(src))?;
+    let colors = fs::read(mesh_dir.join("Color.buf"))?;
+    let added = |v: usize| colors.get(v * 4..v * 4 + 3).is_some_and(|c| c == UNPAINTED);
+    if (0..colors.len() / 4).any(added) {
+        let floats = |name: &str| -> Result<Vec<[u8; 4]>> {
+            Ok(fs::read(mesh_dir.join(name))?.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect())
+        };
+        let positions: Vec<[f32; 3]> = floats("Position.buf")?
+            .chunks_exact(3)
+            .map(|c| [f32::from_le_bytes(c[0]), f32::from_le_bytes(c[1]), f32::from_le_bytes(c[2])])
+            .collect();
+        let indices: Vec<u32> = floats("Index.buf")?.into_iter().map(u32::from_le_bytes).collect();
+        let stride = blend.len() / positions.len().max(1);
+        if matches!(stride, 8 | 16) {
+            let n = bind_leg_ends_to_feet(&mut blend, stride, &positions, &indices, &added, skeleton);
+            if n > 0 {
+                crate::diag::info("STAGE", &format!("bound {n} leg vertices to the feet"));
+            }
+        }
+    }
+    write_atomic(dst, &blend)
+}
+
+const STAGE_FORMAT_PREFIX: &str = "; WAI STAGE FORMAT ";
+
+/// Raise this whenever the generated stage changes in a way players need: stages in the game
+/// folder keep their old files until they are applied again, so the program then asks for it.
+/// Format 1 is everything up to 1.2.8, which wrote no number.
+pub const STAGE_FORMAT: u32 = 2;
+
+/// The format of a stage in the game folder, read from its mod.ini.
+pub fn stage_format_of(mod_ini: &str) -> u32 {
+    mod_ini
+        .lines()
+        .take(5)
+        .find_map(|l| l.strip_prefix(STAGE_FORMAT_PREFIX)?.trim().parse().ok())
+        .unwrap_or(1)
 }
 
 #[cfg(test)]
@@ -1377,6 +1587,64 @@ mod marker_tests {
 
     /// WWMI mods all tag the game's bone buffer with this value. 3DMigoto keeps only one tag per
     /// buffer, so any other value makes this stage or the other mods lose their skeleton.
+    #[test]
+    fn added_geometry_gets_the_colour_of_its_part() {
+        let sec = |first_index: usize, index_count: usize| -> SectionDef {
+            serde_json::from_value(serde_json::json!({
+                "section": 0, "material": "m", "first_index": first_index,
+                "index_count": index_count, "local_to_skeleton": {}
+            }))
+            .unwrap()
+        };
+        let mut c = vec![
+            0, 70, 0, 255, 0, 80, 0, 255, 0, 90, 0, 250, // painted
+            255, 128, 128, 102, 255, 128, 128, 128, // added, same part
+            255, 128, 128, 255, // a part with nothing painted
+            255, 0, 0, 255, // a face colour that only looks similar
+        ];
+        let n = repair_vertex_colors(&mut c, &[0, 1, 2, 2, 3, 4, 5, 5, 5, 6, 6, 6], &[sec(0, 6), sec(6, 3), sec(9, 3)]);
+        assert_eq!(n, 3);
+        assert_eq!(c[..12], [0, 70, 0, 255, 0, 80, 0, 255, 0, 90, 0, 250]);
+        assert_eq!(c[12..20], [0, 80, 0, 255, 0, 80, 0, 255]);
+        assert_eq!(c[20..24], PLAIN_COLOR);
+        assert_eq!(c[24..], [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn invalid_texture_coordinates_become_zero() {
+        // 1.0, -0.5, NaN as written by the exporter, infinity, the largest valid value
+        let mut uv = [0x00, 0x3C, 0x00, 0xB8, 0xFF, 0xFF, 0x00, 0x7C, 0xFF, 0x7B];
+        assert_eq!(repair_texcoords(&mut uv), 2);
+        assert_eq!(uv, [0x00, 0x3C, 0x00, 0xB8, 0, 0, 0, 0, 0xFF, 0x7B]);
+    }
+
+    #[test]
+    fn added_leg_ends_follow_the_foot() {
+        let mut sk = crate::skeleton::Skeleton::load_builtin("rover_male").unwrap();
+        let bone = |n: &str| sk.names.iter().position(|x| x == n).unwrap();
+        let (calf, foot) = (bone("Bip001LCalf"), bone("Bip001LFoot"));
+        let j: [f32; 3] = [0, 1, 2].map(|r| sk.bind[foot][r][3] as f32);
+        let mut sec = sk.sections[0].clone();
+        (sec.first_index, sec.index_count) = (0, 6);
+        sec.local_to_skeleton = [("0".to_string(), calf), ("1".to_string(), foot)].into();
+        sk.sections = vec![sec];
+        let at = |dz: f32| [j[0], j[1], j[2] + dz];
+        // high on the calf, at the joint, inside the shoe, the same but not added by the author,
+        // already on the foot, and another leg end
+        let pos = [at(10.0), at(0.0), at(-5.0), at(-5.0), at(-5.0), at(-9.0)];
+        let mut b = Vec::new();
+        for v in 0..6u8 {
+            b.extend([(v == 4) as u8, 0, 0, 0, 255, 0, 0, 0]);
+        }
+        let old = b.clone();
+        assert_eq!(bind_leg_ends_to_feet(&mut b, 8, &pos, &[0, 1, 2, 3, 4, 5], &|v| v != 3, &sk), 3);
+        assert_eq!(b[..8], old[..8]);
+        assert_eq!(b[24..40], old[24..40]);
+        assert_eq!(b[8..16], [0, 1, 0, 0, 127, 128, 0, 0]);
+        assert_eq!(b[16..24], [0, 1, 0, 0, 0, 255, 0, 0]);
+        assert!(b.chunks_exact(8).all(|c| c[4..].iter().map(|&w| w as u32).sum::<u32>() == 255));
+    }
+
     #[test]
     fn bone_buffer_marker_is_the_one_every_wwmi_mod_uses() {
         let source = include_str!("bake.rs").split("mod marker_tests").next().unwrap();
