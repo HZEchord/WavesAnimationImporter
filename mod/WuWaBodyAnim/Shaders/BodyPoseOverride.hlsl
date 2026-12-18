@@ -26,6 +26,10 @@ Texture1D<float4> IniParams : register(t120);
 #define PlaceOffsetY        IniParams[2].y
 #define PlaceOffsetZ        IniParams[2].z
 #define PlaceYawDeg         IniParams[2].w
+#define LiveAttachX         IniParams[3].x
+#define LiveAttachY         IniParams[3].y
+#define LiveAttachZ         IniParams[3].z
+#define LiveAttachYawCode   IniParams[3].w
 
 #define MAX_ENTRIES 341
 #define MAX_BONES   341
@@ -93,6 +97,27 @@ PoseEntry LoadEntry(uint i, uint count)
         e.row1 = float4(r1, pm.y - dot(r1, a.pivot.xyz));
         e.row2 = float4(r2, pm.z - dot(r2, a.pivot.xyz));
         e.weight = lerp(a.weight, b.weight, t);
+    }
+    return e;
+}
+
+PoseEntry LoadRawConstEntry(uint i, uint count)
+{
+    uint frames = max(AnimFrameCount, 1u);
+    PoseEntry e = PoseEntries[i];
+    if (frames > 1u)
+    {
+        float pos = max(AnimFramePos, 0.0f);
+        pos = AnimLoop ? fmod(pos, (float)frames) : min(pos, (float)(frames - 1u));
+        uint f0 = min((uint)pos, frames - 1u);
+        uint f1 = AnimLoop ? ((f0 + 1u) % frames) : min(f0 + 1u, frames - 1u);
+        float t = saturate(pos - (float)f0);
+        PoseEntry a = PoseEntries[f0 * count + i];
+        PoseEntry b = PoseEntries[f1 * count + i];
+        e = a;
+        e.row0 = lerp(a.row0, b.row0, t);
+        e.row1 = lerp(a.row1, b.row1, t);
+        e.row2 = lerp(a.row2, b.row2, t);
     }
     return e;
 }
@@ -218,6 +243,56 @@ void main(uint3 groupThreadId : SV_GroupThreadID)
                     MulAffine(i0, i1, i2, er0, er1, er2, a0, a1, a2);
                     MulAffine(k.row0, k.row1, k.row2, a0, a1, a2, b0, b1, b2);
                     MulAffine(b0, b1, b2, o0, o1, o2, t0, t1, t2);
+                }
+            }
+            else if (e.mode == 8 && LiveAttachYawCode > 5000.0f && e.anchor_index < count)
+            {
+                PoseEntry ta = LoadRawConstEntry(e.anchor_index, count);
+                float eFlag = ta.row0.w;
+                float shaftLen = ta.row1.w;
+                if (eFlag > 0.1f && shaftLen > 1.0f)
+                {
+                    float yawRad = (LiveAttachYawCode - 10000.0f) * 0.01745329252f;
+                    float sy = sin(yawRad);
+                    float cy = cos(yawRad);
+                    float3 unp = ta.row2.xyz;
+                    float3 liveTgt = float3(
+                        cy * unp.x - sy * unp.y + LiveAttachX,
+                        sy * unp.x + cy * unp.y + LiveAttachY,
+                        unp.z + LiveAttachZ
+                    );
+                    float3 baseW = ta.row1.xyz;
+                    float3 vOld = ta.row0.xyz - baseW;
+                    float3 vNew = liveTgt - baseW;
+                    float lenOld = length(vOld);
+                    float lenNew = length(vNew);
+                    float maxReach = max(shaftLen * 1.70f, 28.0f);
+                    if (lenOld > 0.5f && lenNew > 0.5f && lenNew <= maxReach + 8.0f)
+                    {
+                        float reachFade = 1.0f - smoothstep(maxReach, maxReach + 8.0f, lenNew);
+                        float3 u0 = vOld / lenOld;
+                        float3 u1 = vNew / lenNew;
+                        float3 cr = cross(u0, u1);
+                        float sLen = length(cr);
+                        float cDot = clamp(dot(u0, u1), -1.0f, 1.0f);
+                        float ang = min(atan2(sLen, cDot), 1.134464f) * reachFade;
+                        if (sLen > 1e-5f && ang > 1e-5f)
+                        {
+                            float3 ax = cr / sLen;
+                            float sa = sin(ang);
+                            float ca = cos(ang);
+                            float omc = 1.0f - ca;
+                            float3 dr0 = float3(ca + ax.x * ax.x * omc, ax.x * ax.y * omc - ax.z * sa, ax.x * ax.z * omc + ax.y * sa);
+                            float3 dr1 = float3(ax.y * ax.x * omc + ax.z * sa, ca + ax.y * ax.y * omc, ax.y * ax.z * omc - ax.x * sa);
+                            float3 dr2 = float3(ax.z * ax.x * omc - ax.y * sa, ax.z * ax.y * omc + ax.x * sa, ca + ax.z * ax.z * omc);
+                            float4 dm0 = float4(dr0, baseW.x - dot(dr0, baseW));
+                            float4 dm1 = float4(dr1, baseW.y - dot(dr1, baseW));
+                            float4 dm2 = float4(dr2, baseW.z - dot(dr2, baseW));
+                            float4 nt0, nt1, nt2;
+                            MulAffine(dm0, dm1, dm2, t0, t1, t2, nt0, nt1, nt2);
+                            t0 = nt0; t1 = nt1; t2 = nt2;
+                        }
+                    }
                 }
             }
             else if (e.mode == 1 && e.anchor_index < MAX_ANCHOR_SLOTS)

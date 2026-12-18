@@ -2,8 +2,8 @@
 // FaceMorphOverride.hlsl - 稀疏臉部表情／口型／眼神 MorphTarget Compute Shader (cs_5_0)
 //   t101 = BasePositions (Buffer<float>, 原始靜態 Position.buf, 每頂點 3 個 float)
 //   t102 = MorphVertIndices (Buffer<uint>, 受表情影響的 M 個臉部／眼球頂點編號)
-//   t103 = MorphDeltas (Buffer<float4>, M * 16 筆位移差 [dx, dy, dz, 0])
-//   t104 = MorphWeights (Buffer<float4>, 每幀 4 個 float4 = 16 個表情通道權重)
+//   t103 = MorphDeltas (Buffer<float4>, M * 16 筆位移差 [dx, dy, dz, body_delta_component])
+//   t104 = MorphWeights (Buffer<float4>, 每幀 5 個 float4 = 16 個表情通道 + 4 個身體局部形變通道)
 //   u0   = OutPositions (RWBuffer<float>, 覆寫後的 Position 工作緩衝區)
 //   IniParams[2]: x=expr_blend, y=expr_smile, z=expr_eye, w=expr_mouth
 //   IniParams[3]: x=expr_brow,  y=expr_gaze,  z=climax_set (0=off,1..3), w=climax_raw
@@ -36,10 +36,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
     uint f1 = AnimLoop ? ((f0 + 1u) % frames) : min(f0 + 1u, frames - 1u);
     float t = saturate(pos - (float)f0);
 
-    float4 w0 = lerp(MorphWeights[f0 * 4u + 0u], MorphWeights[f1 * 4u + 0u], t);
-    float4 w1 = lerp(MorphWeights[f0 * 4u + 1u], MorphWeights[f1 * 4u + 1u], t);
-    float4 w2 = lerp(MorphWeights[f0 * 4u + 2u], MorphWeights[f1 * 4u + 2u], t);
-    float4 w3 = lerp(MorphWeights[f0 * 4u + 3u], MorphWeights[f1 * 4u + 3u], t);
+    float4 w0 = lerp(MorphWeights[f0 * 5u + 0u], MorphWeights[f1 * 5u + 0u], t);
+    float4 w1 = lerp(MorphWeights[f0 * 5u + 1u], MorphWeights[f1 * 5u + 1u], t);
+    float4 w2 = lerp(MorphWeights[f0 * 5u + 2u], MorphWeights[f1 * 5u + 2u], t);
+    float4 w3 = lerp(MorphWeights[f0 * 5u + 3u], MorphWeights[f1 * 5u + 3u], t);
+    float4 w4 = lerp(MorphWeights[f0 * 5u + 4u], MorphWeights[f1 * 5u + 4u], t);
 
     // Priority: Mouth Attachment (w0.x='A', w1.x='O') > Climax/Preset > Game/Base
     float orig_a = w0.x;
@@ -112,7 +113,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
         w2 = lerp(w2, ov2, expr_blend);
         w3 = lerp(w3, ov3, expr_blend);
 
-        if (orig_a > 0.12f || orig_o > 0.12f)
+        if (orig_a > 0.02f || orig_o > 0.02f)
         {
             w0.x = max(w0.x, orig_a);
             w1.x = max(w1.x, orig_o);
@@ -137,6 +138,16 @@ void main(uint3 dtid : SV_DispatchThreadID)
     delta += MorphDeltas[base_d + 13u].xyz * w3.y;
     delta += MorphDeltas[base_d + 14u].xyz * w3.z;
     delta += MorphDeltas[base_d + 15u].xyz * w3.w;
+
+    float v_spread = clamp(w4.x, 0.0f, 1.15f);
+    if (v_spread > 0.001f)
+    {
+        delta += float3(
+            MorphDeltas[base_d + 0u].w,
+            MorphDeltas[base_d + 1u].w,
+            MorphDeltas[base_d + 2u].w
+        ) * v_spread;
+    }
 
     uint v = MorphVertIndices[idx] * 3u;
     OutPositions[v + 0u] = BasePositions[v + 0u] + delta.x;

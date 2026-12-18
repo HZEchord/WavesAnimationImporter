@@ -5,7 +5,7 @@
 //! game while it draws. Guessing it from the picture goes wrong easily (effect masks look like
 //! type masks, several parts share one atlas), so the original materials are read instead.
 
-use crate::fmodel_char::decode_dds_rgba8;
+use crate::fmodel_char::{classify_primitive, decode_dds_rgba8};
 use crate::pak_reader::{
     discover_store_characters, export_texture_to_dds, material_texture_usage, parse_skeletal_mesh,
     AssetStore, KuroPakStore, PakCharacterCandidate, ParsedMaterial, CHARACTER_PREFIX,
@@ -249,6 +249,13 @@ pub struct GameTexture {
 pub struct GameTextures {
     pub textures: Vec<GameTexture>,
     pub roles: HashMap<(usize, String), usize>,
+    /// Outline-only (`_LD`) textures that do not occupy a surface role; used to recognize near-copy
+    /// `_LD` mod textures so they never masquerade as `diffuse` without competing for slots.
+    pub outline_only: HashSet<usize>,
+    /// Material kind (`face`, `eye`, `up`, `down`, `hair`, `bangs`, ...) of each game part.
+    pub part_kinds: HashMap<usize, String>,
+    /// Parts whose 3D triangle count was altered by the mod (requiring custom UV textures).
+    pub modified_parts: BTreeSet<usize>,
 }
 
 impl GameTextures {
@@ -282,18 +289,27 @@ impl GameTextures {
             .filter(|s| !s.disabled && s.num_vertices > 0 && s.index_count > 0);
         for (part, sec) in drawn.enumerate() {
             let Some(mat) = mesh.materials.get(sec.mat_idx) else { continue };
+            out.part_kinds
+                .insert(part, classify_primitive(&mat.name, 0).to_string());
             let mat = ParsedMaterial { name: mat.name.clone(), package: mat.package.clone() };
             let (roles, all) = material_texture_usage(store, &model_dir, &mat, progress)?;
             for vfs in all {
                 let t = add(&mut out, &vfs);
                 out.textures[t].parts.insert(part);
             }
+            let diff_vfs = roles.get("diffuse").cloned();
             for (role, vfs) in roles {
                 let t = add(&mut out, &vfs);
                 if role != "outline_diffuse" {
                     out.textures[t].parts.insert(part);
                     out.roles.insert((part, role), t);
+                } else if diff_vfs.as_deref() != Some(vfs.as_str()) {
+                    out.textures[t].parts.insert(part);
+                    out.outline_only.insert(t);
                 }
+            }
+            for &t in out.roles.values() {
+                out.outline_only.remove(&t);
             }
         }
         // Other looks of the same model, so they are recognised instead of mistaken.
@@ -340,6 +356,8 @@ pub struct ModTexture {
     pub thumbs: Vec<Thumb>,
     /// Slot guessed from the picture, per part kind it may be used on.
     pub looks_like: HashSet<String>,
+    /// Explicit part-kind hints from unambiguous filenames (e.g. `eyes.dds` -> `eye`) when `parts` is empty.
+    pub kind_hints: HashSet<String>,
     pub small: bool,
     /// Nothing in the mod tells which part this picture is for, so it must not fill a gap.
     pub unplaced: bool,
@@ -374,7 +392,10 @@ fn identify(game: &GameTextures, tex: &ModTexture) -> Vec<usize> {
 
 fn looks_compatible(tex: &ModTexture, role: &str) -> bool {
     tex.looks_like.contains(role)
-        || (role == "normal" && tex.thumbs.iter().any(Thumb::could_be_normal_map))
+        || (role == "normal"
+            && !tex.looks_like.contains("id_mask")
+            && !tex.looks_like.contains("type_mask")
+            && tex.thumbs.iter().any(Thumb::could_be_normal_map))
         || (role == "diffuse" && tex.looks_like.contains("shared"))
         // Masks are easily confused with one another, colour and normal maps are not.
         || (matches!(role, "type_mask" | "id_mask" | "region_id" | "hair_mask")
@@ -395,6 +416,41 @@ pub fn plan_textures(
         let same = identify(game, t);
         if !same.is_empty() {
             plan.identity.insert(i, same);
+        } else if !game.outline_only.is_empty() && !t.thumbs.is_empty() {
+            // A lightly recompressed or barely touched `_LD` outline picture can sit just above
+            // `SAME_PICTURE` (0.7) while still being ~70 units away from `_D`; exclude it from
+            // surface slots without adding an `outline_diffuse` role that could steal `_D`.
+            let best_ld = game
+                .outline_only
+                .iter()
+                .filter_map(|&gi| {
+                    let g = &game.textures[gi];
+                    if !t.parts.is_empty() && !g.parts.is_empty() && t.parts.is_disjoint(&g.parts) {
+                        return None;
+                    }
+                    let gt = g.thumb.as_ref()?;
+                    let d = t.thumbs.iter().map(|x| x.distance(gt)).min_by(f32::total_cmp)?;
+                    Some((d, gi))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((d_ld, gi_ld)) = best_ld {
+                if d_ld <= 4.0 {
+                    let best_non_ld = game
+                        .textures
+                        .iter()
+                        .enumerate()
+                        .filter(|(gi, _)| !game.outline_only.contains(gi))
+                        .filter_map(|(_, g)| {
+                            let gt = g.thumb.as_ref()?;
+                            t.thumbs.iter().map(|x| x.distance(gt)).min_by(f32::total_cmp)
+                        })
+                        .min_by(f32::total_cmp)
+                        .unwrap_or(255.0);
+                    if d_ld + 10.0 < best_non_ld {
+                        plan.identity.insert(i, vec![gi_ld]);
+                    }
+                }
+            }
         }
     }
     let mut roles: Vec<(&(usize, String), &usize)> = game.roles.iter().collect();
@@ -426,7 +482,9 @@ pub fn plan_textures(
         .collect();
     let mut options: Vec<(f32, usize, usize)> = Vec::new(); // cost, game texture, mod texture
     for (gi, g) in game.textures.iter().enumerate() {
-        if filled.contains(&gi) {
+        // All characters share the picture that shapes the shadow on the face. Mods leave it
+        // alone, so anything put there by elimination only blotches the face.
+        if filled.contains(&gi) || g.name.to_ascii_lowercase().contains("face_sdf") {
             continue;
         }
         let used: Vec<&(usize, String)> = roles
@@ -443,9 +501,16 @@ pub fn plan_textures(
             if !t.parts.is_empty() && t.parts.is_disjoint(&want) {
                 continue;
             }
+            if t.parts.is_empty() && !t.kind_hints.is_empty() && !game.part_kinds.is_empty() {
+                let want_kinds: Vec<&String> =
+                    want.iter().filter_map(|p| game.part_kinds.get(p)).collect();
+                if !want_kinds.is_empty() && !want_kinds.iter().any(|k| t.kind_hints.contains(*k)) {
+                    continue;
+                }
+            }
             let extra = if t.parts.is_empty() { 2 } else { t.parts.difference(&want).count() };
             let missing = if t.parts.is_empty() { 0 } else { want.difference(&t.parts).count() };
-            let picture = match &g.thumb {
+            let raw_picture = match &g.thumb {
                 Some(gt) => t
                     .thumbs
                     .iter()
@@ -453,6 +518,21 @@ pub fn plan_textures(
                     .min_by(f32::total_cmp)
                     .unwrap_or(60.0),
                 None => 60.0,
+            };
+            // Unplaced textures (no `Components-X` prefix) on custom-geometry replacement mods
+            // often belong to a completely different outfit palette than the original character,
+            // whereas unchanged-geometry parts keep their original UVs unless specifically hinted.
+            let picture = if t.parts.is_empty()
+                && t.kind_hints.is_empty()
+                && !game.modified_parts.is_empty()
+            {
+                if want.iter().any(|p| game.modified_parts.contains(p)) {
+                    raw_picture.min(30.0)
+                } else {
+                    raw_picture + 65.0
+                }
+            } else {
+                raw_picture
             };
             let guess = if t.looks_like.contains(role) { 0.0 } else { 25.0 };
             let size = if t.small { 25.0 } else { 0.0 };
@@ -544,6 +624,8 @@ mod tests {
                 .into_iter()
                 .map(|((p, r), t)| ((p, r.to_string()), t))
                 .collect(),
+            outline_only: HashSet::new(),
+            ..Default::default()
         };
         let m = |parts: &[usize], v, looks: &str| ModTexture {
             parts: parts.iter().copied().collect(),
@@ -551,6 +633,7 @@ mod tests {
             looks_like: HashSet::from([looks.to_string()]),
             small: false,
             unplaced: false,
+            ..Default::default()
         };
         let mods = [
             m(&[0, 1], 10, "diffuse"),  // Cloth_D, listed for both parts
@@ -571,5 +654,62 @@ mod tests {
         stray.unplaced = true;
         let plan = plan_textures(&game, &[stray], &BTreeSet::from([0, 1]));
         assert!(plan.slots.is_empty());
+
+        // the shared face shadow is never guessed, not even when a leftover picture could fit
+        let mask = |name: &str| GameTextures {
+            textures: vec![tex(name, &[0], 90)],
+            roles: HashMap::from([((0, "hair_mask".to_string()), 0)]),
+            ..Default::default()
+        };
+        let leftover = [m(&[0], 70, "hair_mask")];
+        let slots = |g: &GameTextures| plan_textures(g, &leftover, &BTreeSet::from([0])).slots.len();
+        assert_eq!((slots(&mask("Hair_HM")), slots(&mask("T_FemaleMFace_SDF"))), (1, 0));
+
+        // A lightly recompressed `_LD` outline picture (dist=2 to Up_LD, dist=82 to Up_D) must not
+        // steal `diffuse` from a multi-part edited atlas, nor steal an edited diffuse into an `_LD` slot.
+        let game_ld = GameTextures {
+            textures: vec![tex("Up_D", &[1], 90), tex("Up_LD", &[1], 170)],
+            roles: HashMap::from([((1, "diffuse".to_string()), 0)]),
+            outline_only: HashSet::from([1]),
+            ..Default::default()
+        };
+        let mods_ld = [
+            m(&[1], 172, "diffuse"),        // near-copy of Up_LD
+            m(&[0, 1, 2], 40, "diffuse"),   // heavily edited multi-part Up_D atlas
+        ];
+        let plan_ld = plan_textures(&game_ld, &mods_ld, &BTreeSet::from([1]));
+        assert_eq!(plan_ld.slots.get(&(1, "diffuse".to_string())), Some(&1));
+
+        // Custom-geometry replacement mod with unplaced filenames (`A.dds`, `eyes.dds`):
+        // `A.dds` (bright white habit, closer in brightness to pale `Face_D` than dark `Up_D`)
+        // must bind to the modified-geometry `Up` part (part 3) rather than unmodified `Face` (part 2).
+        let game_custom = GameTextures {
+            textures: vec![
+                tex("Face_D", &[2], 210),
+                tex("Up_D", &[3], 45),
+                tex("Eye_D", &[5], 80),
+            ],
+            roles: HashMap::from([
+                ((2, "diffuse".to_string()), 0),
+                ((3, "diffuse".to_string()), 1),
+                ((5, "diffuse".to_string()), 2),
+            ]),
+            part_kinds: HashMap::from([
+                (2, "face".to_string()),
+                (3, "up".to_string()),
+                (5, "eye".to_string()),
+            ]),
+            modified_parts: BTreeSet::from([3]),
+            ..Default::default()
+        };
+        let mut a_dds = m(&[], 195, "diffuse");
+        let mut eyes_dds = m(&[], 75, "diffuse");
+        eyes_dds.kind_hints.insert("eye".to_string());
+        let plan_custom =
+            plan_textures(&game_custom, &[a_dds.clone(), eyes_dds], &BTreeSet::from([2, 3, 5]));
+        assert_eq!(plan_custom.slots.get(&(3, "diffuse".to_string())), Some(&0));
+        assert_eq!(plan_custom.slots.get(&(5, "diffuse".to_string())), Some(&1));
+        assert_eq!(plan_custom.slots.get(&(2, "diffuse".to_string())), None);
+        let _ = &mut a_dds;
     }
 }

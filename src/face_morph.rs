@@ -1,6 +1,15 @@
-use crate::skeleton::Clip;
+use crate::bake::write_atomic;
+use crate::math::{mat4_trans, vec3_norm, vec3_sub, Vec3};
+use crate::physics;
+use crate::skeleton::{Clip, Skeleton};
+use anyhow::Result;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
+use std::fs;
 use std::path::Path;
+
+pub const GPU_MORPH_FLOATS: usize = 20;
+pub const PELVIC_SPREAD_CHANNEL: &str = "V_Spread";
 
 pub const MORPH_CHANNELS: [&str; 16] = [
     "A",
@@ -196,6 +205,342 @@ pub fn build_morph_weights(
     }
 
     weights
+}
+
+pub fn build_gpu_morph_weights(
+    clip: &Clip,
+    frame_count: usize,
+    fps: f64,
+    auto_blink: bool,
+    gaze_yaw_deg: Option<&[f32]>,
+    gentle_smile: f32,
+) -> Vec<[f32; GPU_MORPH_FLOATS]> {
+    let base = build_morph_weights(clip, frame_count, fps, auto_blink, gaze_yaw_deg, gentle_smile);
+    let f_cnt = base.len();
+    let mut out = vec![[0.0_f32; GPU_MORPH_FLOATS]; f_cnt];
+    for (f, row) in base.into_iter().enumerate() {
+        out[f][..NUM_CHANNELS].copy_from_slice(&row);
+    }
+    if let Some(seq) = clip.morphs.get(PELVIC_SPREAD_CHANNEL) {
+        if seq.len() == f_cnt {
+            for (f, &v) in seq.iter().enumerate() {
+                out[f][16] = v.clamp(0.0, 1.15);
+            }
+        } else if !seq.is_empty() {
+            let last = (seq.len() - 1) as f64;
+            for f in 0..f_cnt {
+                let x = if f_cnt > 1 {
+                    (f as f64) * last / ((f_cnt - 1) as f64)
+                } else {
+                    0.0
+                };
+                let lo = (x.floor() as usize).min(seq.len() - 1);
+                let hi = (lo + 1).min(seq.len() - 1);
+                let frac = (x - lo as f64) as f32;
+                let v = seq[lo] * (1.0 - frac) + seq[hi] * frac;
+                out[f][16] = v.clamp(0.0, 1.15);
+            }
+        }
+    }
+    out
+}
+
+pub fn is_female_skeleton_for_pelvic_morph(sk: &Skeleton) -> bool {
+    let id_lc = sk.host_id.to_ascii_lowercase();
+    if sk.names.iter().any(|n| physics::spring_kind(n) == Some("chest")) {
+        return true;
+    }
+    // Exclude known male / mecha rigs if no chest spring bones exist
+    let has_dih = sk.index.contains_key("Bip001DihBase");
+    if has_dih {
+        return false;
+    }
+    let _ = id_lc;
+    false
+}
+
+/// Scale-invariant anatomical vulva/pelvic entrance detector in bind space (`cm`), returning
+/// `(bind_entrance_cm, hip_scale_s)` across all female body heights (`FemaleS`..`FemaleXL`).
+pub fn detect_female_vulva_bind_center(sk: &Skeleton, mesh_dir: &Path) -> Option<(Vec3, f64)> {
+    let &pelvis_idx = sk.index.get("Bip001Pelvis")?;
+    let pos_raw = fs::read(mesh_dir.join("Position.buf")).ok()?;
+    let total_v = pos_raw.len() / 12;
+    if total_v < 64 {
+        return None;
+    }
+    let pv = mat4_trans(&sk.bind[pelvis_idx]);
+    let (hips, hw) = match (sk.index.get("Bip001LThigh"), sk.index.get("Bip001RThigh")) {
+        (Some(&li), Some(&ri)) => {
+            let lt = mat4_trans(&sk.bind[li]);
+            let rt = mat4_trans(&sk.bind[ri]);
+            let h = [
+                0.5 * (lt[0] + rt[0]),
+                0.5 * (lt[1] + rt[1]),
+                0.5 * (lt[2] + rt[2]),
+            ];
+            let w = vec3_norm(vec3_sub(rt, lt)).max(8.0);
+            (h, w)
+        }
+        _ => (pv, 14.0),
+    };
+    let s = (hw / 14.0).clamp(0.65, 1.80);
+
+    let mut zs = Vec::new();
+    let mut ys = Vec::new();
+    for v in 0..total_v {
+        let o = v * 12;
+        let px = f32::from_le_bytes(pos_raw[o..o + 4].try_into().unwrap()) as f64;
+        let py = f32::from_le_bytes(pos_raw[o + 4..o + 8].try_into().unwrap()) as f64;
+        let pz = f32::from_le_bytes(pos_raw[o + 8..o + 12].try_into().unwrap()) as f64;
+        if (px - hips[0]).abs() <= 0.95 * s
+            && (py - hips[1]) >= -2.8 * s
+            && (py - hips[1]) <= 3.5 * s
+            && (pz - hips[2]) >= -9.6 * s
+            && (pz - hips[2]) <= -2.0 * s
+        {
+            zs.push(pz);
+            ys.push(py);
+        }
+    }
+    if zs.len() < 12 {
+        return None;
+    }
+    zs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let z_ent = zs[(zs.len() * 20) / 100];
+    let y_ant = ys[(ys.len() * 72) / 100];
+    Some(([hips[0], y_ant + 0.95 * s, z_ent + 0.45 * s], s))
+}
+
+fn is_core_pelvic_body_bone(sk: &Skeleton, bi: usize) -> bool {
+    let Some(name) = sk.names.get(bi) else {
+        return false;
+    };
+    let lc = name.to_ascii_lowercase();
+    if lc.contains("piao")
+        || lc.contains("skirt")
+        || lc.contains("ribbon")
+        || lc.contains("cloak")
+        || lc.contains("tail")
+        || lc.contains("hair")
+        || lc.contains("prop")
+        || lc.contains("weapon")
+    {
+        return false;
+    }
+    if matches!(
+        name.as_str(),
+        "Bip001" | "Bip001Pelvis" | "Bip001Spine" | "Bip001LThigh" | "Bip001RThigh"
+    ) {
+        return true;
+    }
+    if lc.contains("thigh") || lc.contains("pelvis") || lc.contains("butt") || lc.contains("groin") || lc.contains("pussy") || lc.contains("vag") || lc.contains("labia") {
+        return true;
+    }
+    let p = *sk.parents.get(bi).unwrap_or(&-1);
+    if p >= 0 {
+        if let Some(pname) = sk.names.get(p as usize) {
+            if matches!(
+                pname.as_str(),
+                "Bip001Pelvis" | "Bip001LThigh" | "Bip001RThigh"
+            ) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Writes `MorphIndices.buf` and `MorphDeltas.buf` into the baked mod directory, automatically
+/// augmenting any female character's morph buffers with universal anatomical vulva/labia parting
+/// deltas stored in `.w` of channels `0..3` (zero impact on the 16 facial channels).
+pub fn write_augmented_morph_buffers(
+    sk: &Skeleton,
+    mesh_dir: &Path,
+    dst_indices: &Path,
+    dst_deltas: &Path,
+) -> Result<usize> {
+    let mut indices_u32: Vec<u32> = Vec::new();
+    let mut deltas_f32: Vec<f32> = Vec::new();
+    let mut idx_lookup: HashMap<u32, usize> = HashMap::new();
+
+    if has_morph_buffers(Some(mesh_dir)) {
+        let raw_i = fs::read(mesh_dir.join("MorphIndices.buf"))?;
+        let raw_d = fs::read(mesh_dir.join("MorphDeltas.buf"))?;
+        let m_cnt = raw_i.len() / 4;
+        if raw_d.len() >= m_cnt * NUM_CHANNELS * 16 {
+            indices_u32.reserve(m_cnt + 2048);
+            deltas_f32.reserve((m_cnt + 2048) * NUM_CHANNELS * 4);
+            for i in 0..m_cnt {
+                let vi = u32::from_le_bytes(raw_i[i * 4..i * 4 + 4].try_into().unwrap());
+                idx_lookup.insert(vi, indices_u32.len());
+                indices_u32.push(vi);
+            }
+            for chunk in raw_d[..m_cnt * NUM_CHANNELS * 16].chunks_exact(4) {
+                deltas_f32.push(f32::from_le_bytes(chunk.try_into().unwrap()));
+            }
+        }
+    }
+
+    if is_female_skeleton_for_pelvic_morph(sk) {
+        if let Some((ent, s)) = detect_female_vulva_bind_center(sk, mesh_dir) {
+            if let (Ok(pos_raw), Ok(idx_raw)) = (
+                fs::read(mesh_dir.join("Position.buf")),
+                fs::read(mesh_dir.join("Index.buf")),
+            ) {
+                let total_v = pos_raw.len() / 12;
+                let blend_info = fs::read(mesh_dir.join("Blend16.buf"))
+                    .map(|b| (b, 16usize))
+                    .or_else(|_| fs::read(mesh_dir.join("Blend8.buf")).map(|b| (b, 8usize)))
+                    .ok();
+
+                let core_bones: HashSet<usize> = (0..sk.names.len())
+                    .filter(|&bi| is_core_pelvic_body_bone(sk, bi))
+                    .collect();
+
+                let mut v_cx_sum = vec![0.0_f64; total_v];
+                let mut v_cx_cnt = vec![0_u32; total_v];
+                let mut body_vert_ok = vec![false; total_v];
+
+                let idx_u32: Vec<u32> = idx_raw
+                    .chunks_exact(4)
+                    .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                    .collect();
+
+                let read_px = |vi: usize| -> f64 {
+                    let o = vi * 12;
+                    f32::from_le_bytes(pos_raw[o..o + 4].try_into().unwrap()) as f64
+                };
+
+                for sec in &sk.sections {
+                    if matches!(
+                        sec.kind.as_str(),
+                        "hair" | "bangs" | "face" | "eye" | "star" | "fur" | "hidden"
+                    ) {
+                        continue;
+                    }
+                    let l2s: HashMap<u8, usize> = sec
+                        .local_to_skeleton
+                        .iter()
+                        .filter_map(|(k, &v)| Some((k.parse::<u8>().ok()?, v)))
+                        .collect();
+
+                    let end = (sec.first_index + sec.index_count).min(idx_u32.len());
+                    let slice = &idx_u32[sec.first_index.min(end)..end];
+                    for tri in slice.chunks_exact(3) {
+                        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                        if i0 >= total_v || i1 >= total_v || i2 >= total_v {
+                            continue;
+                        }
+                        let cx = (read_px(i0) + read_px(i1) + read_px(i2)) / 3.0;
+                        for &vi in &[i0, i1, i2] {
+                            v_cx_sum[vi] += cx;
+                            v_cx_cnt[vi] += 1;
+                            if !body_vert_ok[vi] {
+                                if let Some((ref blend_buf, stride)) = blend_info {
+                                    let half = stride / 2;
+                                    let bo = vi * stride;
+                                    if bo + stride <= blend_buf.len() {
+                                        let mut core_w = 0u32;
+                                        let mut tot_w = 0u32;
+                                        for k in 0..half {
+                                            let wt = blend_buf[bo + half + k] as u32;
+                                            if wt > 0 {
+                                                tot_w += wt;
+                                                let loc = blend_buf[bo + k];
+                                                if l2s
+                                                    .get(&loc)
+                                                    .is_some_and(|g| core_bones.contains(g))
+                                                {
+                                                    core_w += wt;
+                                                }
+                                            }
+                                        }
+                                        if tot_w > 0 && core_w * 100 >= tot_w * 55 {
+                                            body_vert_ok[vi] = true;
+                                        }
+                                    }
+                                } else {
+                                    body_vert_ok[vi] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for vi in 0..total_v {
+                    if !body_vert_ok[vi] || v_cx_cnt[vi] == 0 {
+                        continue;
+                    }
+                    let o = vi * 12;
+                    let px = f32::from_le_bytes(pos_raw[o..o + 4].try_into().unwrap()) as f64;
+                    let py = f32::from_le_bytes(pos_raw[o + 4..o + 8].try_into().unwrap()) as f64;
+                    let pz = f32::from_le_bytes(pos_raw[o + 8..o + 12].try_into().unwrap()) as f64;
+
+                    let rx = (px - ent[0]) / s;
+                    let ry = (py - ent[1]) / s;
+                    let rz = (pz - ent[2]) / s;
+
+                    let u_rad = (rx / 2.25).powi(2)
+                        + (ry / 2.75).powi(2)
+                        + ((rz - 0.35) / 2.85).powi(2);
+                    if u_rad >= 1.0 {
+                        continue;
+                    }
+                    // C^2 smooth falloff (value and derivative vanish at u_rad = 1.0)
+                    let env = (1.0 - u_rad).powi(2);
+
+                    let avg_cx = ((v_cx_sum[vi] / v_cx_cnt[vi] as f64) - ent[0]) / s;
+                    let eff_x = 0.38 * rx + 0.62 * avg_cx;
+                    let lat_dir = eff_x / (eff_x * eff_x + 0.075 * 0.075).sqrt();
+
+                    let dx = (1.12 * s * env * lat_dir) as f32;
+                    let dy = (0.14 * s * env * (ry / 2.0).clamp(-1.0, 1.0)) as f32;
+                    let dz = (0.32 * s * env * (1.0 - 0.65 * lat_dir.abs())) as f32;
+
+                    if (dx * dx + dy * dy + dz * dz) < 1e-6 {
+                        continue;
+                    }
+
+                    let vi_u32 = vi as u32;
+                    if let Some(&m_idx) = idx_lookup.get(&vi_u32) {
+                        let base = m_idx * NUM_CHANNELS * 4;
+                        deltas_f32[base + 3] = dx;
+                        deltas_f32[base + 7] = dy;
+                        deltas_f32[base + 11] = dz;
+                    } else {
+                        let m_idx = indices_u32.len();
+                        idx_lookup.insert(vi_u32, m_idx);
+                        indices_u32.push(vi_u32);
+                        let start = deltas_f32.len();
+                        deltas_f32.resize(start + NUM_CHANNELS * 4, 0.0);
+                        deltas_f32[start + 3] = dx;
+                        deltas_f32[start + 7] = dy;
+                        deltas_f32[start + 11] = dz;
+                    }
+                }
+            }
+        }
+    }
+
+    let total_m = indices_u32.len();
+    if total_m == 0 {
+        return Ok(0);
+    }
+
+    let mut raw_out_i = Vec::with_capacity(total_m * 4);
+    for &vi in &indices_u32 {
+        raw_out_i.extend_from_slice(&vi.to_le_bytes());
+    }
+    let raw_out_d: &[u8] = unsafe {
+        std::slice::from_raw_parts(
+            deltas_f32.as_ptr() as *const u8,
+            deltas_f32.len() * std::mem::size_of::<f32>(),
+        )
+    };
+    write_atomic(dst_indices, &raw_out_i)?;
+    write_atomic(dst_deltas, raw_out_d)?;
+    Ok(total_m)
 }
 
 pub fn shared_emotion_presets() -> Vec<serde_json::Value> {

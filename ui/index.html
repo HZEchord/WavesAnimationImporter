@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
-<title>鳴潮動畫匯入器 1.2.9</title>
+<title>鳴潮動畫匯入器 1.2.10</title>
 <link rel="icon" type="image/png" href="/icon.png" />
 <style>
   :root {
@@ -276,7 +276,7 @@
       <img src="/icon.png" alt="WAI" style="width:40px;height:40px;border-radius:9px;flex-shrink:0" />
       <div style="min-width:0">
         <div class="brand-logo" style="font-size:24px;line-height:1">WAI</div>
-        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter<br>v1.2.9</div>
+        <div class="brand-sub" style="margin:2px 0 0;line-height:1.25">WavesAnimationImporter<br>v1.2.10</div>
       </div>
     </div>
     <div class="row" id="langSwitch" style="gap:4px;margin-bottom:8px">
@@ -488,6 +488,8 @@
                   <option value="auto">吸附：自動判定</option>
                   <option value="mouth">吸附：口部接觸</option>
                   <option value="pelvis">吸附：骨盆接觸</option>
+                  <option value="left_hand">吸附：左手掌</option>
+                  <option value="right_hand">吸附：右手掌</option>
                 </select>
                 <button id="btnInterToggle">微調 &#x25BC;</button>
               </div>
@@ -1062,7 +1064,7 @@ function syncInterUi() {
   const s = APP.settings;
   const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
   const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
-  setVal('selAttachMode', s.attach_mode || 'off');
+  setVal('selAttachMode', s.attach_mode || 'auto');
   const ao = s.attach_offset || [0, 0, 0];
   setVal('slAttachX', ao[0] ?? 0); document.getElementById('valAttachX').textContent = Number(ao[0] ?? 0).toFixed(1);
   setVal('slAttachY', ao[1] ?? 0); document.getElementById('valAttachY').textContent = Number(ao[1] ?? 0).toFixed(1);
@@ -1522,6 +1524,7 @@ const BONE_LABELS = {
   Bip001RClavicle: '右鎖骨', Bip001RUpperArm: '右上臂', Bip001RForearm: '右前臂', Bip001RHand: '右手掌', Bip001RThigh: '右大腿', Bip001RCalf: '右小腿', Bip001RFoot: '右腳踝', Bip001RToe0: '右腳尖',
   Bip001LFinger0: '左拇指', Bip001LFinger1: '左食指', Bip001LFinger2: '左中指', Bip001LFinger3: '左無名指', Bip001LFinger4: '左小指',
   Bip001RFinger0: '右拇指', Bip001RFinger1: '右食指', Bip001RFinger2: '右中指', Bip001RFinger3: '右無名指', Bip001RFinger4: '右小指',
+  Bip001DihBase: '陰莖根部', Bip001DihShaft: '陰莖中段', Bip001DihTip: '陰莖末端',
 };
 // "左腳踝 (Bip001LFoot)"; finger joints such as Finger12 belong to Finger1.
 function boneLabel(name) {
@@ -2025,9 +2028,10 @@ async function openPakModal() {
     showModal('從《鳴潮》遊戲 Pak 直讀未擁有角色', `
       <div class="row">
         <input type="text" id="pakSearch" class="grow" placeholder="搜尋角色名稱或代號…" />
-        <span>宿主</span>
+        <span style="white-space:nowrap">當主控時替換</span>
         <select id="pakHost">${hostOpts}</select>
       </div>
+      <div class="muted" style="margin:6px 0">只當生成角色的話，不用更改。</div>
       <div id="pakList" style="max-height:360px;overflow-y:auto;display:flex;flex-direction:column;gap:2px">${rows}</div>
     `, [
       { label: '取消', onClick: closeModal },
@@ -2072,6 +2076,7 @@ async function openWwmiModModal(opts = {}) {
     <div id="wmTogglesWrap" class="hidden" style="margin-top:6px;border-top:1px solid var(--border);padding-top:8px">
       <div class="muted" style="margin-bottom:4px">服裝部件開關：</div>
       <div id="wmReading" class="muted hidden">正在讀取 Mod 的選項…</div>
+      <div id="wmUnusable" class="muted hidden"></div>
       <div id="wmToggles" class="row-wrap" style="max-height:130px;overflow-y:auto;gap:10px"></div>
     </div>
   `, [
@@ -2126,6 +2131,46 @@ async function openWwmiModModal(opts = {}) {
     const wmHostEl = document.getElementById('wmHost');
     if (wmHostEl && [...wmHostEl.options].some(o => o.value === candHost)) wmHostEl.value = candHost;
   };
+
+  // Pinyin toggle names from Chinese mod authors -> readable labels.
+  // Display only; the submitted variable name stays the original.
+  const PINYIN_LABELS = {
+    shenti:'身體', tui:'腿', jiao:'腳', xiezi:'鞋子', qunzi:'裙子',
+    neiku:'內褲', siwa:'絲襪', wazi:'襪子', qianbai:'前擺', houbai:'後擺',
+    naigai:'奶蓋', xiong:'胸', xiongdai:'胸帶', hujian:'護肩', hubo:'護脖',
+    wenshen:'紋身', yinwen:'淫紋', yinji:'印記', xianglian:'項鏈',
+    shouhuan:'手環', jiaohuan:'腳環', bishi:'臂飾', spd:'手飄帶', piaodai:'飄帶',
+    ruhuan:'乳環', rutie:'乳貼', ckt:'創可貼', keduchi:'刻度尺', jinbang:'緊綁',
+    yifu:'衣服', shangyi:'上衣', kuzi:'褲子', duanku:'短褲', changku:'長褲',
+    neiyi:'內衣', xiongzhao:'胸罩', maoyi:'毛衣', waitao:'外套', fengyi:'風衣',
+    lianyiqun:'連衣裙', duanqun:'短裙', changqun:'長裙', qipao:'旗袍',
+    toufa:'頭髮', faxing:'髮型', lian:'臉', yanjing:'眼睛', meimao:'眉毛',
+    zuiba:'嘴巴', erduo:'耳朵', erhuai:'耳環', bozi:'脖子', jianbang:'肩膀',
+    shoubi:'手臂', shouzhi:'手指', shoutao:'手套', xiuzi:'袖子', lingzi:'領子',
+    maozi:'帽子', toushi:'頭飾', fashi:'髮飾', yan:'眼鏡', yanjing2:'眼鏡',
+    yao:'腰', yaodai:'腰帶', pidai:'皮帶', koudai:'口袋', niukou:'鈕扣',
+    weijin:'圍巾', pijian:'披肩', doupeng:'斗篷', weiqun:'圍裙',
+    xie:'鞋', gao:'高跟', gaogenxie:'高跟鞋', xuezi:'靴子', tuoxie:'拖鞋',
+    xiedai:'鞋帶', wakuang:'襪圈', diaodai:'吊帶', wangwa:'網襪',
+    touming:'透明', yincang:'隱藏', xianshi:'顯示', quanbu:'全部',
+    zuo:'左', you:'右', qian:'前', hou:'後', shang:'上', xia:'下',
+    neice:'內側', waice:'外側', zhong:'中', da:'大', xiao:'小',
+    chang:'長', duan:'短', hei:'黑', bai:'白', hong:'紅', lan:'藍',
+    zi:'紫', fen:'粉', huang:'黃', lv:'綠', jin:'金', yin:'銀',
+    weiba:'尾巴', chibang:'翅膀', jiao2:'角', guanghuan:'光環',
+    wuqi:'武器', jian:'劍', dun:'盾', gong:'弓', qiang:'槍',
+    baoshi:'寶石', zhuzi:'珠子', lianzi:'鏈子', huan:'環', jie:'結',
+    hudiejie:'蝴蝶結', sizi:'絲帶', duandai:'緞帶', hua:'花', yue:'月',
+    xing:'星', xin:'心', aixin:'愛心', mao:'貓', tu:'兔', hu:'狐',
+  };
+  const toggleLabel = (raw, note) => {
+    const name = String(raw || '').replace(/^\$/, '');
+    if (note) return `${note} (${name})`; // the author's own words
+    const base = name.replace(/[0-9]+$/, '');
+    const suffix = name.slice(base.length);
+    const zh = PINYIN_LABELS[base.toLowerCase()];
+    return zh ? (suffix ? `${zh} ${suffix} (${name})` : `${zh} (${name})`) : name;
+  };
   const probeWwmiSource = async (srcPath) => {
     if (!srcPath) return;
     const reading = on => {
@@ -2133,9 +2178,10 @@ async function openWwmiModModal(opts = {}) {
       if (!note) return;
       note.classList.toggle('hidden', !on);
       if (on) document.getElementById('wmTogglesWrap').classList.remove('hidden');
-      else if (!document.getElementById('wmToggles').children.length) document.getElementById('wmTogglesWrap').classList.add('hidden');
+      else if (!document.getElementById('wmToggles').children.length && document.getElementById('wmUnusable').classList.contains('hidden')) document.getElementById('wmTogglesWrap').classList.add('hidden');
     };
     document.getElementById('wmToggles').innerHTML = '';
+    document.getElementById('wmUnusable').classList.add('hidden');
     reading(true);
     try {
       const guess = await POST('guess-base-char', { source: srcPath });
@@ -2147,14 +2193,21 @@ async function openWwmiModModal(opts = {}) {
       const wrap = document.getElementById('wmTogglesWrap');
       const box = document.getElementById('wmToggles');
       box.innerHTML = '';
-      wrap.classList.toggle('hidden', !toggles.length);
+      const unusable = Number(guess.unusable) || 0, more = document.getElementById('wmUnusable');
+      more.textContent = tr(`這個 Mod 另有 ${unusable} 個開關匯入後沒有作用（例如體型、刺青、染髮或選單按鍵），沒有列出來。`);
+      more.classList.toggle('hidden', !unusable);
+      wrap.classList.toggle('hidden', !toggles.length && !unusable);
       for (const t of toggles) {
         const lbl = document.createElement('label');
         lbl.className = 'chk';
         const values = Array.isArray(t.values) ? t.values.map(Number) : [0, 1];
+        const name = toggleLabel(t.name, t.label);
+        const hint = [String(t.name || '')];
+        if (t.parts?.length) hint.push(tr(`會影響：${t.parts.slice(0, 6).join('、')}`));
+        lbl.title = hint.join('\n');
         if (values.length !== 2 || !values.includes(0) || !values.includes(1)) {
           const sp = document.createElement('span');
-          sp.textContent = String(t.name || '').replace(/^\$/, '') + ':';
+          sp.textContent = name + ':';
           const sel = document.createElement('select');
           sel.dataset.var = t.name;
           sel.dataset.default = t.default;
@@ -2172,9 +2225,16 @@ async function openWwmiModModal(opts = {}) {
           chk.dataset.default = t.default;
           chk.checked = Number(t.default) !== 0;
           const sp = document.createElement('span');
-          sp.textContent = String(t.name || '').replace(/^\$/, '');
+          sp.textContent = name;
           lbl.appendChild(chk);
           lbl.appendChild(sp);
+        }
+        if (t.needs) {
+          const other = toggles.find(o => o.name === t.needs[0]);
+          const need = document.createElement('span');
+          need.className = 'muted';
+          need.textContent = tr(`要先把「${toggleLabel(t.needs[0], other?.label)}」設為 ${t.needs[1]}`);
+          lbl.appendChild(need);
         }
         box.appendChild(lbl);
       }

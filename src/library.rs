@@ -2966,8 +2966,9 @@ impl Library {
             });
         }
 
-        let contact_res = if let Some(p0) = partner_specs.first_mut() {
-            let first_hclip = primary_slots.values().next().cloned().unwrap_or(Clip {
+        let mut attached_partner: Option<usize> = None;
+        let contact_res = if !partner_specs.is_empty() {
+            let fallback_template = primary_slots.values().next().cloned().unwrap_or(Clip {
                 format: FORMAT_NAME.to_string(),
                 version: 1,
                 name: "host".to_string(),
@@ -2979,26 +2980,98 @@ impl Library {
                 gaze_yaw: None,
                 gentle_smile: 0.0,
             });
-            let mut first_res = None;
+            let first_hslot = primary_slots.keys().next().copied();
             let h_off = self.settings.bone_rot_offsets.get(&cid);
-            let p_off = p0.bone_offsets.as_ref();
-            for pclip in p0.clips.values_mut() {
-                let c = analyze_pair_contact_and_apply_mouth(
-                    &sk,
-                    &first_hclip,
-                    h_off,
-                    &p0.skeleton,
-                    pclip,
-                    p_off,
-                    [p0.right, p0.forward, p0.up, p0.yaw],
-                    &self.settings.attach_mode,
-                    self.settings.attach_offset,
-                );
-                if first_res.is_none() {
-                    first_res = Some(c);
+
+            let mut best_score = (0usize, -1i64, i64::MIN);
+            let mut best_contact: Option<ContactAnalysis> = None;
+            let mut best_host_slots: Option<BTreeMap<usize, Clip>> = None;
+
+            for (p_idx, p_spec) in partner_specs.iter_mut().enumerate() {
+                if p_spec.mode == PartnerMode::Alternate {
+                    continue;
+                }
+                let mut cand_hslots = primary_slots.clone();
+                let p_off = p_spec.bone_offsets.as_ref();
+                let p_slots: Vec<usize> = p_spec.clips.keys().copied().collect();
+                let mut applied_first_host = false;
+                let mut p_first_res: Option<ContactAnalysis> = None;
+                let mut p_total_engaged = 0usize;
+                let mut p_max_rate = 0.0f64;
+
+                for pslot in p_slots {
+                    let Some(pclip) = p_spec.clips.get_mut(&pslot) else {
+                        continue;
+                    };
+                    let c = if let Some(hclip) = cand_hslots.get_mut(&pslot) {
+                        if Some(pslot) == first_hslot {
+                            applied_first_host = true;
+                        }
+                        analyze_pair_contact_and_apply_mouth(
+                            &sk,
+                            hclip,
+                            h_off,
+                            &p_spec.skeleton,
+                            pclip,
+                            p_off,
+                            [p_spec.right, p_spec.forward, p_spec.up, p_spec.yaw],
+                            &self.settings.attach_mode,
+                            self.settings.attach_offset,
+                        )
+                    } else if !applied_first_host && first_hslot.is_some() {
+                        applied_first_host = true;
+                        let hs = first_hslot.unwrap();
+                        let hclip = cand_hslots.get_mut(&hs).unwrap();
+                        analyze_pair_contact_and_apply_mouth(
+                            &sk,
+                            hclip,
+                            h_off,
+                            &p_spec.skeleton,
+                            pclip,
+                            p_off,
+                            [p_spec.right, p_spec.forward, p_spec.up, p_spec.yaw],
+                            &self.settings.attach_mode,
+                            self.settings.attach_offset,
+                        )
+                    } else {
+                        let mut tmp_h = fallback_template.clone();
+                        analyze_pair_contact_and_apply_mouth(
+                            &sk,
+                            &mut tmp_h,
+                            h_off,
+                            &p_spec.skeleton,
+                            pclip,
+                            p_off,
+                            [p_spec.right, p_spec.forward, p_spec.up, p_spec.yaw],
+                            &self.settings.attach_mode,
+                            self.settings.attach_offset,
+                        )
+                    };
+                    p_total_engaged += c.engaged_frames;
+                    if c.avg_contact_rate > p_max_rate {
+                        p_max_rate = c.avg_contact_rate;
+                    }
+                    if p_first_res.is_none() || c.engaged_frames > p_first_res.as_ref().unwrap().engaged_frames {
+                        p_first_res = Some(c);
+                    }
+                }
+
+                let dist_sq_mm = ((p_spec.right * p_spec.right + p_spec.forward * p_spec.forward + p_spec.up * p_spec.up) * 100.0) as i64;
+                let score = (p_total_engaged, (p_max_rate * 1_000_000.0) as i64, -dist_sq_mm);
+                if best_contact.is_none() || score > best_score {
+                    best_score = score;
+                    best_contact = p_first_res;
+                    best_host_slots = Some(cand_hslots);
+                    if !self.settings.attach_mode.eq_ignore_ascii_case("off") {
+                        attached_partner = Some(p_idx + 1);
+                    }
                 }
             }
-            first_res
+
+            if let Some(chosen_slots) = best_host_slots {
+                primary_slots = chosen_slots;
+            }
+            best_contact
         } else {
             None
         };
@@ -3029,6 +3102,7 @@ impl Library {
                 self.settings.spawn_enabled,
                 self.settings.hide_host,
                 Some(&live_opts),
+                attached_partner,
             )?;
         } else if live_opts.host_vis == 3 {
             let ini_path = build_dir.join("mod.ini");
@@ -3119,6 +3193,7 @@ impl Library {
             };
             Some(ContactAnalysis {
                 avg_contact_rate: 0.65,
+                engaged_frames: 1,
                 mouth_active: lm == 2,
                 liquid_mode: lm,
                 liquid_anchor: [0.0, 0.0, 0.0],

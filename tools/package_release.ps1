@@ -15,12 +15,28 @@ if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
 
 $ExePath = Join-Path $RepoRoot "target\release\WavesAnimationImporter.exe"
 if (-not (Test-Path $ExePath -PathType Leaf)) {
-    throw "Release binary not found: $ExePath (run 'cargo build --release' first)"
+    throw "Release binary not found: $ExePath (run tools/build_release.ps1 first)"
 }
 
 $ExeSize = (Get-Item $ExePath).Length
 if ($ExeSize -ge 5242880) {
     throw "Release binary exceeds 5 MB limit: $ExeSize bytes"
+}
+
+# The Windows user name must not get into a public download, in either text encoding.
+function Find-UserName([byte[]]$Bytes) {
+    $latin = [System.Text.Encoding]::GetEncoding(28591).GetString($Bytes)
+    foreach ($word in @($env:USERNAME, (Split-Path $env:USERPROFILE -Leaf)) | Select-Object -Unique) {
+        if (-not $word) { continue }
+        foreach ($enc in [System.Text.Encoding]::UTF8, [System.Text.Encoding]::Unicode) {
+            $needle = [System.Text.Encoding]::GetEncoding(28591).GetString($enc.GetBytes($word))
+            if ($latin.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+        }
+    }
+    return $false
+}
+if (Find-UserName ([System.IO.File]::ReadAllBytes($ExePath))) {
+    throw "The program contains the Windows user name. Build it with tools/build_release.ps1 instead of 'cargo build --release'."
 }
 
 $ReadmeText = @'

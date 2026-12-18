@@ -37,6 +37,7 @@ pub const PART_KINDS: &[(&str, &str)] = &[
     ("down", "下身"),
     ("cloth", "衣物／配件"),
     ("alpha", "半透明（薄紗、羽毛）"),
+    ("fur", "殼層毛片（不畫）"),
     ("star", "星徽（不畫）"),
     ("hidden", "隱藏（不畫）"),
 ];
@@ -156,10 +157,51 @@ pub fn resolve_role_codename(raw_key: &str, model_code: &str) -> (String, String
     (cid, dname)
 }
 
+/// Neutral non-emissive opaque diffuse alpha in Wuthering Waves character shaders (~0.40).
+/// Alpha values near 255 (1.0) trigger self-illumination / emissive bloom in body/cloth shaders.
+pub const WUWA_OPAQUE_ALPHA: u8 = 102;
+
+/// Makes a `blend_mode == 1` diffuse texture opaque without triggering fullbright emissive glow:
+/// - For `BLEND_Translucent` textures (where >50% of visible texels have alpha > 140), clamps all
+///   texels to `WUWA_OPAQUE_ALPHA` (102) so sheer cloth renders lit & opaque instead of glowing.
+/// - For `BLEND_Masked` textures (where normal lit texels already sit around ~92..102 and only
+///   small highlights use 255 for glowing gems/marks), raises only `< 102` cutout texels to `102`.
+pub fn make_wuwa_opaque_alpha(rgba: &mut [u8]) {
+    let mut nz = 0usize;
+    let mut high = 0usize;
+    let step = ((rgba.len() / 4) / 16_384).max(1);
+    for px in rgba.chunks_exact(4).step_by(step) {
+        if px[3] > 16 {
+            nz += 1;
+            if px[3] > 140 {
+                high += 1;
+            }
+        }
+    }
+    let translucent_encoding = nz > 0 && high * 2 > nz;
+    for px in rgba.chunks_exact_mut(4) {
+        if translucent_encoding || px[3] < WUWA_OPAQUE_ALPHA {
+            px[3] = WUWA_OPAQUE_ALPHA;
+        }
+    }
+}
+
+/// True for dedicated UE4 shell/fin fur-card materials (e.g. `MI_R2T1DaniyaMd10011Fur`) that rely
+/// on `M_CharacterFur` + `T_Fur*_M` strand cutout on UV2; opaque host shaders would draw every
+/// rectangular fin card as a solid white block over the sculpted inner fur mesh.
+pub fn is_fur_shell_material(mat_name: &str) -> bool {
+    let low = mat_name.trim().to_ascii_lowercase();
+    let stem = low.strip_prefix("mi_").unwrap_or(&low);
+    let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    low.starts_with("mi_") && stem.ends_with("fur")
+}
+
 pub fn classify_primitive(mat_name: &str, blend_mode: i32) -> &'static str {
     let low = mat_name.to_ascii_lowercase();
     if low.contains("xingstar") || low.ends_with("star") {
         "star"
+    } else if is_fur_shell_material(mat_name) {
+        "fur"
     } else if low.contains("eye") {
         "eye"
     } else if low.contains("bang") {
@@ -444,9 +486,7 @@ pub fn png_to_dds(
         rh = nh;
     }
     if force_opaque {
-        for chunk in raw.chunks_exact_mut(4) {
-            chunk[3] = 255;
-        }
+        make_wuwa_opaque_alpha(&mut raw);
     }
     if !is_normal && rh >= 64 && rw >= 64 && rh % 4 == 0 && rw % 4 == 0 {
         write_dds_bc3(dds_path, rw, rh, &raw, srgb)

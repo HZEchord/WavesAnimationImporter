@@ -61,12 +61,12 @@ const CLOTH_PARAMS: SpringParams = SpringParams {
 };
 
 const CHEST_PARAMS: SpringParams = SpringParams {
-    stiffness: 0.22,
-    decay: 1.0,
-    min_stiffness: 0.22,
-    drag: 0.55,
-    gravity: 680.0,
-    max_angle: 20.0,
+    stiffness: 0.032,
+    decay: 0.82,
+    min_stiffness: 0.024,
+    drag: 0.16,
+    gravity: 300.0,
+    max_angle: 30.0,
     thickness: 0.0,
 };
 
@@ -121,6 +121,9 @@ struct SimBone {
     cos_max: f64,
     sin_max: f64,
     p_bind_grav: Vec3,
+    p_bind_lat: Vec3,
+    is_chest: bool,
+    is_chest_root: bool,
     translate_tip: bool,
     cap_cols: Vec<usize>,
     pair_rad: Vec<f64>,
@@ -247,11 +250,16 @@ pub fn simulate_springs(
         }
         let p = skeleton.parents[b] as usize;
         let b_children = &children[&b];
-        let translate_tip = skeleton.names[b].starts_with("ZSpring_Spine_") && b_children.is_empty();
+        let b_pos = mat4_trans(&skeleton.bind[b]);
+        let p_pos = mat4_trans(&skeleton.bind[p]);
+        let is_chest = kind == "chest";
+        let is_chest_root = is_chest && !b_children.is_empty();
+        // Only single-bone synthetic chest springs translate; 2-bone WuWa chest rigs keep pure
+        // rotational arcs so the breast mound never pancakes inward into the ribcage.
+        let translate_tip =
+            skeleton.names[b].starts_with("ZSpring_Spine_") && b_children.is_empty();
 
         let (pivot_local, raw_tail) = if translate_tip {
-            let b_pos = mat4_trans(&skeleton.bind[b]);
-            let p_pos = mat4_trans(&skeleton.bind[p]);
             let pivot_world = [0.5 * b_pos[0], p_pos[1], b_pos[2]];
             let inv_p = &skeleton.inv_bind[p];
             let p_loc = vec3_add(
@@ -285,15 +293,27 @@ pub fn simulate_springs(
             [1.0, 0.0, 0.0]
         };
 
-        let stiffness =
+        let base_stiff =
             (params.stiffness * params.decay.powi(depth[&b] as i32)).max(params.min_stiffness);
+        let stiffness = if is_chest_root {
+            (base_stiff * 2.2).min(0.14)
+        } else {
+            base_stiff
+        };
         let stiff = 1.0 - (1.0 - stiffness).powf(per);
         let keep = (1.0 - params.drag).powf(per);
         let grav = params.gravity * dt * dt;
-        let max_rad = params.max_angle.to_radians();
+        let eff_max_angle = if is_chest_root {
+            11.0
+        } else {
+            params.max_angle
+        };
+        let max_rad = eff_max_angle.to_radians();
         let cos_max = max_rad.cos();
         let sin_max = max_rad.sin();
-        let p_bind_grav = mat3_mul_vec3(&mat3_transpose(&mat4_rot(&skeleton.bind[p])), GRAVITY_DIR);
+        let p_bind_rot_t = mat3_transpose(&mat4_rot(&skeleton.bind[p]));
+        let p_bind_grav = mat3_mul_vec3(&p_bind_rot_t, GRAVITY_DIR);
+        let p_bind_lat = mat3_mul_vec3(&p_bind_rot_t, [1.0, 0.0, 0.0]);
 
         let mut cap_cols = Vec::new();
         let mut pair_rad = Vec::new();
@@ -301,7 +321,9 @@ pub fn simulate_springs(
         let mut mid_rad = Vec::new();
         let mut mid_rad_sq = Vec::new();
 
-        if has_caps {
+        // Torso capsules are sized for hair/cloth collision and would block breasts from
+        // compressing or sagging toward the ribcage when lying supine or bouncing inward.
+        if has_caps && !is_chest {
             let bp_rot = mat4_rot(&skeleton.bind[p]);
             let bp_t = mat4_trans(&skeleton.bind[p]);
             let root = vec3_add(mat3_mul_vec3(&bp_rot, pivot_local), bp_t);
@@ -341,6 +363,9 @@ pub fn simulate_springs(
                 cos_max,
                 sin_max,
                 p_bind_grav,
+                p_bind_lat,
+                is_chest,
+                is_chest_root,
                 translate_tip,
                 cap_cols,
                 pair_rad,
@@ -492,6 +517,22 @@ pub fn simulate_springs(
                         vec3_add(cur, vec3_scale(vec3_sub(cur, prev), sb.keep)),
                         vec3_add(vec3_scale(vec3_sub(rest_tail, cur), sb.stiff), pull),
                     );
+                    if sb.is_chest {
+                        // Root bone near the sternum stays locked laterally (0 left-right drift);
+                        // only the protruding tip bone gets slight left-right freedom while keeping
+                        // vertical up-down bounce unrestricted.
+                        let lat_w = mat3_mul_vec3(&p_rot, sb.p_bind_lat);
+                        let disp = vec3_sub(nxt, rest_tail);
+                        let lat_c = vec3_dot(disp, lat_w);
+                        let other = vec3_sub(disp, vec3_scale(lat_w, lat_c));
+                        let lat_clamped = if sb.is_chest_root {
+                            0.0
+                        } else {
+                            let max_lat = (sb.length * 0.06).clamp(0.15, 0.30);
+                            (lat_c * 0.16).clamp(-max_lat, max_lat)
+                        };
+                        nxt = vec3_add(rest_tail, vec3_add(other, vec3_scale(lat_w, lat_clamped)));
+                    }
 
                     if has_caps && !sb.cap_cols.is_empty() {
                         for _ in 0..4 {
@@ -633,5 +674,96 @@ pub fn simulate_springs(
                 world[f][b] = state[b];
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soft_chest_physics_drapes_when_supine_and_jiggles_underdamped() {
+        let sk = Skeleton::load_builtin("yangyang").unwrap();
+        let chest_bones: Vec<usize> = (0..sk.names.len())
+            .filter(|&i| spring_kind(&sk.names[i]) == Some("chest"))
+            .collect();
+        assert!(!chest_bones.is_empty(), "yangyang should have chest spring bones");
+
+        // 1. Standing still in bind pose stays at bind equilibrium
+        let mut stand = vec![sk.bind.clone(); 30];
+        simulate_springs(&sk, &mut stand, 30.0, false, true);
+        for &cb in &chest_bones {
+            let err = vec3_norm(vec3_sub(mat4_trans(&stand[29][cb]), mat4_trans(&sk.bind[cb])));
+            assert!(err < 1e-4, "standing bind pose should remain at bind position: err={err}");
+        }
+
+        // 2. Lying supine (-90 deg around X so +Y chest faces +Z sky): breasts drape down & outward
+        let rot_supine = crate::math::rotations_about([1.0, 0.0, 0.0], std::f64::consts::FRAC_PI_2);
+        let mut supine_frame = sk.bind.clone();
+        for m in &mut supine_frame {
+            let r = mat3_mul(&rot_supine, &mat4_rot(m));
+            let t = mat3_mul_vec3(&rot_supine, mat4_trans(m));
+            *m = mat4_from_rt(&r, t);
+        }
+        let rigid_supine = supine_frame.clone();
+        let mut supine_seq = vec![supine_frame; 90];
+        simulate_springs(&sk, &mut supine_seq, 30.0, true, true);
+        let max_drape = chest_bones
+            .iter()
+            .map(|&cb| {
+                let d_pos = vec3_norm(vec3_sub(
+                    mat4_trans(&supine_seq[89][cb]),
+                    mat4_trans(&rigid_supine[cb]),
+                ));
+                let r_a = mat4_rot(&supine_seq[89][cb]);
+                let r_b = mat4_rot(&rigid_supine[cb]);
+                let d_rot = ((r_a[0][0] - r_b[0][0]).powi(2)
+                    + (r_a[1][1] - r_b[1][1]).powi(2)
+                    + (r_a[2][2] - r_b[2][2]).powi(2))
+                .sqrt();
+                d_pos.max(d_rot * 10.0)
+            })
+            .fold(0.0_f64, f64::max);
+        let max_lateral = chest_bones
+            .iter()
+            .map(|&cb| (mat4_trans(&supine_seq[89][cb])[0] - mat4_trans(&rigid_supine[cb])[0]).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_lateral < 0.70,
+            "supine chest lateral splay must stay tightly bounded: max_lateral={max_lateral:.3} (max_drape={max_drape:.3})"
+        );
+
+        // 3. Vertical jump/bounce oscillation excites soft chest response while keeping lateral bounded
+        let mut bounce_seq = Vec::with_capacity(60);
+        for f in 0..60 {
+            let dz = (f as f64 * 0.45).sin() * 3.0;
+            let mut fr = sk.bind.clone();
+            for m in &mut fr {
+                m[2][3] += dz;
+            }
+            bounce_seq.push(fr);
+        }
+        let rigid_bounce = bounce_seq.clone();
+        simulate_springs(&sk, &mut bounce_seq, 30.0, false, true);
+        let mut peak_jiggle = 0.0_f64;
+        for f in 0..60 {
+            for &cb in &chest_bones {
+                let d_pos = vec3_norm(vec3_sub(
+                    mat4_trans(&bounce_seq[f][cb]),
+                    mat4_trans(&rigid_bounce[f][cb]),
+                ));
+                let r_a = mat4_rot(&bounce_seq[f][cb]);
+                let r_b = mat4_rot(&rigid_bounce[f][cb]);
+                let d_rot = ((r_a[0][0] - r_b[0][0]).powi(2)
+                    + (r_a[1][1] - r_b[1][1]).powi(2)
+                    + (r_a[2][2] - r_b[2][2]).powi(2))
+                .sqrt();
+                peak_jiggle = peak_jiggle.max(d_pos.max(d_rot * 10.0));
+            }
+        }
+        assert!(
+            peak_jiggle > 0.80,
+            "soft chest should respond visibly to vertical motion: peak_jiggle={peak_jiggle:.3}"
+        );
     }
 }

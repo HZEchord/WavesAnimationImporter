@@ -13,6 +13,7 @@ pub const MODE_REPLACE: u32 = 1;
 pub const MODE_FOLLOW_ANCHOR: u32 = 5;
 pub const MODE_PROP: u32 = 6;
 pub const MODE_CONST: u32 = 7;
+pub const MODE_DIH_AIM: u32 = 8;
 pub const NO_SLOT: u32 = 0xFFFF_FFFF;
 pub const MAX_ENTRIES: usize = 341;
 pub const MAX_SLOTS: usize = 9;
@@ -89,6 +90,32 @@ pub fn section_layout(skeleton: &Skeleton, section: &SectionDef) -> Result<Vec<L
         });
     }
 
+    let has_dih = layout.iter().any(|e| {
+        matches!(
+            skeleton.names[e.source_bone].as_str(),
+            "Bip001DihBase" | "Bip001DihShaft"
+        )
+    });
+    if has_dih && layout.len() + 1 <= MAX_ENTRIES {
+        let tgt_idx = layout.len() as u32;
+        for e in &mut layout {
+            if matches!(
+                skeleton.names[e.source_bone].as_str(),
+                "Bip001DihBase" | "Bip001DihShaft"
+            ) {
+                e.mode = MODE_DIH_AIM;
+                e.anchor_local = tgt_idx;
+            }
+        }
+        layout.push(LayoutEntry {
+            local: NO_SLOT,
+            source_bone: 0,
+            mode: MODE_CONST,
+            anchor_local: NO_SLOT,
+            pivot: [0.0; 3],
+        });
+    }
+
     if layout.len() > MAX_ENTRIES {
         bail!(
             "區段 {} 有 {} 根骨頭，超過上限 {}",
@@ -119,19 +146,68 @@ fn mat4_to_f32_row12(m: &Mat4) -> [f32; 12] {
 }
 
 pub fn pack_section(skin: &[Vec<Mat4>], layout: &[LayoutEntry]) -> Vec<u8> {
+    pack_section_with_clip(skin, None, layout)
+}
+
+pub fn pack_section_with_clip(
+    skin: &[Vec<Mat4>],
+    clip: Option<&Clip>,
+    layout: &[LayoutEntry],
+) -> Vec<u8> {
     let frames = skin.len();
     let count = layout.len();
+    let dih_tgt = clip.and_then(|c| c.tracks.get("__wai_dih_tgt"));
+    let dih_base = clip.and_then(|c| c.tracks.get("__wai_dih_base"));
     let mut out = Vec::with_capacity(frames * count);
-    for frame_mats in skin {
+    for (fi, frame_mats) in skin.iter().enumerate() {
         for e in layout {
-            out.push(PoseEntry {
-                m: mat4_to_f32_row12(&frame_mats[e.source_bone]),
-                bone: e.local,
-                weight: 1.0,
-                mode: e.mode,
-                anchor: e.anchor_local,
-                pivot: [e.pivot[0], e.pivot[1], e.pivot[2], 0.0],
-            });
+            if e.mode == MODE_CONST && e.local == NO_SLOT {
+                let r0 = dih_tgt
+                    .and_then(|t| t.rotation.as_ref())
+                    .and_then(|v| v.get(fi.min(v.len().saturating_sub(1))))
+                    .copied()
+                    .unwrap_or([0.0; 4]);
+                let r1 = dih_base
+                    .and_then(|t| t.rotation.as_ref())
+                    .and_then(|v| v.get(fi.min(v.len().saturating_sub(1))))
+                    .copied()
+                    .unwrap_or([0.0; 4]);
+                let u2 = dih_tgt
+                    .and_then(|t| t.translation.as_ref())
+                    .and_then(|v| v.get(fi.min(v.len().saturating_sub(1))))
+                    .copied()
+                    .unwrap_or([0.0; 3]);
+                out.push(PoseEntry {
+                    m: [
+                        r0[0] as f32,
+                        r0[1] as f32,
+                        r0[2] as f32,
+                        r0[3] as f32,
+                        r1[0] as f32,
+                        r1[1] as f32,
+                        r1[2] as f32,
+                        r1[3] as f32,
+                        u2[0] as f32,
+                        u2[1] as f32,
+                        u2[2] as f32,
+                        0.0,
+                    ],
+                    bone: 0,
+                    weight: 1.0,
+                    mode: MODE_CONST,
+                    anchor: NO_SLOT,
+                    pivot: [0.0; 4],
+                });
+            } else {
+                out.push(PoseEntry {
+                    m: mat4_to_f32_row12(&frame_mats[e.source_bone]),
+                    bone: e.local,
+                    weight: 1.0,
+                    mode: e.mode,
+                    anchor: e.anchor_local,
+                    pivot: [e.pivot[0], e.pivot[1], e.pivot[2], 0.0],
+                });
+            }
         }
     }
     PoseEntry::as_bytes(&out).to_vec()
@@ -203,6 +279,16 @@ pub fn compact_skin_and_clip(
     }
     if let Some(gy) = &slim.gaze_yaw {
         slim.gaze_yaw = Some(gy.iter().copied().step_by(stride).take(n_sub).collect());
+    }
+    for (k, tr) in &mut slim.tracks {
+        if k.starts_with("__wai_dih_") {
+            if let Some(rot) = &mut tr.rotation {
+                *rot = rot.iter().copied().step_by(stride).take(n_sub).collect();
+            }
+            if let Some(trans) = &mut tr.translation {
+                *trans = trans.iter().copied().step_by(stride).take(n_sub).collect();
+            }
+        }
     }
     (sub, slim)
 }
@@ -326,9 +412,32 @@ pub(crate) fn route_primitives_to_host<'a>(
         None
     };
 
+    let has_inner_fur = primitives.iter().any(|p| {
+        let m = p.material.trim().to_ascii_lowercase();
+        m.ends_with(" fur")
+            && !crate::fmodel_char::is_fur_shell_material(&p.material)
+            && p.kind != "fur"
+    });
+    let first_fur_sec = if has_inner_fur {
+        primitives
+            .iter()
+            .find(|p| p.material.trim().to_ascii_lowercase().ends_with(" fur"))
+            .map(|p| p.section)
+    } else {
+        None
+    };
+
     for prim in primitives {
+        let is_shell_fur = prim.kind == "fur"
+            || crate::fmodel_char::is_fur_shell_material(&prim.material)
+            || (first_fur_sec.is_some_and(|s| prim.section > s)
+                && prim.material.trim().to_ascii_lowercase().ends_with(" fur")
+                && prim.vertex_count > prim.index_count / 2);
+        if is_shell_fur {
+            continue;
+        }
         let slot = match prim.kind.as_str() {
-            "hidden" | "star" => None,
+            "hidden" | "star" | "fur" => None,
             "bangs" => find_slot(&["bangs", "hair"]),
             "hair" => find_slot(&["hair", "bangs"]),
             "face" => find_slot(&["face"]),
@@ -544,6 +653,10 @@ local $bak_x2 = x2
 local $bak_y2 = y2
 local $bak_z2 = z2
 local $bak_w2 = w2
+local $bak_x3 = x3
+local $bak_y3 = y3
+local $bak_z3 = z3
+local $bak_w3 = w3
 CheckTextureOverride = vs-cb3
 CheckTextureOverride = vs-cb4
 
@@ -562,6 +675,10 @@ if vs-cb4 == 3381.7777
     y2 = $place_forward
     z2 = $place_up
     w2 = $place_yaw
+    x3 = 0
+    y3 = 0
+    z3 = 0
+    w3 = 0
 ; @ACTOR_PARAMS
     run = CustomShaderBodyPose
     ResourcePatchedBoneCB4 = copy ResourcePatchedBoneRW
@@ -584,6 +701,10 @@ if vs-cb3 == 3381.7777
     y2 = $place_forward
     z2 = $place_up
     w2 = $place_yaw
+    x3 = 0
+    y3 = 0
+    z3 = 0
+    w3 = 0
 ; @ACTOR_PARAMS
     run = CustomShaderBodyPose
     ResourcePatchedBoneCB3 = copy ResourcePatchedBoneRW
@@ -600,6 +721,10 @@ x2 = $bak_x2
 y2 = $bak_y2
 z2 = $bak_z2
 w2 = $bak_w2
+x3 = $bak_x3
+y3 = $bak_y3
+z3 = $bak_z3
+w3 = $bak_w3
 cs-cb8 = null
 cs-u0 = null
 cs-u1 = null
@@ -717,7 +842,7 @@ pub struct BakedSlotMeta {
 }
 
 pub(crate) fn morph_weights_bytes(clip: &Clip) -> Vec<u8> {
-    let w = face_morph::build_morph_weights(
+    let w = face_morph::build_gpu_morph_weights(
         clip,
         clip.frame_count,
         clip.fps,
@@ -836,7 +961,7 @@ pub fn bake_slots_to_mod_ext(
         );
         for sec in &skeleton.sections {
             let layout = section_layout(skeleton, sec)?;
-            let payload = pack_section(first_skin, &layout);
+            let payload = pack_section_with_clip(first_skin, Some(first_clip), &layout);
             let sid = sec.section;
             write_atomic(
                 &mod_dir.join("Buffers").join(format!("Pose_Section{sid}.buf")),
@@ -943,7 +1068,12 @@ endif
         };
         copy_blend(skeleton, mesh_dir, blend_src, &mod_dir.join("Meshes").join("Blend.buf"))?;
 
-        let m_count = face_morph::morph_vertex_count(Some(mesh_dir));
+        let m_count = face_morph::write_augmented_morph_buffers(
+            skeleton,
+            mesh_dir,
+            &mod_dir.join("Meshes").join("MorphIndices.buf"),
+            &mod_dir.join("Meshes").join("MorphDeltas.buf"),
+        )?;
         let mut head_text = mod_ini_head(
             mod_name,
             host_vb0,
@@ -958,14 +1088,6 @@ endif
 
         if m_count > 0 {
             has_main_morph = true;
-            fs::copy(
-                mesh_dir.join("MorphIndices.buf"),
-                mod_dir.join("Meshes").join("MorphIndices.buf"),
-            )?;
-            fs::copy(
-                mesh_dir.join("MorphDeltas.buf"),
-                mod_dir.join("Meshes").join("MorphDeltas.buf"),
-            )?;
             write_atomic(
                 &mod_dir.join("Shaders").join("FaceMorphOverride.hlsl"),
                 embedded::face_morph_hlsl()?.as_bytes(),
@@ -1073,7 +1195,7 @@ dispatch = {dispatch_groups}, 1, 1\n"
             for &prim in prims {
                 let pid = prim.section;
                 let layout = section_layout(skeleton, prim)?;
-                let payload = pack_section(first_skin, &layout);
+                let payload = pack_section_with_clip(first_skin, Some(first_clip), &layout);
                 write_atomic(
                     &mod_dir.join("Buffers").join(format!("Pose_Section{pid}.buf")),
                     &payload,
@@ -1236,7 +1358,7 @@ endif\n\n",
                 if let Some(sid_str) = rname.strip_prefix("Section") {
                     let sid: usize = sid_str.parse()?;
                     let layout = &layouts_cache[&sid];
-                    let payload = pack_section(slot_skin, layout);
+                    let payload = pack_section_with_clip(slot_skin, Some(slot_clip), layout);
                     write_atomic(
                         &mod_dir
                             .join("Buffers")

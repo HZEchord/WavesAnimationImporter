@@ -43,6 +43,8 @@ XXMI 設定¦XXMI Settings¦XXMI の設定
 吸附：自動判定¦Attach: Auto¦吸着: 自動判定
 吸附：口部接觸¦Attach: Mouth¦吸着: 口部接触
 吸附：骨盆接觸¦Attach: Pelvis¦吸着: 骨盤接触
+吸附：左手掌¦Attach: Left Hand¦吸着: 左手
+吸附：右手掌¦Attach: Right Hand¦吸着: 右手
 高潮自動三階段表情¦3-Stage Climax Auto Expressions¦絶頂3段階表情を自動連動
 免插入自動累積¦Build Climax Without Contact¦非接触でも絶頂ゲージ蓄積
 顯示高潮條¦Show Climax Bar¦絶頂バーを表示
@@ -265,6 +267,9 @@ WAI 遊戲懸浮面板 (Alt+Num0 / Ctrl+Alt+0)¦WAI Overlay (Alt+Num0 / Ctrl+Alt
 正在計算 3D 骨架與網格輪廓預覽…¦Computing the 3D preview…¦3D プレビューを計算中…
 單根骨架微調工作室¦Bone Studio¦ボーン調整
 骨盆¦Pelvis¦骨盤
+陰莖根部¦Phallus base¦陰茎根元
+陰莖中段¦Phallus shaft¦陰茎軸
+陰莖末端¦Phallus tip¦陰茎先端
 腰¦Waist¦腰
 胸¦Chest¦胸
 上胸¦Upper chest¦上胸部
@@ -320,7 +325,8 @@ Z 滾轉¦Z roll¦Z ロール
 [已匯入]¦[imported]¦[読込済み]
 從《鳴潮》遊戲 Pak 直讀未擁有角色¦Import Characters from the Game Files¦ゲームファイルからキャラを読込
 搜尋角色名稱或代號…¦Search by name or id…¦名前または ID で検索…
-宿主¦Host¦ホスト
+當主控時替換¦As host, replaces¦操作キャラ時の置換先
+只當生成角色的話，不用更改。¦No need to change this for spawned characters.¦召喚キャラとして使うだけなら、変更は不要です。
 找不到角色¦No characters found¦キャラが見つかりません
 取消¦Cancel¦キャンセル
 匯入勾選角色¦Import Selected¦選択したキャラを読込
@@ -339,6 +345,9 @@ Z 滾轉¦Z roll¦Z ロール
 ）。¦).¦）。
 選擇 WWMI Mod 壓縮檔或資料夾…¦Choose a WWMI mod archive or folder…¦WWMI Mod の圧縮ファイルまたはフォルダを選択…
 選壓縮檔…¦Choose Archive…¦圧縮ファイルを選択…
+這個 Mod 另有 {0} 個開關匯入後沒有作用（例如體型、刺青、染髮或選單按鍵），沒有列出來。¦This mod has {0} more switches that do nothing after importing (body sliders, tattoos, dyes or menu keys, for example). They are not listed.¦この Mod には、読み込み後に効果のない項目がほかに {0} 個あります（体型、タトゥー、染色、メニュー用のキーなど）。一覧には表示していません。
+會影響：{0}¦Changes: {0}¦変わる部分：{0}
+要先把「{0}」設為 {1}¦needs "{0}" set to {1}¦先に「{0}」を {1} にしてください
 正在讀取 Mod 的選項…¦Reading the mod's options…¦Mod の項目を読み込み中…
 選資料夾…¦Choose Folder…¦フォルダを選択…
 例如：守岸人（場上宿主）¦e.g. Shorekeeper (in-game host)¦例：ショアキーパー（ゲーム内ホスト）

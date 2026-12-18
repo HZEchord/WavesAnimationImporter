@@ -84,7 +84,7 @@ Click button 1 and wait for the scan to finish.
 
 The first import downloads a small component (about 0.5 MB), so stay online. The character is then placed in the first free slot of the stage.
 
-If you are not sure about "Host" at the top right, leave it as it is.
+"As host, replaces" at the top right does not matter for spawned characters. Leave it as it is.
 
 ---
 

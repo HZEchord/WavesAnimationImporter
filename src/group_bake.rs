@@ -419,6 +419,7 @@ pub(crate) fn add_partners(
         spawn_enabled,
         hide_host,
         None,
+        None,
     )
 }
 
@@ -434,6 +435,7 @@ pub(crate) fn add_partners_ext(
     spawn_enabled: bool,
     hide_host: bool,
     live: Option<&LiveStageOptions>,
+    attached_partner: Option<usize>,
 ) -> Result<GroupBakeSummary> {
     if partners.len() > MAX_PARTNERS {
         bail!("同框／生成角色最多 {MAX_PARTNERS} 位");
@@ -568,21 +570,18 @@ pub(crate) fn add_partners_ext(
         };
         copy_blend(sk, mesh_dir, blend_src, &mod_dir.join("Meshes").join(format!("P{n}_Blend.buf")))?;
 
-        let p_morph_verts = face_morph::morph_vertex_count(Some(mesh_dir));
+        let p_morph_verts = face_morph::write_augmented_morph_buffers(
+            sk,
+            mesh_dir,
+            &mod_dir
+                .join("Meshes")
+                .join(format!("P{n}_MorphIndices.buf")),
+            &mod_dir
+                .join("Meshes")
+                .join(format!("P{n}_MorphDeltas.buf")),
+        )?;
         if p_morph_verts > 0 {
             max_partner_morph_verts = max_partner_morph_verts.max(p_morph_verts);
-            fs::copy(
-                mesh_dir.join("MorphIndices.buf"),
-                mod_dir
-                    .join("Meshes")
-                    .join(format!("P{n}_MorphIndices.buf")),
-            )?;
-            fs::copy(
-                mesh_dir.join("MorphDeltas.buf"),
-                mod_dir
-                    .join("Meshes")
-                    .join(format!("P{n}_MorphDeltas.buf")),
-            )?;
             extra_globals.push(format!("global $p{n}_pos_inited = 0"));
         }
 
@@ -808,6 +807,27 @@ vb6 = null
             pname = partner.name
         ));
 
+        if attached_partner == Some(n) && !alternate {
+            let mut host_track_lines = vec![
+                format!("    if $pose_actor == 0 && $spawn_enabled == 1 && $p{n}_on == 1"),
+            ];
+            if partner.mode == PartnerMode::Spawn {
+                host_track_lines.push(format!("        if $spawn_sel == 0 || $spawn_sel == {n}"));
+                host_track_lines.push(format!("            x3 = 0 - ($p{n}_right + $spawn_nudge_right)"));
+                host_track_lines.push(format!("            y3 = $p{n}_forward + $spawn_nudge_forward"));
+                host_track_lines.push(format!("            z3 = $p{n}_up + $spawn_nudge_up"));
+                host_track_lines.push(format!("            w3 = ($p{n}_yaw + $spawn_nudge_yaw) + 10000"));
+                host_track_lines.push("        endif".to_string());
+            } else {
+                host_track_lines.push(format!("        x3 = 0 - ($p{n}_right + $spawn_nudge_right)"));
+                host_track_lines.push(format!("        y3 = $p{n}_forward + $spawn_nudge_forward"));
+                host_track_lines.push(format!("        z3 = $p{n}_up + $spawn_nudge_up"));
+                host_track_lines.push(format!("        w3 = ($p{n}_yaw + $spawn_nudge_yaw) + 10000"));
+            }
+            host_track_lines.push("    endif".to_string());
+            actor_params.push(host_track_lines.join("\n"));
+        }
+
         let mut ap_lines = vec![
             format!("    if $pose_actor == {n}"),
             format!(
@@ -906,7 +926,8 @@ vb6 = null
                 block.push("    $pose_actor = 0".to_string());
             }
 
-            if n == 1 && live_opts.enable_liquid_mesh && !liquid_drawn && matches!(hsec.kind.as_str(), "up" | "body" | "cloth" | "down") {
+            let liq_partner_n = attached_partner.unwrap_or(1);
+            if n == liq_partner_n && live_opts.enable_liquid_mesh && !liquid_drawn && matches!(hsec.kind.as_str(), "up" | "body" | "cloth" | "down") {
                 liquid_drawn = true;
                 write_atomic(
                     &mod_dir.join("Shaders").join("LiquidOverride.hlsl"),
@@ -1033,7 +1054,7 @@ vb6 = null\n",
                     ));
                 }
                 lcmd.push_str(&format!(
-                    "$pose_actor = 1\nrun = CommandList_ApplyBodyPose\ndrawindexed = {}, 0, 0\nrun = CommandList_RestoreBodyCBs\n$pose_actor = 0\n\n",
+                    "$pose_actor = {n}\nrun = CommandList_ApplyBodyPose\ndrawindexed = {}, 0, 0\nrun = CommandList_RestoreBodyCBs\n$pose_actor = 0\n\n",
                     lbuf.index_count
                 ));
                 liquid_decl.push_str(&lcmd);

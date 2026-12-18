@@ -43,7 +43,7 @@
 ```powershell
 # 單元測試與 Release 編譯
 cargo test
-cargo build --release
+pwsh tools/build_release.ps1
 
 # 打包成單一執行檔 ZIP 並原地更新 dist\WavesAnimationImporter
 powershell -ExecutionPolicy Bypass -File tools\package_release.ps1

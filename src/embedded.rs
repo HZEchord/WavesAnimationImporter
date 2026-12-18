@@ -48,12 +48,38 @@ pub fn wuwa_keys_json() -> Result<String> {
     decompress_utf8(WUWA_KEYS_JSON_GZ)
 }
 
+/// In debug builds, prefer the on-disk UI file so interface tweaks only need
+/// a restart (or a page reload), not a rebuild. Release builds always use
+/// the embedded copy, so the shipped single-exe behaviour is unchanged.
+/// `CARGO_MANIFEST_DIR` is the source tree this binary was built from; if
+/// the file is missing or unreadable we silently fall back to embedded.
+#[cfg(debug_assertions)]
+fn debug_ui_file(rel: &str) -> Option<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+    std::fs::read_to_string(path).ok()
+}
+
 pub fn ui_index_html() -> Result<String> {
+    #[cfg(debug_assertions)]
+    if let Some(html) = debug_ui_file("ui/index.html") {
+        return Ok(html);
+    }
     decompress_utf8(UI_INDEX_HTML_GZ)
 }
 
 /// Scripts referenced by index.html, by request path.
 pub fn ui_script(path: &str) -> Option<Result<String>> {
+    #[cfg(debug_assertions)]
+    {
+        let rel = match path {
+            "/i18n.js" => Some("ui/i18n.js"),
+            "/i18n_messages.js" => Some("ui/i18n_messages.js"),
+            _ => None,
+        };
+        if let Some(js) = rel.and_then(debug_ui_file) {
+            return Some(Ok(js));
+        }
+    }
     match path {
         "/i18n.js" => Some(decompress_utf8(UI_I18N_JS_GZ)),
         "/i18n_messages.js" => Some(decompress_utf8(UI_I18N_MESSAGES_JS_GZ)),

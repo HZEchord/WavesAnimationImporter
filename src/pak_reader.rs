@@ -2608,9 +2608,7 @@ pub fn export_texture_to_dds(
                 let mut rgba =
                     decode_rgba8_to_vec(BcnFormat::Bc7, &raw_blocks, sx as usize, sy as usize)
                         .map_err(|e| anyhow!("BC7 解碼失敗：{e}"))?;
-                for px in rgba.chunks_exact_mut(4) {
-                    px[3] = 255;
-                }
+                crate::fmodel_char::make_wuwa_opaque_alpha(&mut rgba);
                 if sx >= 4 && sy >= 4 && sx % 4 == 0 && sy % 4 == 0 {
                     write_dds_bc3(dds_path, sx, sy, &rgba, srgb)?;
                 } else {
@@ -2722,7 +2720,10 @@ pub fn export_texture_to_dds(
                 dst[0] = src[2];
                 dst[1] = src[1];
                 dst[2] = src[0];
-                dst[3] = if force_opaque { 255 } else { src[3] };
+                dst[3] = src[3];
+            }
+            if force_opaque {
+                crate::fmodel_char::make_wuwa_opaque_alpha(&mut rgba);
             }
             write_dds_rgba8(dds_path, mx, my, &rgba, srgb)?;
             Ok(true)
@@ -2889,6 +2890,69 @@ pub fn extract_uasset_morph_buffers(
     Ok(Some((idx_bytes, del_bytes, active_verts.len())))
 }
 
+pub fn extract_uasset_raw_morph_points(
+    uasset_bytes: &[u8],
+    uexp_bytes: &[u8],
+    src_positions: &[[f32; 3]],
+) -> Result<Vec<([f32; 3], [[f32; 3]; NUM_CHANNELS])>> {
+    let (names, imports, exports, full) = parse_uasset_package(uasset_bytes, uexp_bytes)?;
+    let mut export_by_upper: HashMap<String, &UExport> = HashMap::new();
+    for exp in &exports {
+        if exp.class_name == "MorphTarget" {
+            export_by_upper.insert(exp.name.to_ascii_uppercase(), exp);
+        }
+    }
+    if export_by_upper.is_empty() || src_positions.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut by_src: HashMap<usize, [[f32; 3]; NUM_CHANNELS]> = HashMap::new();
+    for (ch_idx, &ch_name) in MORPH_CHANNELS.iter().enumerate() {
+        let mut exp_opt = None;
+        for &cand in wuwa_target_candidates(ch_name) {
+            if let Some(&e) = export_by_upper.get(&cand.to_ascii_uppercase()) {
+                exp_opt = Some(e);
+                break;
+            }
+        }
+        let Some(exp) = exp_opt else {
+            continue;
+        };
+        let mut r = Reader::new(&full, exp.serial_offset);
+        let _ = read_tagged_properties(&mut r, &names, &imports, &exports)?;
+        if r.i32()? == 1 {
+            r.skip(16);
+        }
+        r.skip(2);
+        let lod_cnt = r.i32()?;
+        if lod_cnt <= 0 {
+            continue;
+        }
+        let delta_cnt = r.i32()?;
+        if delta_cnt <= 0
+            || r.tell() + (delta_cnt as usize) * 28 > exp.serial_offset + exp.serial_size
+        {
+            continue;
+        }
+        let raw = r.read(delta_cnt as usize * 28)?;
+        for rec in raw.chunks_exact(28) {
+            let px = f32::from_le_bytes(rec[0..4].try_into().unwrap());
+            let py = f32::from_le_bytes(rec[4..8].try_into().unwrap());
+            let pz = f32::from_le_bytes(rec[8..12].try_into().unwrap());
+            let s_idx = u32::from_le_bytes(rec[24..28].try_into().unwrap()) as usize;
+            if s_idx < src_positions.len() && (px * px + py * py + pz * pz) > 1e-6 {
+                by_src.entry(s_idx).or_insert([[0.0f32; 3]; NUM_CHANNELS])[ch_idx] = [px, py, pz];
+            }
+        }
+    }
+
+    let mut pts = Vec::with_capacity(by_src.len());
+    for (s_idx, chs) in by_src {
+        pts.push((src_positions[s_idx], chs));
+    }
+    Ok(pts)
+}
+
 pub fn ensure_character_morph_buffers(
     char_id: &str,
     mesh_dir: Option<&Path>,
@@ -2910,12 +2974,50 @@ pub fn ensure_character_morph_buffers(
         return 0;
     };
     let total_verts = (pos_meta.len() / 12) as usize;
+    if total_verts == 0 {
+        return 0;
+    }
+
+    let bmap_path = skeleton_dir.join(format!("{char_id}_bone_map.json"));
+    let bmap_val = fs::read_to_string(&bmap_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+    let base_from_json = bmap_val
+        .as_ref()
+        .and_then(|v| v.get("base_character"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let stripped_id = char_id
+        .split("_mod_")
+        .next()
+        .and_then(|s| s.split("__skin_").next())
+        .unwrap_or(char_id)
+        .to_string();
+    let primary_base = base_from_json.unwrap_or(stripped_id);
+
+    let mut try_ids = vec![char_id.to_string(), primary_base.clone()];
+    if primary_base == "rover_male" {
+        try_ids.push("rover_male_fmodel".to_string());
+    } else if primary_base == "yangyang" {
+        try_ids.push("yangyang_fmodel".to_string());
+    }
+    if let Some(no_skin) = primary_base.strip_suffix("_skin2") {
+        try_ids.push(no_skin.to_string());
+        if no_skin == "rover_male_fmodel" || no_skin == "rover_male" {
+            try_ids.push("rover_male_fmodel".to_string());
+        }
+    }
+
     let Ok(cands) = discover_pak_characters(gdir, skeleton_dir, &[], tools_dir, &|_| {}) else {
         return 0;
     };
-    let Some(hit) = cands.into_iter().find(|c| c.char_id == char_id) else {
+    let hit = try_ids
+        .iter()
+        .find_map(|tid| cands.iter().find(|c| &c.char_id == tid));
+    let Some(hit) = hit else {
         return 0;
     };
+
     let Ok(mut store) = KuroPakStore::new(
         gdir,
         skeleton_dir,
@@ -2942,17 +3044,136 @@ pub fn ensure_character_morph_buffers(
         .filter(|s| !s.disabled && s.num_vertices > 0 && s.index_count > 0)
         .collect();
     let sum_nv: usize = active_secs.iter().map(|s| s.num_vertices).sum();
-    if sum_nv != total_verts {
+    if sum_nv == total_verts {
+        if let Ok(Some((idx_b, del_b, m_cnt))) =
+            extract_uasset_morph_buffers(&ua, &ue, &active_secs, total_verts)
+        {
+            let _ = write_atomic(&md.join("MorphIndices.buf"), &idx_b);
+            let _ = write_atomic(&md.join("MorphDeltas.buf"), &del_b);
+            return m_cnt;
+        }
+    }
+
+    // Spatial 3D vertex transfer for WWMI appearance mods / FModel meshes whose clothing vertex
+    // count differs from the base .pak SkeletalMesh while preserving face & eye geometry.
+    let Ok(src_pts) = extract_uasset_raw_morph_points(&ua, &ue, &sk.positions) else {
+        return 0;
+    };
+    if src_pts.is_empty() {
         return 0;
     }
-    if let Ok(Some((idx_b, del_b, m_cnt))) =
-        extract_uasset_morph_buffers(&ua, &ue, &active_secs, total_verts)
-    {
-        let _ = write_atomic(&md.join("MorphIndices.buf"), &idx_b);
-        let _ = write_atomic(&md.join("MorphDeltas.buf"), &del_b);
-        return m_cnt;
+    let Ok(pos_raw) = fs::read(&pos_file) else {
+        return 0;
+    };
+    if pos_raw.len() < total_verts * 12 {
+        return 0;
     }
-    0
+
+    let mut eligible = vec![false; total_verts];
+    let mut marked_any = false;
+    if let (Some(secs), Ok(idx_raw)) = (
+        bmap_val
+            .as_ref()
+            .and_then(|v| v.get("sections"))
+            .and_then(|v| v.as_array()),
+        fs::read(md.join("Index.buf")),
+    ) {
+        let total_idx = idx_raw.len() / 4;
+        for sec in secs {
+            let kind = sec.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            if !matches!(kind, "face" | "eye") {
+                continue;
+            }
+            let fi = sec.get("first_index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let ic = sec.get("index_count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let hi = (fi + ic).min(total_idx);
+            for k in fi..hi {
+                let o = k * 4;
+                let v = u32::from_le_bytes(idx_raw[o..o + 4].try_into().unwrap()) as usize;
+                if v < total_verts {
+                    eligible[v] = true;
+                    marked_any = true;
+                }
+            }
+        }
+    }
+    if !marked_any {
+        return 0;
+    }
+
+    const INV_CELL: f32 = 2.0; // 0.5 cm voxel grid
+    const MAX_DIST_SQ: f32 = 0.35 * 0.35; // 3.5 mm max match radius
+    let cell_of = |p: [f32; 3]| -> (i32, i32, i32) {
+        (
+            (p[0] * INV_CELL).floor() as i32,
+            (p[1] * INV_CELL).floor() as i32,
+            (p[2] * INV_CELL).floor() as i32,
+        )
+    };
+    let mut grid: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
+    for (i, &(p, _)) in src_pts.iter().enumerate() {
+        grid.entry(cell_of(p)).or_default().push(i);
+    }
+
+    let mut matched: Vec<(u32, usize)> = Vec::new();
+    for (v, &ok) in eligible.iter().enumerate() {
+        if !ok {
+            continue;
+        }
+        let o = v * 12;
+        let p = [
+            f32::from_le_bytes(pos_raw[o..o + 4].try_into().unwrap()),
+            f32::from_le_bytes(pos_raw[o + 4..o + 8].try_into().unwrap()),
+            f32::from_le_bytes(pos_raw[o + 8..o + 12].try_into().unwrap()),
+        ];
+        let (cx, cy, cz) = cell_of(p);
+        let mut best_i: Option<usize> = None;
+        let mut best_d2 = MAX_DIST_SQ;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
+                        for &si in bucket {
+                            let sp = src_pts[si].0;
+                            let d2 = (p[0] - sp[0]).powi(2)
+                                + (p[1] - sp[1]).powi(2)
+                                + (p[2] - sp[2]).powi(2);
+                            if d2 <= best_d2 {
+                                best_d2 = d2;
+                                best_i = Some(si);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(si) = best_i {
+            matched.push((v as u32, si));
+        }
+    }
+    if matched.len() < 16 {
+        return 0;
+    }
+
+    let mut idx_bytes = Vec::with_capacity(matched.len() * 4);
+    let mut del_bytes = Vec::with_capacity(matched.len() * NUM_CHANNELS * 16);
+    for (vi, si) in &matched {
+        idx_bytes.extend_from_slice(&vi.to_le_bytes());
+        let chs = &src_pts[*si].1;
+        for d in chs {
+            del_bytes.extend_from_slice(&d[0].to_le_bytes());
+            del_bytes.extend_from_slice(&d[1].to_le_bytes());
+            del_bytes.extend_from_slice(&d[2].to_le_bytes());
+            del_bytes.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+    }
+    if write_atomic(&md.join("MorphIndices.buf"), &idx_bytes).is_ok()
+        && write_atomic(&md.join("MorphDeltas.buf"), &del_bytes).is_ok()
+    {
+        matched.len()
+    } else {
+        0
+    }
 }
 
 // ==============================================================================

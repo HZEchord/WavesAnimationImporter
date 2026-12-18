@@ -366,6 +366,7 @@ impl Skeleton {
     }
 
     pub fn load_file(path: &Path) -> Result<Self> {
+        let _ = crate::wwmi_mod_import::ensure_ryu_phallus_rig_at_map(path);
         let raw = fs::read_to_string(path)
             .with_context(|| format!("failed to read skeleton {}", path.display()))?;
         let mut bm: BoneMapJson = serde_json::from_str(&raw)?;

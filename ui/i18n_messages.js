@@ -8,7 +8,6 @@ I18N_TABLES.push(String.raw`
 秧秧¦Yangyang¦秧秧
 秧秧（生成用）¦Yangyang (spawnable)¦秧秧（召喚用）
 秧秧（無帽）¦Yangyang (no hat)¦秧秧（帽子なし）
-秧秧（建議女角宿主）¦Yangyang (recommended female host)¦秧秧（女性キャラ用の推奨ホスト）
 守岸人¦Shorekeeper¦ショアキーパー
 長離¦Changli¦長離
 椿¦Camellya¦ツバキ
@@ -322,4 +321,135 @@ VMD 內沒有可用的身體骨骼動作（可能是鏡頭或表情檔）¦The V
 請先用「從遊戲直讀角色」匯入那位角色，再於「基底骨架」選擇它。¦Import that character with "Import from Game" first, then choose it as the base skeleton.¦先に「ゲームから読込」でそのキャラを読み込み、「ベース骨格」で選択してください。
 匯入官方以外的社群模型，目前仍有貼圖錯誤的風險。¦Community models, as opposed to official ones, may still show wrong textures.¦公式以外のコミュニティ製モデルは、現在もテクスチャが崩れる可能性があります。
 想要穩定的效果，請用「從遊戲直讀角色」匯入官方角色。¦For reliable results, import official characters with "Import from Game".¦安定した結果を求める場合は「ゲームから読込」で公式キャラを読み込んでください。
+殼層毛片（不畫）¦Fur shell cards (not drawn)¦ファーシェル（非描画）
+這是已烘焙好的 WAI 舞台模組，請直接放到 WWMI 的 Mods 資料夾使用，無須再當成外觀 Mod 匯入。¦This is an already-baked WAI stage mod. Put it directly into WWMI's Mods folder instead of importing it as an appearance mod.¦これはベイク済みの WAI ステージモジュールです。外見 Mod として読み込まず、そのまま WWMI の Mods フォルダに置いて使用してください。
+身體¦Body¦身体
+腿¦Legs¦脚
+腳¦Feet¦足
+鞋子¦Shoes¦靴
+裙子¦Skirt¦スカート
+內褲¦Panties¦下着
+絲襪¦Stockings¦ストッキング
+襪子¦Socks¦靴下
+前擺¦Front Flap¦前裾
+後擺¦Back Flap¦後裾
+奶蓋¦Bust Cover¦胸カバー
+胸帶¦Chest Strap¦胸バンド
+護肩¦Shoulder Guard¦肩当て
+護脖¦Neck Guard¦首当て
+紋身¦Tattoo¦タトゥー
+淫紋¦Crest Mark¦淫紋
+印記¦Mark¦刻印
+項鏈¦Necklace¦ネックレス
+手環¦Bracelet¦ブレスレット
+腳環¦Anklet¦アンクレット
+臂飾¦Armlet¦腕飾り
+手飄帶¦Arm Ribbon¦腕リボン
+飄帶¦Ribbon¦リボン
+乳環¦Nipple Ring¦ニップルリング
+乳貼¦Pasties¦ニップレス
+創可貼¦Band-Aid¦絆創膏
+刻度尺¦Scale Mark¦目盛り
+緊綁¦Binding¦緊縛
+衣服¦Clothes¦服
+上衣¦Top¦トップス
+褲子¦Pants¦ズボン
+短褲¦Shorts¦ショートパンツ
+長褲¦Trousers¦長ズボン
+內衣¦Underwear¦インナー
+胸罩¦Bra¦ブラジャー
+毛衣¦Sweater¦セーター
+外套¦Coat¦コート
+風衣¦Trench Coat¦トレンチコート
+連衣裙¦Dress¦ワンピース
+短裙¦Miniskirt¦ミニスカート
+長裙¦Long Skirt¦ロングスカート
+旗袍¦Qipao¦チャイナドレス
+髮型¦Hairstyle¦髪型
+眉毛¦Eyebrows¦眉毛
+嘴巴¦Mouth¦口
+耳朵¦Ears¦耳
+耳環¦Earrings¦イヤリング
+肩膀¦Shoulders¦肩
+手臂¦Arms¦腕
+手指¦Fingers¦指
+手套¦Gloves¦手袋
+袖子¦Sleeves¦袖
+領子¦Collar¦襟
+帽子¦Hat¦帽子
+頭飾¦Headwear¦頭飾り
+髮飾¦Hair Ornament¦髪飾り
+眼鏡¦Glasses¦眼鏡
+腰帶¦Waistband¦ウエストバンド
+皮帶¦Belt¦ベルト
+口袋¦Pocket¦ポケット
+鈕扣¦Buttons¦ボタン
+圍巾¦Scarf¦マフラー
+披肩¦Shawl¦ショール
+斗篷¦Cloak¦マント
+圍裙¦Apron¦エプロン
+鞋¦Footwear¦シューズ
+高跟¦Heels¦ヒール
+高跟鞋¦High Heels¦ハイヒール
+靴子¦Boots¦ブーツ
+拖鞋¦Slippers¦スリッパ
+鞋帶¦Shoelaces¦靴紐
+襪圈¦Garter Ring¦ガーターリング
+吊帶¦Suspenders¦サスペンダー
+網襪¦Fishnets¦網タイツ
+透明¦Sheer¦半透明
+隱藏¦Hide¦非表示
+顯示¦Show¦表示
+全部¦All¦すべて
+左¦Left¦左
+右¦Right¦右
+前¦Front¦前
+後¦Back¦後
+上¦Upper¦上
+下¦Lower¦下
+內側¦Inner¦内側
+外側¦Outer¦外側
+中¦Middle¦中央
+大¦Large¦大
+小¦Small¦小
+長¦Long¦長
+短¦Short¦短
+黑¦Black¦黒
+白¦White¦白
+紅¦Red¦赤
+藍¦Blue¦青
+紫¦Purple¦紫
+粉¦Pink¦ピンク
+黃¦Yellow¦黄
+綠¦Green¦緑
+金¦Gold¦金
+銀¦Silver¦銀
+尾巴¦Tail¦尻尾
+翅膀¦Wings¦翼
+角¦Horns¦角
+光環¦Halo¦ヘイロー
+武器¦Weapon¦武器
+劍¦Sword¦剣
+盾¦Shield¦盾
+弓¦Bow¦弓
+槍¦Spear¦槍
+寶石¦Gem¦宝石
+珠子¦Beads¦ビーズ
+鏈子¦Chain¦チェーン
+環¦Ring¦リング
+結¦Knot¦結び
+蝴蝶結¦Bowknot¦蝶結び
+絲帶¦Silk Ribbon¦シルクリボン
+緞帶¦Satin Ribbon¦サテンリボン
+花¦Flower¦花
+月¦Moon¦月
+星¦Star¦星
+心¦Heart¦心
+愛心¦Heart Mark¦ハート
+貓¦Cat¦猫
+兔¦Rabbit¦兎
+狐¦Fox¦狐
+{0} ({1}):¦{0} ({1}):¦{0} ({1}):
+{0} {1} ({2})¦{0} {1} ({2})¦{0} {1} ({2})
+{0} {1} ({2}):¦{0} {1} ({2}):¦{0} {1} ({2}):
 `);

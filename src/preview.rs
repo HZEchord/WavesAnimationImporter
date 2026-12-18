@@ -1,5 +1,5 @@
 use crate::group_bake::{placement_matrix, PartnerMode};
-use crate::interaction::attachment_marker_for_preview;
+use crate::interaction::{analyze_pair_contact_and_apply_mouth, attachment_marker_for_preview};
 use crate::library::{Library, PartnerConfigEntry};
 use crate::math::{mat4_trans, Mat4};
 use crate::paired::{find_preset, generate_host_interaction_clip, Placement};
@@ -560,7 +560,7 @@ pub fn build_preview_payload(lib: &mut Library, req: &PreviewRequest) -> Result<
         req.motion_token.clone()
     };
 
-    let host_clip = if let Some(act) = h_tok.strip_prefix("pose:") {
+    let mut host_clip = if let Some(act) = h_tok.strip_prefix("pose:") {
         if let Some((_, first_pclip, first_place, _, _)) = partner_clips.first() {
             if let Some(preset) = find_preset(act) {
                 let (first_psk, _, _, _, _) = &partner_clips[0];
@@ -605,17 +605,61 @@ pub fn build_preview_payload(lib: &mut Library, req: &PreviewRequest) -> Result<
     };
     if !amode.eq_ignore_ascii_case("off") && !partner_clips.is_empty() {
         let h_offs = resolved_offsets_for(lib, req, &host_id);
+        let eff_offset = if req.attach_offset != [0.0, 0.0, 0.0] {
+            req.attach_offset
+        } else {
+            lib.settings.attach_offset
+        };
+        let mut best_score = (0usize, -1i64, i64::MIN);
+        let mut best_hclip: Option<Clip> = None;
+        let mut best_idx = 0usize;
+        for (idx, (ref p_sk, ref mut p_clip, ref p_place, _, ref p_cfg)) in
+            partner_clips.iter_mut().enumerate()
+        {
+            let mut cand_h = host_clip.clone();
+            let p_offs = resolved_offsets_for(lib, req, &p_cfg.character);
+            let p_placement = [p_place.right, p_place.forward, p_place.up, p_place.yaw];
+            let res = analyze_pair_contact_and_apply_mouth(
+                &host_sk,
+                &mut cand_h,
+                h_offs.as_ref(),
+                p_sk,
+                p_clip,
+                p_offs.as_ref(),
+                p_placement,
+                amode,
+                eff_offset,
+            );
+            let dist_sq_mm = ((p_place.right * p_place.right
+                + p_place.forward * p_place.forward
+                + p_place.up * p_place.up)
+                * 100.0) as i64;
+            let score = (
+                res.engaged_frames,
+                (res.avg_contact_rate * 1_000_000.0) as i64,
+                -dist_sq_mm,
+            );
+            if best_hclip.is_none() || score > best_score {
+                best_score = score;
+                best_hclip = Some(cand_h);
+                best_idx = idx;
+            }
+        }
+        if let Some(chosen_h) = best_hclip {
+            host_clip = chosen_h;
+        }
+        let (ref pb_sk, ref pb_clip, ref pb_place, _, ref pb_cfg) = partner_clips[best_idx];
+        let pb_offs = resolved_offsets_for(lib, req, &pb_cfg.character);
+        let pb_placement = [pb_place.right, pb_place.forward, pb_place.up, pb_place.yaw];
         let all_m = attachment_marker_for_preview(
-            &host_sk,
-            &host_clip,
-            h_offs.as_ref(),
-            if req.attach_offset != [0.0, 0.0, 0.0] {
-                req.attach_offset
-            } else {
-                lib.settings.attach_offset
-            },
+            pb_sk,
+            pb_clip,
+            pb_offs.as_ref(),
+            pb_placement,
+            amode,
+            eff_offset,
         );
-        let step = downsample_step(host_clip.frame_count.max(1));
+        let step = downsample_step(pb_clip.frame_count.max(1));
         attach_markers = all_m.into_iter().step_by(step).collect();
     }
 

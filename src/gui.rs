@@ -9,7 +9,7 @@ use crate::library::{Library, PairCalibration, PartnerConfigEntry};
 use crate::paired::INTERACTION_PRESETS;
 use crate::preview::{build_preview_payload, PreviewRequest};
 use crate::wwmi_loader;
-use crate::wwmi_mod_import::{guess_base_character, inspect_wwmi_mod_toggles, open_mod};
+use crate::wwmi_mod_import::{guess_base_character, mod_options, open_mod};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -528,6 +528,9 @@ fn load_hosts_array(skel_write_dir: Option<&Path>) -> Vec<serde_json::Value> {
             let name = info
                 .get("name")
                 .and_then(|v| v.as_str())
+                // Versions up to 1.2.9 saved a longer name with a recommendation ("\u5efa\u8b70") in the
+                // user's folder.
+                .map(|n| if id == "yangyang" && n.contains("\u{5efa}\u{8b70}") { "秧秧" } else { n })
                 .unwrap_or(&id)
                 .to_string();
             serde_json::json!({ "id": id, "name": name })
@@ -702,7 +705,10 @@ fn apply_stage_draft(
         }
     }
     if let Some(v) = body.get("attach_mode").and_then(|v| v.as_str()) {
-        if matches!(v, "off" | "auto" | "mouth" | "pelvis") {
+        if matches!(
+            v,
+            "off" | "auto" | "mouth" | "pelvis" | "left_hand" | "right_hand"
+        ) {
             lib.settings.attach_mode = v.to_string();
         }
     }
@@ -1394,17 +1400,20 @@ fn handle_api(
         }
         "guess-base-char" => {
             let mut src = PathBuf::from(str_req("source")?);
-            // Entries of a .zip can be read one by one, the others have to be unpacked first.
             let mut _unpacked = None;
-            if crate::archive::is_archive(&src) && !crate::archive::is_zip(&src) {
+            if crate::archive::is_archive(&src) {
                 let (root, guard) = open_mod(&src)?;
                 src = root;
                 _unpacked = Some(guard);
             }
             let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
             let guess = guess_base_character(&src, &st.lib.characters);
-            let toggles = inspect_wwmi_mod_toggles(&src);
-            Ok(serde_json::json!({ "base_character": guess, "toggles": toggles }))
+            drop(st);
+            let found = mod_options(&src).unwrap_or_else(|e| {
+                diag::warn("WWMI_MOD", &format!("options not readable: {e:#}"));
+                Default::default()
+            });
+            Ok(serde_json::json!({ "base_character": guess, "toggles": found.options, "unusable": found.unusable }))
         }
         "import-wwmi-mod" => {
             let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
