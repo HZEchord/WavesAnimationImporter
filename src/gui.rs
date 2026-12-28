@@ -1687,10 +1687,11 @@ fn handle_api(
             let info = deps::check_app_update()?;
             let p_clone = proxy.clone();
             let exe = deps::apply_self_update(&info, &move |m| push_progress(&p_clone, m))?;
-            wwmi_loader::spawn_detached(&exe, &[])?;
+            let pid_str = std::process::id().to_string();
+            wwmi_loader::spawn_detached(&exe, &["gui", "--wait-pid", &pid_str])?;
             let p_quit = proxy.clone();
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(250));
+                std::thread::sleep(std::time::Duration::from_millis(180));
                 let _ = p_quit.send_event(UserEvent::QuitApp);
             });
             Ok(serde_json::json!({ "ok": true, "restarting": true, "latest_version": info.latest_version }))

@@ -19,7 +19,7 @@ const { api } = ctx;
 // Not shown in the window: mod.ini comments, bone names, the Chinese manual and log report.
 const SKIP_FILES = new Set(['vmd.rs:bones', 'diag.rs', 'live_bridge.rs', 'main.rs', 'build.rs']);
 const SKIP_TEXT = [
-  /^\s*;/, /^\n/, /\[Key|\[Resource|\[TextureOverride/, /^使用說明\.txt$/, /^WAI 自訂互動音效/, /^載入器就緒（/, /^｜/,
+  /^\s*;/, /^\n/, /\[Key|\[Resource|\[TextureOverride/, /^使用說明\.txt$/, /^AI排錯與架構指南\.md$/, /^WAI 自訂互動音效/, /^載入器就緒（/, /^｜/,
   /[ぁ-んァ-ン]/, /^\{(jp|side)\}/, /^（生成用）\|/, /ＩＫ|IK$/, /由 WuWaAnimat/,
 ];
 const BONES = new Set('骨盆 腰 胸 上胸 脖子 頭 左 右 鎖骨 上臂 前臂 手 大腿 小腿 腳 腳尖 下半身 上半身 上半身2 上半身3 首 肩 腕 手首 足 足首 親指 人指 中指 薬指 小指 顎 両目 左目 右目 上 困る 真面目 左腕 右腕 左親指0 左親指０ 右親指0 右親指０ 微笑 怒り 笑顔 驚き'.split(' '));

@@ -1090,6 +1090,9 @@ pub fn apply_self_update(info: &AppUpdateInfo, progress: &dyn Fn(&str)) -> Resul
         if let Some(readme) = find_file_recursive(&unpack, "使用說明.txt") {
             let _ = fs::copy(&readme, exe_dir.join("使用說明.txt"));
         }
+        if let Some(ai_doc) = find_file_recursive(&unpack, "AI排錯與架構指南.md") {
+            let _ = fs::copy(&ai_doc, exe_dir.join("AI排錯與架構指南.md"));
+        }
         progress("更新完成，準備重新啟動新版啟動器…");
         Ok(current_exe.clone())
     })();

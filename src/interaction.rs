@@ -296,13 +296,20 @@ fn partner_mouth_entrance(
     }
 }
 
-/// Detects the anatomical pelvic/vaginal entrance in `Bip001Pelvis`-local bind space from the
-/// character's central groin mesh surface (`Position.buf`) across all female body scales.
-fn detect_pelvis_local_in_hips(sk: &Skeleton, pelvis_idx: usize) -> Option<Vec3> {
+/// Detects the anatomical pelvic/vaginal canal orifice in `Bip001Pelvis`-local bind space and
+/// returns `(pelvis_local_orifice_cm, hip_scale_s)` across all female body scales (`FemaleS`..`FemaleXL`).
+/// Shifts `1.15 * s` inward (`-p_bfwd`) from the outer anterior labia surface so the internal canal
+/// enters through the true central vaginal opening rather than hugging the outer mons pubis skin.
+fn detect_pelvis_local_in_hips(
+    sk: &Skeleton,
+    pelvis_idx: usize,
+    p_bfwd: Vec3,
+) -> Option<(Vec3, f64)> {
     let md = sk.mesh_dir.as_ref()?;
-    let (bind_pt, _) = crate::face_morph::detect_female_vulva_bind_center(sk, md)?;
+    let (bind_outer, s) = crate::face_morph::detect_female_vulva_bind_center(sk, md)?;
+    let bind_orifice = vec3_sub(bind_outer, vec3_scale(p_bfwd, 1.15 * s));
     let inv_pelvis = mat4_inv_affine(&sk.bind[pelvis_idx]);
-    Some(mat4_transform_point(&inv_pelvis, bind_pt))
+    Some((mat4_transform_point(&inv_pelvis, bind_orifice), s))
 }
 
 /// Solves for the internal virtual canal aim target `E + s * C` while constraining the perpendicular
@@ -354,6 +361,7 @@ fn clamp_canal_tip_corridor(
     up_range: (f64, f64),
     max_lat: f64,
     max_miss_cm: f64,
+    mid_fwd_max: Option<f64>,
 ) -> Vec3 {
     let v_ent = vec3_sub(entrance, probe_base);
     let d = vec3_norm(v_ent);
@@ -367,9 +375,26 @@ fn clamp_canal_tip_corridor(
     let u_up = vec3_dot(rel, axes.up);
     let u_fwd = vec3_dot(rel, axes.forward);
 
-    let c_r = u_r.clamp(-max_lat, max_lat);
+    let mut c_r = u_r.clamp(-max_lat, max_lat);
     let c_up = u_up.clamp(up_range.0, up_range.1);
-    let c_fwd = u_fwd.clamp(fwd_range.0, fwd_range.1);
+    let mut c_fwd = u_fwd.clamp(fwd_range.0, fwd_range.1);
+
+    // Also guard the mid-shaft joint (`Bip001DihShaft`, at `0.5 * shaft_len`) so its dorsal
+    // surface (`radius ~2.12 cm`) cannot poke through the lower pubic mons before bending.
+    if let Some(m_max) = mid_fwd_max {
+        let raw_mid = vec3_add(probe_base, vec3_scale(raw_dir, 0.5 * shaft_len));
+        let rel_m = vec3_sub(raw_mid, entrance);
+        let m_up = vec3_dot(rel_m, axes.up);
+        let m_fwd = vec3_dot(rel_m, axes.forward);
+        if m_up > 0.10 && m_fwd > m_max {
+            c_fwd = (c_fwd - 2.0 * (m_fwd - m_max)).clamp(fwd_range.0, fwd_range.1);
+        }
+        let m_lat = vec3_dot(rel_m, axes.right);
+        if m_up > 0.10 && m_lat.abs() > max_lat * 0.85 {
+            c_r = c_r.clamp(-max_lat * 0.85, max_lat * 0.85);
+        }
+    }
+
     if (c_r - u_r).abs() < 1e-4 && (c_up - u_up).abs() < 1e-4 && (c_fwd - u_fwd).abs() < 1e-4 {
         return aim_pt;
     }
@@ -445,8 +470,9 @@ fn distal_shaft_corridor_tip(
     ))
 }
 
-/// Calibrated WuWa `PelvicAnchor` in cm (using mesh-detected crotch entrance when available,
-/// otherwise calibrated WuWa hip proportions `-0.39 * up + 0.08 * forward`).
+/// Calibrated WuWa `PelvicAnchor` in cm using bind-calibrated `Bip001Pelvis` axes (avoiding the
+/// static `+11..18°` forward bind tilt of `Bip001Spine - hips` that would push the shaft toward
+/// the anterior belly skin, while still pulling backward during lumbar hyperlordosis).
 fn partner_pelvic_anchor(
     partner_sk: &Skeleton,
     p_world_frame: &[Mat4],
@@ -454,48 +480,65 @@ fn partner_pelvic_anchor(
     p_pelvis_i: usize,
     p_bfwd: Vec3,
     p_bup: Vec3,
-    pelvis_local_hips: Option<Vec3>,
+    pelvis_local_hips: Option<(Vec3, f64)>,
     attach_offset: [f64; 3],
-) -> (Vec3, AttachAxes) {
+) -> (Vec3, AttachAxes, f64) {
     let pw_pelvis = mat4_mul(pmat, &p_world_frame[p_pelvis_i]);
     let (pp_pos, pp_fwd, pp_up) =
         bone_frame_from_mats(&partner_sk.bind[p_pelvis_i], &pw_pelvis, p_bfwd, p_bup);
+    let detected_s = pelvis_local_hips.map(|(_, s)| s);
 
-    let (Some(&li), Some(&ri), Some(&si)) = (
+    let (Some(&li), Some(&ri)) = (
         partner_sk.index.get("Bip001LThigh"),
         partner_sk.index.get("Bip001RThigh"),
-        partner_sk.index.get("Bip001Spine"),
     ) else {
         let axes = AttachAxes {
             right: vec3_normalize(vec3_cross(pp_up, pp_fwd)),
             up: pp_up,
             forward: pp_fwd,
         };
-        let raw = if let Some(loc) = pelvis_local_hips {
+        let raw = if let Some((loc, _)) = pelvis_local_hips {
             mat4_transform_point(&pw_pelvis, loc)
         } else {
-            vec3_add(pp_pos, vec3_sub(vec3_scale(pp_fwd, 1.2), vec3_scale(pp_up, 5.4)))
+            vec3_add(pp_pos, vec3_sub(vec3_scale(pp_fwd, 0.2), vec3_scale(pp_up, 5.4)))
         };
-        return (offset_anchor(raw, &axes, attach_offset), axes);
+        return (offset_anchor(raw, &axes, attach_offset), axes, detected_s.unwrap_or(1.0));
     };
 
     let left = mat4_trans(&mat4_mul(pmat, &p_world_frame[li]));
     let right_hip = mat4_trans(&mat4_mul(pmat, &p_world_frame[ri]));
-    let spine = mat4_trans(&mat4_mul(pmat, &p_world_frame[si]));
     let across = vec3_sub(right_hip, left);
     let width = vec3_norm(across);
+    let hip_scale = detected_s.unwrap_or_else(|| (width / 14.0).clamp(0.65, 1.80));
     if width < 1.0 {
         let axes = AttachAxes {
             right: vec3_normalize(vec3_cross(pp_up, pp_fwd)),
             up: pp_up,
             forward: pp_fwd,
         };
-        return (offset_anchor(pp_pos, &axes, attach_offset), axes);
+        return (offset_anchor(pp_pos, &axes, attach_offset), axes, hip_scale);
     }
     let across_u = vec3_scale(across, 1.0 / width);
     let hips = vec3_scale(vec3_add(left, right_hip), 0.5);
-    let up_raw = vec3_sub(spine, hips);
-    let up_ortho = vec3_sub(up_raw, vec3_scale(across_u, vec3_dot(up_raw, across_u)));
+
+    // Bind-calibrated pelvis vertical axis (`0°` static forward bias across all female rigs),
+    // pulling gently backward when `Bip001Spine` arches into lumbar lordosis so the upper shaft
+    // follows the deformed lower abdomen without ever leaning forward on spine crunches.
+    let mut base_up = pp_up;
+    if let Some(&si) = partner_sk.index.get("Bip001Spine") {
+        let pw_spine = mat4_mul(pmat, &p_world_frame[si]);
+        let (_, _, sp_up) =
+            bone_frame_from_mats(&partner_sk.bind[si], &pw_spine, p_bfwd, p_bup);
+        let arch_back = vec3_dot(sp_up, pp_fwd).min(0.0);
+        if arch_back < -1e-3 {
+            base_up = safe_normalize(
+                vec3_add(pp_up, vec3_scale(pp_fwd, 0.42 * arch_back)),
+                pp_up,
+            );
+        }
+    }
+
+    let up_ortho = vec3_sub(base_up, vec3_scale(across_u, vec3_dot(base_up, across_u)));
     let up = if vec3_norm(up_ortho) > 1e-4 {
         vec3_normalize(up_ortho)
     } else {
@@ -507,15 +550,15 @@ fn partner_pelvic_anchor(
     }
     let right = vec3_normalize(vec3_cross(up, forward));
     let axes = AttachAxes { right, up, forward };
-    let raw = if let Some(loc) = pelvis_local_hips {
+    let raw = if let Some((loc, _)) = pelvis_local_hips {
         mat4_transform_point(&pw_pelvis, loc)
     } else {
         vec3_add(
             hips,
-            vec3_scale(vec3_sub(vec3_scale(forward, 0.16), vec3_scale(up, 0.37)), width),
+            vec3_scale(vec3_sub(vec3_scale(forward, 0.06), vec3_scale(up, 0.37)), width),
         )
     };
-    (offset_anchor(raw, &axes, attach_offset), axes)
+    (offset_anchor(raw, &axes, attach_offset), axes, hip_scale)
 }
 
 /// EAI `PalmAnchor` + `PalmAxes` adapted to WuWa cm coordinates.
@@ -800,7 +843,7 @@ pub fn analyze_pair_contact_and_apply_mouth(
         .unwrap_or(p_pelvis_i);
     let p_neck_i = partner_sk.index.get("Bip001Neck").copied();
     let lip_local_head = detect_lip_local_in_head(partner_sk, p_head_i);
-    let pelvis_local_hips = detect_pelvis_local_in_hips(partner_sk, p_pelvis_i);
+    let pelvis_local_hips = detect_pelvis_local_in_hips(partner_sk, p_pelvis_i, p_bfwd);
 
     let h_world = host_sk.fk(&host_sk.locals_from_clip_with_offsets(host_clip, host_offsets));
     let p_world =
@@ -844,13 +887,14 @@ pub fn analyze_pair_contact_and_apply_mouth(
     // Maximum bend angle (75 degrees) lets the base rotate into perpendicular alignment with
     // oral and pelvic virtual canals without unnatural base kinking.
     const MAX_AIM_RAD: f64 = 75.0 * PI / 180.0;
-    const MAX_DISTAL_BEND_RAD: f64 = 52.0 * PI / 180.0;
+    const MAX_DISTAL_BEND_RAD: f64 = 65.0 * PI / 180.0;
     let smooth_step = 1.0 - (-24.0 * dt.min(0.05)).exp();
 
     let mut q_aim_bind_frames = vec![QUAT_IDENTITY; f_cnt];
     let mut q_distal_bind_frames = vec![QUAT_IDENTITY; f_cnt];
     let mut mouth_frames = Vec::with_capacity(f_cnt);
     let mut base_frames = Vec::with_capacity(f_cnt);
+    let mut mid_aimed_frames = Vec::with_capacity(f_cnt);
     let mut shaft_len_frames = Vec::with_capacity(f_cnt);
     let mut tip_aimed_frames = Vec::with_capacity(f_cnt);
     let mut marker_frames = Vec::with_capacity(f_cnt);
@@ -918,7 +962,7 @@ pub fn analyze_pair_contact_and_apply_mouth(
             lip_local_head,
             attach_offset,
         );
-        let (pelvis_pt, pelvis_axes) = partner_pelvic_anchor(
+        let (pelvis_pt, pelvis_axes, pelvis_scale) = partner_pelvic_anchor(
             partner_sk,
             &p_world[pf],
             &pmat,
@@ -983,27 +1027,43 @@ pub fn analyze_pair_contact_and_apply_mouth(
                 (-2.85, 1.85),
                 2.0,
                 1.95,
+                None,
             );
             Some((aim_pt, score))
         };
+
+        let s_pelvis = pelvis_scale.clamp(0.70, 1.35);
+        let pel_fwd_range = (-2.8 * s_pelvis, 0.35 * s_pelvis);
+        let pel_up_range = (0.3, 13.2 * s_pelvis);
+        let pel_max_lat = 2.2 * s_pelvis;
 
         let check_pelvis = |is_eng: bool, explicit: bool| -> Option<(Vec3, f64)> {
             let reach_vec = vec3_sub(pelvis_pt, probe_base);
             let reach = vec3_norm(reach_vec);
             let tip_dist = vec3_norm(vec3_sub(pelvis_pt, probe_tip));
+            let shaft_vec = vec3_sub(probe_tip, probe_base);
             let max_reach = shaft_len * if explicit { 1.65 } else if is_eng { 1.40 } else { 1.30 };
-            let max_tip = if explicit { 28.0 } else if is_eng { 20.0 } else { 15.5 };
+            let max_tip = if explicit {
+                28.0
+            } else if is_eng {
+                (shaft_len * 1.35).max(23.5)
+            } else {
+                (shaft_len * 1.18).max(19.5)
+            };
             if reach < 1.5 || reach > max_reach || tip_dist > max_tip {
+                return None;
+            }
+            if !explicit && vec3_dot(reach_vec, shaft_vec) < 0.08 * reach * shaft_len {
                 return None;
             }
             let score = (1.0 - (tip_dist / max_tip)).clamp(0.05, 1.0);
             // Virtual pelvic canal: guide the entered tip along the internal vaginal canal
-            // (+up, slightly +forward toward the inner lower belly) so the shaft base turns
-            // cleanly into the entrance while staying inside the abdomen.
+            // (+up with slight +0.03 forward hug) while keeping both mid-shaft and glans
+            // >= 2.25 cm behind the anterior lower belly & mons pubis skin across all scales.
             let pelvic_canal = safe_normalize(
                 vec3_add(
-                    vec3_scale(pelvis_axes.up, 0.96),
-                    vec3_scale(pelvis_axes.forward, 0.22),
+                    vec3_scale(pelvis_axes.up, 0.999),
+                    vec3_scale(pelvis_axes.forward, 0.03),
                 ),
                 pelvis_axes.up,
             );
@@ -1014,10 +1074,11 @@ pub fn analyze_pair_contact_and_apply_mouth(
                 raw_aim,
                 shaft_len,
                 &pelvis_axes,
-                (-2.6, 1.85),
-                (0.4, 15.0),
-                2.5,
-                2.25,
+                pel_fwd_range,
+                pel_up_range,
+                pel_max_lat,
+                2.35 * s_pelvis,
+                Some(0.15 * s_pelvis),
             );
             Some((aim_pt, score))
         };
@@ -1090,13 +1151,25 @@ pub fn analyze_pair_contact_and_apply_mouth(
         };
 
         q_cur = quat_nlerp(q_cur, q_desired, smooth_step);
-        let aimed_shaft_bind = quat_rotate_vec3(q_cur, bind_shaft_dir);
-        let straight_vec_w = mat3_mul_vec3(&w_rot_base, aimed_shaft_bind);
-        let straight_tip = vec3_add(probe_base, straight_vec_w);
-        let mid_pt = vec3_add(probe_base, vec3_scale(straight_vec_w, 0.5));
-        let r_after_base = mat3_mul(&w_rot_base, &quat_to_mat3(q_cur));
+        let has_shaft_joint = dih_shaft_i.is_some();
+        let (q_b_cur, q_s0_cur) = if has_shaft_joint {
+            (
+                quat_nlerp(QUAT_IDENTITY, q_cur, 0.92),
+                quat_nlerp(QUAT_IDENTITY, q_cur, 0.08),
+            )
+        } else {
+            (q_cur, QUAT_IDENTITY)
+        };
+        let prox_half_bind = quat_rotate_vec3(q_b_cur, vec3_scale(bind_shaft_dir, 0.5));
+        let mid_pt = vec3_add(probe_base, mat3_mul_vec3(&w_rot_base, prox_half_bind));
+        let r_after_b = mat3_mul(&w_rot_base, &quat_to_mat3(q_b_cur));
+        let r_after_s0 = mat3_mul(&r_after_b, &quat_to_mat3(q_s0_cur));
+        let straight_tip = vec3_add(
+            mid_pt,
+            mat3_mul_vec3(&r_after_s0, vec3_scale(bind_shaft_dir, 0.5)),
+        );
 
-        let safe_distal = if engaged && dih_shaft_i.is_some() {
+        let safe_distal = if engaged && has_shaft_joint {
             match active_auto_kind {
                 AttachTarget::Pelvis => distal_shaft_corridor_tip(
                     probe_base,
@@ -1104,9 +1177,9 @@ pub fn analyze_pair_contact_and_apply_mouth(
                     pelvis_pt,
                     shaft_len,
                     &pelvis_axes,
-                    (-2.6, 1.85),
-                    (0.4, 15.0),
-                    2.5,
+                    pel_fwd_range,
+                    pel_up_range,
+                    pel_max_lat,
                 ),
                 AttachTarget::Mouth => distal_shaft_corridor_tip(
                     probe_base,
@@ -1125,20 +1198,21 @@ pub fn analyze_pair_contact_and_apply_mouth(
         };
         let q_distal_desired = if let Some(st_pt) = safe_distal {
             let desired_local =
-                mat3_mul_vec3(&mat3_transpose(&r_after_base), vec3_sub(st_pt, mid_pt));
+                mat3_mul_vec3(&mat3_transpose(&r_after_s0), vec3_sub(st_pt, mid_pt));
             aim_rotation_clamped(bind_shaft_dir, desired_local, MAX_DISTAL_BEND_RAD)
         } else {
             QUAT_IDENTITY
         };
         q_distal_cur = quat_nlerp(q_distal_cur, q_distal_desired, smooth_step);
         let distal_half_bind = quat_rotate_vec3(q_distal_cur, vec3_scale(bind_shaft_dir, 0.5));
-        let aimed_tip = vec3_add(mid_pt, mat3_mul_vec3(&r_after_base, distal_half_bind));
+        let aimed_tip = vec3_add(mid_pt, mat3_mul_vec3(&r_after_s0, distal_half_bind));
 
         if recording {
             q_aim_bind_frames[f] = q_cur;
             q_distal_bind_frames[f] = q_distal_cur;
             mouth_frames.push(mouth);
             base_frames.push(probe_base);
+            mid_aimed_frames.push(mid_pt);
             shaft_len_frames.push(shaft_len);
             tip_aimed_frames.push(aimed_tip);
             marker_frames.push(marker_pt);
@@ -1277,24 +1351,36 @@ pub fn analyze_pair_contact_and_apply_mouth(
                 pass_i - warm_frames
             };
             let b_w = base_frames[f];
+            let m_w = mid_aimed_frames[f];
             let t_w = tip_aimed_frames[f];
             let e_w = pelvis_entrance_frames[f];
-            let seg = vec3_sub(t_w, b_w);
-            let seg_len = vec3_norm(seg);
+            let seg1 = vec3_sub(m_w, b_w);
+            let seg2 = vec3_sub(t_w, m_w);
+            let len1 = vec3_norm(seg1);
+            let len2 = vec3_norm(seg2);
             let mut req_spread = 0.0_f64;
-            if engaged_flag_frames[f] > 0.5 && seg_len > 4.0 {
-                let u_seg = vec3_scale(seg, 1.0 / seg_len);
+            if engaged_flag_frames[f] > 0.5 && (len1 + len2) > 4.0 {
+                let seg_dist = |a: Vec3, seg: Vec3, slen: f64| -> f64 {
+                    if slen < 1e-4 {
+                        return vec3_norm(vec3_sub(e_w, a));
+                    }
+                    let u = vec3_scale(seg, 1.0 / slen);
+                    let s = (vec3_dot(vec3_sub(e_w, a), u) / slen).clamp(0.0, 1.0);
+                    vec3_norm(vec3_sub(vec3_add(a, vec3_scale(seg, s)), e_w))
+                };
+                // Measure radial alignment against the actual 2-joint curved shaft polyline
+                // `[b_w -> m_w, m_w -> t_w]` rather than the straight chord `b_w -> t_w`.
+                let radial_miss = seg_dist(b_w, seg1, len1).min(seg_dist(m_w, seg2, len2));
                 let reach_ent = vec3_norm(vec3_sub(e_w, b_w));
-                let s_ent = (vec3_dot(vec3_sub(e_w, b_w), u_seg) / seg_len).clamp(0.0, 1.0);
-                let closest = vec3_add(b_w, vec3_scale(seg, s_ent));
-                let radial_miss = vec3_norm(vec3_sub(closest, e_w));
                 let pen_cm = shaft_len_frames[f] - reach_ent;
-                if pen_cm >= -0.8 && radial_miss <= 4.8 {
+                // Begin parting the outer labia majora (`pen_cm >= -2.5 cm`, ~1.3 cm outside the
+                // deeper canal orifice) as soon as the glans presses into the outer lips.
+                if pen_cm >= -2.5 && radial_miss <= 5.2 {
                     let s_cross = (reach_ent / shaft_len_frames[f].max(1.0)).clamp(0.0, 1.0);
                     let r_here = shaft_radius_cm(s_cross);
-                    let entry_ramp = ((pen_cm + 0.8) / 2.6).clamp(0.0, 1.0);
-                    let align_f = (1.0 - (radial_miss - 1.8).max(0.0) / 3.0).clamp(0.0, 1.0);
-                    req_spread = ((r_here / 1.78) * entry_ramp * align_f).clamp(0.0, 1.10);
+                    let entry_ramp = ((pen_cm + 2.5) / 3.1).clamp(0.0, 1.0);
+                    let align_f = (1.0 - (radial_miss - 2.2).max(0.0) / 3.0).clamp(0.0, 1.0);
+                    req_spread = ((r_here / 1.72) * entry_ramp * align_f).clamp(0.0, 1.15);
                 }
             }
             let alpha = if req_spread >= cur_spread { k_open } else { k_close };
@@ -1308,7 +1394,7 @@ pub fn analyze_pair_contact_and_apply_mouth(
             let mut v_seq = Vec::with_capacity(p_cnt);
             for pf in 0..p_cnt {
                 let f = (pf * (f_cnt - 1)) / (p_cnt.max(2) - 1).max(1);
-                v_seq.push((spread_frames[f] as f32).clamp(0.0, 1.10));
+                v_seq.push((spread_frames[f] as f32).clamp(0.0, 1.15));
             }
             partner_clip.morphs.insert(
                 crate::face_morph::PELVIC_SPREAD_CHANNEL.to_string(),
@@ -1474,7 +1560,7 @@ pub fn attachment_marker_for_preview(
         .unwrap_or(p_pelvis_i);
     let p_neck_i = partner_sk.index.get("Bip001Neck").copied();
     let lip_local_head = detect_lip_local_in_head(partner_sk, p_head_i);
-    let pelvis_local_hips = detect_pelvis_local_in_hips(partner_sk, p_pelvis_i);
+    let pelvis_local_hips = detect_pelvis_local_in_hips(partner_sk, p_pelvis_i, p_bfwd);
     let p_world =
         partner_sk.fk(&partner_sk.locals_from_clip_with_offsets(partner_clip, partner_offsets));
     let pmat = placement_matrix(placement[0], placement[1], placement[2], placement[3]);
@@ -2368,10 +2454,11 @@ mod tests {
             raw_aim,
             l,
             &axes,
-            (-2.6, 1.85),
-            (0.4, 15.0),
-            2.5,
-            2.25,
+            (-2.8, 0.35),
+            (0.3, 13.2),
+            2.2,
+            2.35,
+            Some(0.15),
         );
         let c_dir = vec3_normalize(vec3_sub(clamped_aim, b));
         let straight_c_tip = vec3_add(b, vec3_scale(c_dir, l));
@@ -2382,17 +2469,17 @@ mod tests {
             e,
             l,
             &axes,
-            (-2.6, 1.85),
-            (0.4, 15.0),
-            2.5,
+            (-2.8, 0.35),
+            (0.3, 13.2),
+            2.2,
         )
         .expect("steep high supine pose should activate mid-shaft corridor curve");
         let distal_dir = vec3_normalize(vec3_sub(safe_d, mid_c));
         let c_tip = vec3_add(mid_c, vec3_scale(distal_dir, 0.5 * l));
         let c_fwd = vec3_dot(vec3_sub(c_tip, e), axes.forward);
         assert!(
-            c_fwd < raw_fwd - 2.5 && c_fwd <= 2.3,
-            "2-bone curved tip must stay safely beneath belly skin: raw={raw_fwd:.2} curved={c_fwd:.2}"
+            c_fwd < raw_fwd - 3.5 && c_fwd <= 0.85,
+            "2-bone curved tip must stay safely beneath belly skin including glans radius: raw={raw_fwd:.2} curved={c_fwd:.2}"
         );
     }
 }

@@ -363,12 +363,18 @@ pub(crate) struct HostSection {
 }
 
 pub(crate) fn load_host_by_id(host_id: &str, skeletons_dir: Option<&Path>) -> Result<HostProfile> {
-    let raw = if let Some(candidate) = skeletons_dir.map(|d| d.join("hosts.json")).filter(|p| p.is_file()) {
-        fs::read_to_string(&candidate)?
-    } else {
-        embedded::hosts_json()?
-    };
-    let mut root: HostsRoot = serde_json::from_str(&raw)?;
+    let mut root: HostsRoot = serde_json::from_str(&embedded::hosts_json()?)?;
+    if let Some(candidate) = skeletons_dir.map(|d| d.join("hosts.json")).filter(|p| p.is_file()) {
+        if let Ok(raw) = fs::read_to_string(&candidate) {
+            if let Ok(disk) = serde_json::from_str::<HostsRoot>(&raw) {
+                for (k, v) in disk.hosts {
+                    if !matches!(k.as_str(), "yangyang" | "rover_male") {
+                        root.hosts.insert(k, v);
+                    }
+                }
+            }
+        }
+    }
     let key = if host_id.is_empty() { "yangyang" } else { host_id };
     root.hosts
         .remove(key)

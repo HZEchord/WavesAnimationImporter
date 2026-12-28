@@ -481,22 +481,37 @@ pub fn write_augmented_morph_buffers(
                     let ry = (py - ent[1]) / s;
                     let rz = (pz - ent[2]) / s;
 
-                    let u_rad = (rx / 2.25).powi(2)
-                        + (ry / 2.75).powi(2)
-                        + ((rz - 0.35) / 2.85).powi(2);
-                    if u_rad >= 1.0 {
+                    // Separable fusiform (`()`) opening:
+                    // 1. Longitudinal stiffness `env_long`: pinned rigid (`0.0` with zero slope) at
+                    //    both the anterior clitoris (`ry >= -0.22`) and posterior fourchette
+                    //    (`ry <= -2.68`), peaking softly only across the middle vaginal orifice
+                    //    (`ry = -1.45`) via bell curve `(1 - ty^2)^2` so ends never stretch into flat bars.
+                    let ty = (ry + 1.45) / 1.23;
+                    if ty.abs() >= 1.0 {
                         continue;
                     }
-                    // C^2 smooth falloff (value and derivative vanish at u_rad = 1.0)
-                    let env = (1.0 - u_rad).powi(2);
+                    let env_long = (1.0 - ty * ty).powi(2);
+
+                    // 2. Transverse cross-section `env_cross`: plateau curve `(1 - u^1.5)^2` across
+                    //    outer labia majora (`|rx| <= 3.40`, `rz` centered at `-0.55`) so the middle
+                    //    outer lips peel wide open and blend C^1-smoothly onto the inner thighs.
+                    let dz_c = rz + 0.55;
+                    let rz_norm = if dz_c < 0.0 { dz_c / 2.80 } else { dz_c / 2.90 };
+                    let rx_norm = rx / 3.40;
+                    let u_cross = rx_norm * rx_norm + rz_norm * rz_norm;
+                    if u_cross >= 1.0 {
+                        continue;
+                    }
+                    let env_cross = (1.0 - u_cross * u_cross.sqrt()).powi(2);
+                    let env = env_long * env_cross;
 
                     let avg_cx = ((v_cx_sum[vi] / v_cx_cnt[vi] as f64) - ent[0]) / s;
-                    let eff_x = 0.38 * rx + 0.62 * avg_cx;
-                    let lat_dir = eff_x / (eff_x * eff_x + 0.075 * 0.075).sqrt();
+                    let eff_x = 0.25 * rx + 0.75 * avg_cx;
+                    let lat_dir = eff_x / (eff_x * eff_x + 0.008 * 0.008).sqrt();
 
-                    let dx = (1.12 * s * env * lat_dir) as f32;
-                    let dy = (0.14 * s * env * (ry / 2.0).clamp(-1.0, 1.0)) as f32;
-                    let dz = (0.32 * s * env * (1.0 - 0.65 * lat_dir.abs())) as f32;
+                    let dx = (1.95 * s * env * lat_dir) as f32;
+                    let dy = 0.0_f32;
+                    let dz = (0.58 * s * env * (1.0 - 0.52 * lat_dir.abs())) as f32;
 
                     if (dx * dx + dy * dy + dz * dz) < 1e-6 {
                         continue;

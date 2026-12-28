@@ -1461,14 +1461,46 @@ fn run_app(args: &[String]) -> Result<()> {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn wait_for_parent_exit_if_requested(args: &[String]) {
+    let mut i = 0;
+    while i + 1 < args.len() {
+        if args[i] == "--wait-pid" {
+            if let Ok(pid) = args[i + 1].parse::<u32>() {
+                #[link(name = "kernel32")]
+                extern "system" {
+                    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+                    fn WaitForSingleObject(handle: *mut std::ffi::c_void, ms: u32) -> u32;
+                    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+                }
+                const SYNCHRONIZE: u32 = 0x0010_0000;
+                unsafe {
+                    let h = OpenProcess(SYNCHRONIZE, 0, pid);
+                    if !h.is_null() {
+                        let _ = WaitForSingleObject(h, 6000);
+                        let _ = CloseHandle(h);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+            break;
+        }
+        i += 1;
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn wait_for_parent_exit_if_requested(_args: &[String]) {}
+
 fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    wait_for_parent_exit_if_requested(&args);
     if let Ok(exe) = std::env::current_exe() {
         let old = exe.with_extension("exe.old");
         if old.is_file() {
             let _ = fs::remove_file(old);
         }
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = args.first().map(|s| s.as_str()).unwrap_or("gui");
     let is_gui = args.is_empty() || matches!(mode, "gui" | "--gui");
     if !is_gui {

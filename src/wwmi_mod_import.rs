@@ -318,7 +318,11 @@ fn classify_dds_probe(
     if tag.contains("_ftm") || tag.contains("typemask") || tag.contains("type_mask") {
         return "type_mask";
     }
-    if tag.contains("_rgid") || tag.contains("regionid") {
+    if tag.contains("_rgid")
+        || tag.contains("regionid")
+        || tag.contains("region_id")
+        || (tag.contains("region") && !probe.is_some_and(|p| p.is_srgb))
+    {
         return "region_id";
     }
     if (tag.contains("_id")
@@ -395,10 +399,15 @@ fn classify_dds_probe(
         if matches!(p.dxgi, 71 | 77) || p.is_zero_alpha_color_mask {
             return "type_mask";
         }
-        if slot_hint.eq_ignore_ascii_case("ps-t0")
-            || p.is_srgb
-            || (p.width < 256 && p.height < 256)
-        {
+        if slot_hint.eq_ignore_ascii_case("ps-t0") || p.is_srgb {
+            return "diffuse";
+        }
+        // Tiny linear (`!is_srgb`, RGBA8_UNORM) dummy placeholder textures (`4x4`..`16x16`)
+        // shipped in custom-mesh WWMI mods neutralize mask slots rather than supplying colour.
+        if matches!(p.dxgi, 28 | 87) && p.width <= 16 && p.height <= 16 {
+            return "type_mask";
+        }
+        if p.width < 256 && p.height < 256 {
             return "diffuse";
         }
         return "type_mask";
@@ -4901,6 +4910,31 @@ endif
         assert!(chosen_names.contains(&"mod.ini".to_string()));
         assert!(chosen_names.contains(&"keys.ini".to_string()));
         assert!(!chosen_names.contains(&"mod-LOD.ini".to_string()));
+
+        // `RyuNeutralRegion.dds` (`4x4` linear RGBA8_UNORM) must classify as `region_id` so the
+        // base character's clothed `Down_RGID.dds` never bleeds metallic patches onto bare legs.
+        let ryu_reg_probe = DdsProbe {
+            width: 4,
+            height: 4,
+            dxgi: 28,
+            is_srgb: false,
+            comp_indices: None,
+            is_author_modified: true,
+            is_rg_normal: false,
+            is_flat_mask: false,
+            is_zero_alpha_gray_id: false,
+            is_zero_alpha_color_mask: false,
+            dhash: None,
+            thumb: None,
+        };
+        assert_eq!(
+            classify_dds_probe(Some(&ryu_reg_probe), "RyuNeutralRegion", "down", ""),
+            "region_id"
+        );
+        assert_eq!(
+            classify_dds_probe(Some(&ryu_reg_probe), "NeutralMask4x4", "down", ""),
+            "type_mask"
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }
