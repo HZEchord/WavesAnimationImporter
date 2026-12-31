@@ -4127,7 +4127,8 @@ mod wwmi_toggle_adjust_tests {
         .unwrap();
         let native = imported_section(&lib, "syn_native");
         assert!(native.get("opacity").is_none(), "{native}");
-        assert_ne!(native["kind"].as_str(), Some("alpha"), "{native}");
+        assert_eq!(native["kind"].as_str(), Some("alpha"), "{native}");
+        assert_eq!(native["blend_mode"].as_i64(), Some(2), "{native}");
 
         let veil_dir = tmp.join("CoverageVeil");
         write_alpha_mod(&veil_dir, "transparentveil", 40, None);

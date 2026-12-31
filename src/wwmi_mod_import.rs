@@ -5323,7 +5323,10 @@ pub fn import_wwmi_mod(
                 Some(a) if crate::fmodel_char::is_wuwa_native_shading_alpha(a)
                     && !base_mat_low.contains("fx0") =>
                 {
-                    kind = kind_without_trans_label(&label);
+                    // Native shading alpha is not 40% coverage. Keep the translucent
+                    // section so bake can draw crystal glass instead of an opaque body.
+                    kind = "alpha";
+                    section_opacity = None;
                 }
                 Some(a) if (12..235).contains(&a) => {
                     kind = "alpha";
@@ -5331,11 +5334,11 @@ pub fn import_wwmi_mod(
                 }
                 _ => {
                     kind = "alpha";
-                    section_opacity = Some(if base_mat_low.contains("fx0") {
-                        0.58
+                    if base_mat_low.contains("fx0") {
+                        section_opacity = Some(0.58);
                     } else {
-                        0.42
-                    });
+                        section_opacity = None;
+                    }
                 }
             }
         }
@@ -5377,7 +5380,7 @@ pub fn import_wwmi_mod(
             }
         }
 
-        let blend_mode = if section_opacity.is_some() {
+        let blend_mode = if section_opacity.is_some() || kind == "alpha" {
             2
         } else if base_bm == 1 {
             1

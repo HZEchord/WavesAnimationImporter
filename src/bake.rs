@@ -566,22 +566,144 @@ fn extract_phallus_index_slices(
     }
 }
 
-pub(crate) fn effective_section_opacity(sec: &SectionDef) -> Option<f32> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SectionPass {
+    Opaque,
+    Factor(f32),
+    Glass,
+}
+
+fn leftover_default_translucent_opacity(op: f32) -> bool {
+    (op - 0.42).abs() < 0.006
+}
+
+fn section_wants_translucent_pass(sec: &SectionDef) -> bool {
+    sec.blend_mode == Some(2)
+        || sec.kind == "alpha"
+        || sec.opacity.is_some_and(leftover_default_translucent_opacity)
+}
+
+fn diffuse_rgba(sec: &SectionDef, mesh_dir: Option<&Path>) -> Option<Vec<u8>> {
+    let dir = mesh_dir?;
+    let diff = sec.textures.get("diffuse")?;
+    crate::fmodel_char::decode_dds_rgba8(&dir.join("Textures").join(diff)).map(|d| d.rgba)
+}
+
+fn coverage_factor_from_rgba(rgba: &[u8]) -> Option<f32> {
+    let mut vis: Vec<u8> = rgba
+        .chunks_exact(4)
+        .filter_map(|px| (px[3] > 16).then_some(px[3]))
+        .collect();
+    if vis.is_empty() {
+        return None;
+    }
+    vis.sort_unstable();
+    let median = vis[vis.len() / 2];
+    crate::fmodel_char::sampled_alpha_is_coverage(median)
+        .then(|| (median as f32 / 255.0).clamp(0.08, 0.92))
+}
+
+pub(crate) fn section_pass(sec: &SectionDef, mesh_dir: Option<&Path>) -> SectionPass {
+    if sec.opacity_from_blend {
+        if let Some(op) = sec.opacity {
+            if op < 0.94 {
+                return SectionPass::Factor(op.clamp(0.08, 0.92));
+            }
+        }
+    }
+    if let Some(rgba) = diffuse_rgba(sec, mesh_dir) {
+        if crate::fmodel_char::diffuse_is_coverage_veil(&rgba) {
+            if let Some(op) = sec.opacity.filter(|op| {
+                *op < 0.94 && !leftover_default_translucent_opacity(*op)
+            }) {
+                return SectionPass::Factor(op.clamp(0.08, 0.92));
+            }
+            if let Some(op) = coverage_factor_from_rgba(&rgba) {
+                return SectionPass::Factor(op);
+            }
+        } else if section_wants_translucent_pass(sec) {
+            return SectionPass::Glass;
+        }
+    }
     if let Some(op) = sec.opacity {
-        return (op < 0.94).then(|| op.clamp(0.08, 0.92));
+        if leftover_default_translucent_opacity(op)
+            || crate::fmodel_char::opacity_matches_native_wuwa_shading(op)
+            || section_wants_translucent_pass(sec)
+        {
+            return SectionPass::Glass;
+        }
+        if op < 0.94 {
+            return SectionPass::Factor(op.clamp(0.08, 0.92));
+        }
     }
-    if sec.blend_mode == Some(2)
-        || (sec.kind == "alpha"
-            && crate::fmodel_char::classify_primitive(&sec.material, 0) == "alpha")
-    {
-        return Some(0.42);
+    if section_wants_translucent_pass(sec) {
+        return SectionPass::Glass;
     }
-    None
+    SectionPass::Opaque
+}
+
+pub(crate) fn section_draws_late(sec: &SectionDef, mesh_dir: Option<&Path>) -> bool {
+    !matches!(section_pass(sec, mesh_dir), SectionPass::Opaque)
+}
+
+pub(crate) fn push_glass_or_opaque_draw(
+    body_lines: &mut Vec<String>,
+    indent: &str,
+    shader_name: &str,
+    index_count: usize,
+    first_index: usize,
+) {
+    body_lines.push(format!("{indent}if $wai_glass == 1"));
+    body_lines.push(format!("{indent}    run = {shader_name}"));
+    body_lines.push(format!("{indent}else"));
+    body_lines.push(format!(
+        "{indent}    drawindexed = {index_count}, {first_index}, 0"
+    ));
+    body_lines.push(format!("{indent}endif"));
+}
+
+pub(crate) fn glass_shader_block(
+    shader_name: &str,
+    diffuse_res: &str,
+    index_count: usize,
+    first_index: usize,
+) -> String {
+    format!(
+        "[{shader_name}]\n\
+ps = Shaders/WaiGlass.hlsl\n\
+ps-t100 = ref {diffuse_res}\n\
+blend = ADD SRC_ALPHA INV_SRC_ALPHA\n\
+depth_write_mask = ZERO\n\
+depth_stencil_state_merge = true\n\
+drawindexed = {index_count}, {first_index}, 0\n\
+ps-t100 = null\n\n"
+    )
+}
+
+pub(crate) fn factor_shader_block(
+    shader_name: &str,
+    opacity: f32,
+    index_count: usize,
+    first_index: usize,
+) -> String {
+    let op_s = fmt_fps(opacity as f64);
+    format!(
+        "[{shader_name}]\n\
+blend = ADD BLEND_FACTOR INV_BLEND_FACTOR\n\
+blend_factor[0] = {op_s}\n\
+blend_factor[1] = {op_s}\n\
+blend_factor[2] = {op_s}\n\
+blend_factor[3] = 1\n\
+depth_write_mask = ZERO\n\
+depth_stencil_state_merge = true\n\
+drawindexed = {index_count}, {first_index}, 0\n\n"
+    )
 }
 
 pub(crate) fn route_primitives_to_host<'a>(
     primitives: &'a [SectionDef],
     host: &HostProfile,
+    mesh_dir: Option<&Path>,
 ) -> BTreeMap<usize, Vec<&'a SectionDef>> {
     let mut by_kind: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut routed: BTreeMap<usize, Vec<&'a SectionDef>> = BTreeMap::new();
@@ -633,7 +755,7 @@ pub(crate) fn route_primitives_to_host<'a>(
         if is_shell_fur {
             continue;
         }
-        let is_translucent = effective_section_opacity(prim).is_some();
+        let is_translucent = section_draws_late(prim, mesh_dir);
         let slot = if is_translucent && !matches!(prim.kind.as_str(), "hidden" | "star" | "fur") {
             alpha_slot.or_else(|| find_slot(&["down", "up", "body"]))
         } else {
@@ -654,7 +776,7 @@ pub(crate) fn route_primitives_to_host<'a>(
         }
     }
     for list in routed.values_mut() {
-        list.sort_by_key(|p| u8::from(effective_section_opacity(p).is_some()));
+        list.sort_by_key(|p| u8::from(section_draws_late(p, mesh_dir)));
     }
     routed
 }
@@ -674,7 +796,7 @@ fn mod_ini_head(
 ; TARGET_VB0 = {target_vb0}
 ; 本檔由 WuWaAnimationImporter 產生，請勿手改；重新烘焙會整份覆寫。
 ; 動畫：{clip_name}　幀數：{frames}　fps：{fps_str}
-; F7 = 開關動畫／角色替換　F5 = 從頭播放　Alt+數字鍵盤 1–9 = 動作槽位　Alt+PgDn/PgUp = 下一個／上一個槽位　Alt+↑/↓ = 加減速
+; F7 = 開關動畫／角色替換　F5 = 從頭播放　Alt+數字鍵盤 1–9 = 動作槽位　Alt+PgDn/PgUp = 下一個／上一個槽位　Alt+↑/↓ = 加減速　Ctrl+Alt+G = 水晶玻璃／不透明
 ; ==============================================================================
 
 namespace = {mod_name}
@@ -683,6 +805,7 @@ namespace = {mod_name}
 global $body_anim_enabled = 1
 global $hide_host = 0
 global $host_vis = 0
+global persist $wai_glass = 1
 global $blend_weight = 1.0
 global $override_count = 0
 global $anim_frames = {frames}
@@ -780,6 +903,11 @@ Key = CTRL ALT VK_INSERT
 type = cycle
 $host_vis = 0, 1, 2, 3
 run = CommandList_SyncHideHost
+
+[KeyToggleWaiGlass]
+Key = CTRL ALT G
+type = cycle
+$wai_glass = 0, 1
 
 [CommandList_SyncHideHost]
 if $host_vis == 3
@@ -1146,6 +1274,10 @@ pub fn bake_slots_to_mod_ext(
         &mod_dir.join("Shaders").join("BodyPoseOverride.hlsl"),
         embedded::body_pose_hlsl()?.as_bytes(),
     )?;
+    write_atomic(
+        &mod_dir.join("Shaders").join("WaiGlass.hlsl"),
+        embedded::wai_glass_hlsl()?.as_bytes(),
+    )?;
 
     let order: Vec<usize> = skin_by_slot.keys().copied().collect();
     let first = order[0];
@@ -1369,7 +1501,7 @@ dispatch = {dispatch_groups}, 1, 1\n"
             );
         }
 
-        let routed = route_primitives_to_host(&skeleton.sections, &host);
+        let routed = route_primitives_to_host(&skeleton.sections, &host, Some(mesh_dir));
         let mut ini_parts = vec![head_text, custom_mesh_text];
         let mut tex_res_map: HashMap<String, String> = HashMap::new();
 
@@ -1541,52 +1673,86 @@ endif\n\n",
                 body_lines.push(format!("        $override_count = {}", prim_counts[&pid]));
                 body_lines.push(format!("        ResourceActivePose = ref ResourcePose_Section{pid}"));
                 body_lines.push("        run = CommandList_ApplyBodyPose".to_string());
+                let pass = section_pass(prim, Some(mesh_dir));
+                let mut diffuse_dds = prim
+                    .textures
+                    .get("diffuse")
+                    .cloned()
+                    .unwrap_or_else(|| "_fallback_diffuse.dds".to_string());
+                if !mesh_dir.join("Textures").join(&diffuse_dds).is_file() {
+                    diffuse_dds = "_fallback_diffuse.dds".to_string();
+                }
+                let diffuse_res = ensure_tex_resource(&diffuse_dds, &mut ini_parts)?;
                 if let Some((p_fidx, p_icnt)) = phallus_slice {
                     body_lines.push("        if $host_vis == 2".to_string());
                     body_lines.push(format!("            drawindexed = {p_icnt}, {p_fidx}, 0"));
                     body_lines.push("        else".to_string());
-                    if let Some(op) = effective_section_opacity(prim) {
-                        let op_s = fmt_fps(op as f64);
-                        ini_parts.push(format!(
-                            "[CustomShader_WaiAlpha_Sec{pid}]\n\
-blend = ADD BLEND_FACTOR INV_BLEND_FACTOR\n\
-blend_factor[0] = {op_s}\n\
-blend_factor[1] = {op_s}\n\
-blend_factor[2] = {op_s}\n\
-blend_factor[3] = 1\n\
-depth_write_mask = ZERO\n\
-depth_stencil_state_merge = true\n\
-drawindexed = {}, {}, 0\n\n",
-                            prim.index_count, prim.first_index
-                        ));
-                        body_lines.push(format!("            run = CustomShader_WaiAlpha_Sec{pid}"));
-                    } else {
-                        body_lines.push(format!(
-                            "            drawindexed = {}, {}, 0",
-                            prim.index_count, prim.first_index
-                        ));
+                    match pass {
+                        SectionPass::Glass => {
+                            ini_parts.push(glass_shader_block(
+                                &format!("CustomShader_WaiGlass_Sec{pid}"),
+                                &diffuse_res,
+                                prim.index_count,
+                                prim.first_index,
+                            ));
+                            push_glass_or_opaque_draw(
+                                &mut body_lines,
+                                "            ",
+                                &format!("CustomShader_WaiGlass_Sec{pid}"),
+                                prim.index_count,
+                                prim.first_index,
+                            );
+                        }
+                        SectionPass::Factor(op) => {
+                            ini_parts.push(factor_shader_block(
+                                &format!("CustomShader_WaiAlpha_Sec{pid}"),
+                                op,
+                                prim.index_count,
+                                prim.first_index,
+                            ));
+                            body_lines.push(format!("            run = CustomShader_WaiAlpha_Sec{pid}"));
+                        }
+                        SectionPass::Opaque => {
+                            body_lines.push(format!(
+                                "            drawindexed = {}, {}, 0",
+                                prim.index_count, prim.first_index
+                            ));
+                        }
                     }
                     body_lines.push("        endif".to_string());
-                } else if let Some(op) = effective_section_opacity(prim) {
-                    let op_s = fmt_fps(op as f64);
-                    ini_parts.push(format!(
-                        "[CustomShader_WaiAlpha_Sec{pid}]\n\
-blend = ADD BLEND_FACTOR INV_BLEND_FACTOR\n\
-blend_factor[0] = {op_s}\n\
-blend_factor[1] = {op_s}\n\
-blend_factor[2] = {op_s}\n\
-blend_factor[3] = 1\n\
-depth_write_mask = ZERO\n\
-depth_stencil_state_merge = true\n\
-drawindexed = {}, {}, 0\n\n",
-                        prim.index_count, prim.first_index
-                    ));
-                    body_lines.push(format!("        run = CustomShader_WaiAlpha_Sec{pid}"));
                 } else {
-                    body_lines.push(format!(
-                        "        drawindexed = {}, {}, 0",
-                        prim.index_count, prim.first_index
-                    ));
+                    match pass {
+                        SectionPass::Glass => {
+                            ini_parts.push(glass_shader_block(
+                                &format!("CustomShader_WaiGlass_Sec{pid}"),
+                                &diffuse_res,
+                                prim.index_count,
+                                prim.first_index,
+                            ));
+                            push_glass_or_opaque_draw(
+                                &mut body_lines,
+                                "        ",
+                                &format!("CustomShader_WaiGlass_Sec{pid}"),
+                                prim.index_count,
+                                prim.first_index,
+                            );
+                        }
+                        SectionPass::Factor(op) => {
+                            ini_parts.push(factor_shader_block(
+                                &format!("CustomShader_WaiAlpha_Sec{pid}"),
+                                op,
+                                prim.index_count,
+                                prim.first_index,
+                            ));
+                            body_lines.push(format!("        run = CustomShader_WaiAlpha_Sec{pid}"));
+                        }
+                        SectionPass::Opaque => {
+                            body_lines.push(format!(
+                                "        drawindexed = {}, {}, 0",
+                                prim.index_count, prim.first_index
+                            ));
+                        }
+                    }
                 }
                 body_lines.push("        run = CommandList_RestoreBodyCBs".to_string());
                 body_lines.push("    endif".to_string());
@@ -2368,13 +2534,86 @@ mod marker_tests {
             mk_sec(1, "down", "Component 3 legs", None),
             mk_sec(2, "up", "Component 2 torso", None),
         ];
-        let routed = route_primitives_to_host(&prims, &host);
+        let routed = route_primitives_to_host(&prims, &host, None);
         // On `rover_male`, Section 3 (`down`, first_index 88566) is the latest body section;
         // opaque `legs` must draw BEFORE translucent `veil` inside Section 3!
         let sec3: Vec<usize> = routed[&3].iter().map(|p| p.section).collect();
         assert_eq!(sec3, vec![1, 0]);
         let sec2: Vec<usize> = routed[&2].iter().map(|p| p.section).collect();
         assert_eq!(sec2, vec![2]);
+    }
+
+    #[test]
+    fn crystal_sections_use_glass_pass_instead_of_flat_forty_percent() {
+        let tmp = std::env::temp_dir().join(format!("wai_glass_pass_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("Textures")).unwrap();
+        crate::fmodel_char::write_dds_rgba8(
+            &tmp.join("Textures").join("crystal.dds"),
+            8,
+            8,
+            &[190, 196, 220, 102].repeat(64),
+            true,
+        )
+        .unwrap();
+        crate::fmodel_char::write_dds_rgba8(
+            &tmp.join("Textures").join("veil.dds"),
+            8,
+            8,
+            &[190, 150, 130, 40].repeat(64),
+            true,
+        )
+        .unwrap();
+
+        let crystal = SectionDef {
+            section: 0,
+            kind: "alpha".into(),
+            auto_kind: None,
+            material: "MI_CrystalDown".into(),
+            blend_mode: Some(2),
+            opacity: Some(0.42),
+            opacity_from_blend: false,
+            first_index: 0,
+            index_count: 3,
+            vertex_count: 3,
+            ue4_base_index: None,
+            ue4_bone_map: Vec::new(),
+            local_to_skeleton: BTreeMap::new(),
+            textures: HashMap::from([("diffuse".into(), "crystal.dds".into())]),
+        };
+        let veil = SectionDef {
+            textures: HashMap::from([("diffuse".into(), "veil.dds".into())]),
+            opacity: Some(40.0 / 255.0),
+            material: "transparentveil".into(),
+            ..crystal.clone()
+        };
+        let authored = SectionDef {
+            opacity: Some(0.4),
+            opacity_from_blend: true,
+            ..crystal.clone()
+        };
+
+        assert_eq!(section_pass(&crystal, Some(&tmp)), SectionPass::Glass);
+        assert!(matches!(section_pass(&veil, Some(&tmp)), SectionPass::Factor(_)));
+        assert_eq!(section_pass(&authored, Some(&tmp)), SectionPass::Factor(0.4));
+        let already_imported = SectionDef {
+            opacity: Some(102.0 / 255.0),
+            blend_mode: Some(1),
+            material: "MI_CrystalDown".into(),
+            ..crystal.clone()
+        };
+        assert_eq!(section_pass(&already_imported, Some(&tmp)), SectionPass::Glass);
+        let glass = glass_shader_block("CustomShader_WaiGlass_Sec0", "ResourceDiff", 3, 0);
+        assert!(glass.contains("blend = ADD SRC_ALPHA INV_SRC_ALPHA"), "{glass}");
+        assert!(glass.contains("ps = Shaders/WaiGlass.hlsl"), "{glass}");
+        assert!(!glass.contains("BLEND_FACTOR"), "{glass}");
+        let mut toggle = Vec::new();
+        push_glass_or_opaque_draw(&mut toggle, "", "CustomShader_WaiGlass_Sec0", 3, 0);
+        let toggle = toggle.join("\n");
+        assert!(toggle.contains("if $wai_glass == 1"), "{toggle}");
+        assert!(toggle.contains("run = CustomShader_WaiGlass_Sec0"), "{toggle}");
+        assert!(toggle.contains("drawindexed = 3, 0, 0"), "{toggle}");
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

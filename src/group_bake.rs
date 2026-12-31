@@ -1,6 +1,6 @@
 use crate::bake::{
-    compact_skin_and_clip, copy_blend, copy_texcoords, copy_vertex_colors, effective_section_opacity, fmt_fps, morph_weights_bytes, pack_section, route_primitives_to_host,
-    section_layout, write_atomic, HostProfile, LayoutEntry, PoseEntry, MOD_NAME,
+    compact_skin_and_clip, copy_blend, copy_texcoords, copy_vertex_colors, factor_shader_block, fmt_fps, glass_shader_block, morph_weights_bytes, pack_section, push_glass_or_opaque_draw, route_primitives_to_host,
+    section_layout, section_pass, write_atomic, HostProfile, LayoutEntry, PoseEntry, SectionPass, MOD_NAME,
 };
 use crate::embedded;
 use crate::face_morph;
@@ -446,9 +446,13 @@ pub(crate) fn add_partners_ext(
     }
     let first_slot = sorted_primary[0];
 
-    for sub in ["Meshes", "Textures", "Buffers"] {
+    for sub in ["Meshes", "Textures", "Buffers", "Shaders"] {
         fs::create_dir_all(mod_dir.join(sub))?;
     }
+    write_atomic(
+        &mod_dir.join("Shaders").join("WaiGlass.hlsl"),
+        embedded::wai_glass_hlsl()?.as_bytes(),
+    )?;
 
     // Validate partners up front
     let mut plans: Vec<BTreeMap<usize, usize>> = Vec::with_capacity(partners.len());
@@ -594,27 +598,38 @@ pub(crate) fn add_partners_ext(
             Ok(res)
         };
 
-        let routed = route_primitives_to_host(&sk.sections, host);
+        let routed = route_primitives_to_host(&sk.sections, host, Some(mesh_dir));
         let prims: Vec<_> = routed.values().flat_map(|v| v.iter().copied()).collect();
         let mut layouts: HashMap<usize, Vec<LayoutEntry>> = HashMap::new();
         for &p in &prims {
             layouts.insert(p.section, section_layout(sk, p)?);
-            if let Some(op) = effective_section_opacity(p) {
-                let op_s = fmt_fps(op as f64);
-                decl.push(format!(
-                    "[CustomShader_WaiAlpha_P{n}_Sec{pid}]\n\
-blend = ADD BLEND_FACTOR INV_BLEND_FACTOR\n\
-blend_factor[0] = {op_s}\n\
-blend_factor[1] = {op_s}\n\
-blend_factor[2] = {op_s}\n\
-blend_factor[3] = 1\n\
-depth_write_mask = ZERO\n\
-depth_stencil_state_merge = true\n\
-drawindexed = {}, {}, 0\n\n",
-                    p.index_count,
-                    p.first_index,
-                    pid = p.section
-                ));
+            match section_pass(p, Some(mesh_dir)) {
+                SectionPass::Glass => {
+                    let mut dds_name = p
+                        .textures
+                        .get("diffuse")
+                        .cloned()
+                        .unwrap_or_else(|| "_fallback_diffuse.dds".to_string());
+                    if !mesh_dir.join("Textures").join(&dds_name).is_file() {
+                        dds_name = "_fallback_diffuse.dds".to_string();
+                    }
+                    let diffuse_res = texture_res(&dds_name, "diffuse", &mut decl)?;
+                    decl.push(glass_shader_block(
+                        &format!("CustomShader_WaiGlass_P{n}_Sec{pid}", pid = p.section),
+                        &diffuse_res,
+                        p.index_count,
+                        p.first_index,
+                    ));
+                }
+                SectionPass::Factor(op) => {
+                    decl.push(factor_shader_block(
+                        &format!("CustomShader_WaiAlpha_P{n}_Sec{pid}", pid = p.section),
+                        op,
+                        p.index_count,
+                        p.first_index,
+                    ));
+                }
+                SectionPass::Opaque => {}
             }
         }
 
@@ -923,13 +938,25 @@ vb6 = null
                 }
                 block.push(format!("    $pose_actor = {n}"));
                 block.push("    run = CommandList_ApplyBodyPose".to_string());
-                if effective_section_opacity(p).is_some() {
-                    block.push(format!("    run = CustomShader_WaiAlpha_P{n}_Sec{pid}"));
-                } else {
-                    block.push(format!(
-                        "    drawindexed = {}, {}, 0",
-                        p.index_count, p.first_index
-                    ));
+                match section_pass(p, Some(mesh_dir)) {
+                    SectionPass::Glass => {
+                        push_glass_or_opaque_draw(
+                            &mut block,
+                            "    ",
+                            &format!("CustomShader_WaiGlass_P{n}_Sec{pid}"),
+                            p.index_count,
+                            p.first_index,
+                        );
+                    }
+                    SectionPass::Factor(_) => {
+                        block.push(format!("    run = CustomShader_WaiAlpha_P{n}_Sec{pid}"));
+                    }
+                    SectionPass::Opaque => {
+                        block.push(format!(
+                            "    drawindexed = {}, {}, 0",
+                            p.index_count, p.first_index
+                        ));
+                    }
                 }
                 block.push("    run = CommandList_RestoreBodyCBs".to_string());
                 block.push("    $pose_actor = 0".to_string());

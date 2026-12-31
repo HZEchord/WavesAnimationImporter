@@ -1696,5 +1696,24 @@ mod tests {
             };
             assert_eq!(hr, 0, "HLSL {name} failed D3DCompile hr={hr:#x}");
         }
+        let glass = embedded::wai_glass_hlsl().unwrap();
+        let mut code: *mut c_void = std::ptr::null_mut();
+        let mut err: *mut c_void = std::ptr::null_mut();
+        let hr = unsafe {
+            d3d_compile(
+                glass.as_ptr(),
+                glass.len(),
+                b"WaiGlass.hlsl\0".as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                b"main\0".as_ptr(),
+                b"ps_5_0\0".as_ptr(),
+                0,
+                0,
+                &mut code,
+                &mut err,
+            )
+        };
+        assert_eq!(hr, 0, "HLSL WaiGlass.hlsl failed D3DCompile hr={hr:#x}");
     }
 }

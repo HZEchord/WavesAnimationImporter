@@ -71,6 +71,7 @@ fn main() {
         ("mod/WuWaBodyAnim/Shaders/BodyPoseOverride.hlsl", "BodyPoseOverride.hlsl.gz"),
         ("mod/WuWaBodyAnim/Shaders/FaceMorphOverride.hlsl", "FaceMorphOverride.hlsl.gz"),
         ("mod/WuWaBodyAnim/Shaders/LiquidOverride.hlsl", "LiquidOverride.hlsl.gz"),
+        ("mod/WuWaBodyAnim/Shaders/WaiGlass.hlsl", "WaiGlass.hlsl.gz"),
         ("skeletons/hosts.json", "hosts.json.gz"),
         ("skeletons/wuwa_keys.json", "wuwa_keys.json.gz"),
         ("skeletons/rover_male_bone_map.json", "rover_male_bone_map.json.gz"),
