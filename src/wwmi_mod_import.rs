@@ -1765,6 +1765,53 @@ fn is_runtime_mod_flag(name_low: &str) -> bool {
     is_internal_wwmi_var(name_low) || name_low == "$active"
 }
 
+fn toggle_name_key(name: &str) -> String {
+    name.trim_start_matches('$')
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .to_ascii_lowercase()
+}
+
+/// Hair, face, and body stay as the author left them. Everything else the menu can
+/// show or hide is clothing or an accessory, including labels the keyword scorer missed.
+fn nude_preset_keeps_toggle(opt: &ModOption) -> bool {
+    let n = toggle_name_key(&opt.name);
+    if (n.starts_with("hair") || n.starts_with("bang"))
+        && !n.contains("cloth")
+        && !n.contains("nude")
+    {
+        return true;
+    }
+    matches!(
+        n.as_str(),
+        "face"
+            | "head"
+            | "makeup"
+            | "eye"
+            | "eyes"
+            | "brow"
+            | "brows"
+            | "body"
+            | "hand"
+            | "hands"
+            | "barehand"
+            | "barehands"
+            | "foot"
+            | "feet"
+            | "barefoot"
+            | "barefeet"
+            | "nude"
+            | "naked"
+    )
+}
+
+fn toggle_hidden_value(opt: &ModOption) -> Option<f64> {
+    let shown = opt.shown_value?;
+    opt.values
+        .iter()
+        .copied()
+        .find(|v| (*v - shown).abs() > 1e-6)
+}
+
 fn hotkey_sort_rank(hk: &str, orig_idx: usize) -> (u8, u8, String, usize) {
     if hk.is_empty() {
         return (4, 99, String::new(), orig_idx);
@@ -2394,11 +2441,35 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
         let default_score = score_nude_look(&base);
         let (vals_b, score_b) = optimize_seed(seed_b);
         let (vals_a, score_a) = optimize_seed(seed_a);
-        let (chosen_vals, best_global_score) = if score_b >= score_a {
+        let (mut chosen_vals, best_global_score) = if score_b >= score_a {
             (vals_b, score_b)
         } else {
             (vals_a, score_a)
         };
+
+        // Keyword scoring misses unlabeled pieces (`pijian`, `PanelBack`, `shoulder`).
+        // The menu already knows which value shows each piece, so the nude preset hides
+        // every such clothing toggle and leaves hair, face, and body visible.
+        for (opt, val) in out.options.iter().zip(chosen_vals.iter_mut()) {
+            if nude_preset_keeps_toggle(opt) {
+                let n = toggle_name_key(&opt.name);
+                if n.starts_with("hair")
+                    || n.starts_with("bang")
+                    || matches!(
+                        n.as_str(),
+                        "face" | "head" | "makeup" | "eye" | "eyes" | "brow" | "brows"
+                    )
+                {
+                    *val = opt.default;
+                } else if let Some(shown) = opt.shown_value {
+                    *val = shown;
+                }
+                continue;
+            }
+            if let Some(hidden) = toggle_hidden_value(opt) {
+                *val = hidden;
+            }
+        }
 
         let any_non_default = out
             .options
@@ -7589,8 +7660,36 @@ drawindexed = 3, 3, 0
     fn cartethyia_and_denia_toggle_menus_match_visible_clothing() {
         let cart = PathBuf::from(r"X:\Downloads\models\daisymeow_cartethyia_nyx_-_simple_toggle.zip");
         if cart.is_file() {
-            assert_toggle_mod_polarity(&cart, &["$dress", "$top", "$stockings"]);
+            assert_toggle_mod_polarity(
+                &cart,
+                &[
+                    "$dress",
+                    "$top",
+                    "$stockings",
+                    "$cape",
+                    "$shoulder",
+                    "$anklet",
+                    "$back",
+                    "$front",
+                    "$panty",
+                    "$heels",
+                    "$armor",
+                    "$dressacc",
+                ],
+            );
             let found = mod_options_from_source(&cart).unwrap();
+            for keep in ["$hair", "$makeup"] {
+                let opt = found
+                    .options
+                    .iter()
+                    .find(|o| o.name.eq_ignore_ascii_case(keep))
+                    .unwrap_or_else(|| panic!("Cartethyia missing {keep}"));
+                let nude = found.nude_preset.get(&opt.name).copied().unwrap_or(opt.default);
+                assert_eq!(
+                    nude, opt.default,
+                    "{keep} should stay at the author default in the nude preset"
+                );
+            }
             assert!(
                 found.options.iter().any(|o| o.name.eq_ignore_ascii_case("$panty")),
                 "Cartethyia panty is gated by an undeclared var and should still appear"
@@ -7602,7 +7701,19 @@ drawindexed = 3, 3, 0
         }
         let denia = PathBuf::from(r"X:\Downloads\models\monsoon-deniamodtoggle.zip");
         if denia.is_file() {
-            assert_toggle_mod_polarity(&denia, &["$dress", "$shoe"]);
+            assert_toggle_mod_polarity(&denia, &["$dress", "$shoe", "$bra", "$pants", "$glove"]);
+            let found = mod_options_from_source(&denia).unwrap();
+            for keep in ["$hand", "$foot"] {
+                if let Some(opt) = found.options.iter().find(|o| o.name.eq_ignore_ascii_case(keep)) {
+                    let nude = found.nude_preset.get(&opt.name).copied().unwrap_or(opt.default);
+                    if let Some(shown) = opt.shown_value {
+                        assert_eq!(
+                            nude, shown,
+                            "{keep} is body and should stay visible in the nude preset"
+                        );
+                    }
+                }
+            }
         }
     }
 }
