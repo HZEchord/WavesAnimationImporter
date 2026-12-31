@@ -3,7 +3,7 @@ use crate::bake::{
 };
 use crate::deps::{app_root_dir, find_game, game_root_of};
 use crate::face_morph::{inspect_character_active_morphs, shared_emotion_presets};
-use crate::fbx::{load_fbx_motion, load_fbx_motions};
+use crate::fbx::load_fbx_motions;
 use crate::fmodel_char::{
     import_fmodel_glb, switch_character_host, BundleSummary, CharacterEntry, CharactersFile,
     PART_KINDS,

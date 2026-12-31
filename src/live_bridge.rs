@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub const LIVE_MAGIC: &[u8; 8] = b"EAILIVE2";
 

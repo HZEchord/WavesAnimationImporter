@@ -11,7 +11,6 @@ use bcn_decode::{decode_rgba8_to_vec, Format as BcnFormat};
 use half::f16;
 use png::{ColorType, Decoder, Transformations};
 use rayon::prelude::*;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
