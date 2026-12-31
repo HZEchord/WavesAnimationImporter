@@ -1131,6 +1131,19 @@ fn cmd_library_cmd(args: &[String]) -> Result<()> {
             )?;
             serde_json::json!(s)
         }
+        "wwmi-char-toggles" => {
+            let cid = str_arg("char_id").context("char_id required")?;
+            lib.list_wwmi_char_toggles(&cid)?
+        }
+        "apply-wwmi-char-toggles" => {
+            let cid = str_arg("char_id").context("char_id required")?;
+            let vars: Option<HashMap<String, f64>> = json_args
+                .get("vars")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .filter(|m: &HashMap<String, f64>| !m.is_empty());
+            let s = lib.apply_wwmi_char_toggles(&cid, vars.as_ref(), &|m| eprintln!("{m}"))?;
+            serde_json::json!(s)
+        }
         "guess-base-char" => {
             let mut src = PathBuf::from(str_arg("source").context("source required")?);
             let mut _unpacked = None;

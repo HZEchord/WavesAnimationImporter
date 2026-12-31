@@ -13,8 +13,6 @@ pub const XXMI_API: &str =
     "https://api.github.com/repos/SpectrumQT/XXMI-Launcher/releases/latest";
 pub const XXMI_DOWNLOAD_PREFIX: &str =
     "https://github.com/SpectrumQT/XXMI-Launcher/releases/download/";
-pub const XXMI_PAGE: &str = "https://github.com/SpectrumQT/XXMI-Launcher/releases/latest";
-pub const FMODEL_PAGE: &str = "https://fmodel.app/";
 pub const OODLE_DOWNLOAD_PREFIX: &str =
     "https://github.com/WorkingRobot/OodleUE/releases/download/";
 pub const OODLE_WIN64_ZIP: &str =
@@ -104,16 +102,6 @@ extern "system" {
         lpdw_number_of_bytes_read: *mut u32,
     ) -> i32;
     fn WinHttpCloseHandle(h_internet: *mut c_void) -> i32;
-}
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetDiskFreeSpaceExW(
-        lp_directory_name: *const u16,
-        lp_free_bytes_available_to_caller: *mut u64,
-        lp_total_number_of_bytes: *mut u64,
-        lp_total_number_of_free_bytes: *mut u64,
-    ) -> i32;
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -988,26 +976,6 @@ pub fn import_custom_wuwa_keys(dest_json: &Path, raw_text: &str) -> Result<serde
         "imported_entries": imported_entries,
         "path": dest_json.to_string_lossy(),
     }))
-}
-
-pub fn free_space_mb(folder: &Path) -> f64 {
-    let mut probe = folder.to_path_buf();
-    while !probe.exists() {
-        let Some(p) = probe.parent() else {
-            break;
-        };
-        probe = p.to_path_buf();
-    }
-    let w = to_wide(&probe.to_string_lossy());
-    let mut avail: u64 = 0;
-    let mut total: u64 = 0;
-    let mut free: u64 = 0;
-    let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut avail, &mut total, &mut free) };
-    if ok != 0 {
-        avail as f64 / 1_048_576.0
-    } else {
-        0.0
-    }
 }
 
 /// 「開啟發布頁」只允許本工具自己的 GitHub 倉庫頁面，避免介面把任意字串交給 ShellExecute。

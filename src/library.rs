@@ -3,10 +3,10 @@ use crate::bake::{
 };
 use crate::deps::{app_root_dir, find_game, game_root_of};
 use crate::face_morph::{inspect_character_active_morphs, shared_emotion_presets};
-use crate::fbx::{load_fbx_motion, load_fbx_motions};
+use crate::fbx::load_fbx_motions;
 use crate::fmodel_char::{
-    discover_fmodel_exports, import_fmodel_glb, switch_character_host, BundleSummary,
-    CharacterEntry, CharactersFile, PART_KINDS,
+    import_fmodel_glb, switch_character_host, BundleSummary, CharacterEntry, CharactersFile,
+    PART_KINDS,
 };
 use crate::gltf_anim::load_gltf_motions;
 use crate::group_bake::{
@@ -30,7 +30,10 @@ use crate::retarget::{leg_height_scale, retarget, MotionSource, RetargetOptions}
 use crate::skeleton::{Clip, SectionDef, Skeleton, FORMAT_NAME};
 use crate::vmd::VmdMotion;
 use crate::wwmi_base::PakSource;
-use crate::wwmi_mod_import::{import_host_from_wwmi_mod, import_wwmi_mod};
+use crate::wwmi_mod_import::{
+    import_host_from_wwmi_mod, import_wwmi_mod, load_wwmi_import_meta, mod_options_from_source,
+    require_wwmi_source, write_wwmi_import_meta, WwmiImportMeta,
+};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1066,10 +1069,6 @@ impl Library {
         self.settings.hair_physics || self.settings.chest_physics
     }
 
-    pub fn live_stage_options(&self) -> LiveStageOptions {
-        self.live_stage_options_with_contact(&self.settings.character, None)
-    }
-
     pub fn live_stage_options_with_contact(
         &self,
         char_id: &str,
@@ -1482,26 +1481,6 @@ impl Library {
         })
     }
 
-    pub fn import_wwmi_mod_character(
-        &mut self,
-        source_path: &Path,
-        base_character: Option<&str>,
-        char_id: Option<&str>,
-        display_name: Option<&str>,
-        host_id: Option<&str>,
-        progress: &dyn Fn(&str),
-    ) -> Result<BundleSummary> {
-        self.import_wwmi_mod_character_with_vars(
-            source_path,
-            base_character,
-            char_id,
-            display_name,
-            host_id,
-            None,
-            progress,
-        )
-    }
-
     pub fn import_wwmi_mod_character_with_vars(
         &mut self,
         source_path: &Path,
@@ -1530,6 +1509,101 @@ impl Library {
         Ok(s)
     }
 
+    fn wwmi_character_dir(&self, char_id: &str) -> PathBuf {
+        self.character_by_id(char_id)
+            .filter(|c| !c.skeleton_dir.is_empty())
+            .map(|c| PathBuf::from(&c.skeleton_dir))
+            .unwrap_or_else(|| self.skeletons_write_dir.clone())
+    }
+
+    fn wwmi_import_meta_of(&self, char_id: &str) -> Result<(CharacterEntry, WwmiImportMeta, PathBuf)> {
+        let entry = self
+            .character_by_id(char_id)
+            .cloned()
+            .with_context(|| format!("找不到角色：{char_id}"))?;
+        if !entry.custom_mesh || entry.source_kind.as_deref() == Some("pak_direct") {
+            bail!("這位角色不是從 WWMI 外觀 Mod 匯入的。");
+        }
+        let sdir = self.wwmi_character_dir(char_id);
+        let bone_map = sdir.join(&entry.bone_map);
+        match load_wwmi_import_meta(&sdir, char_id, Some(&bone_map)) {
+            Ok(meta) => Ok((entry, meta, sdir)),
+            Err(e) => {
+                if entry.source_kind.as_deref() == Some("wwmi_mod") {
+                    Err(e)
+                } else {
+                    bail!("這位角色不是從 WWMI 外觀 Mod 匯入的。");
+                }
+            }
+        }
+    }
+
+    /// Clothing toggles of an already imported WWMI appearance, using the saved source and vars.
+    pub fn list_wwmi_char_toggles(&self, char_id: &str) -> Result<serde_json::Value> {
+        let (entry, meta, _) = self.wwmi_import_meta_of(char_id)?;
+        let source = require_wwmi_source(&meta.source)?;
+        let found = mod_options_from_source(&source)?;
+        Ok(serde_json::json!({
+            "char_id": entry.id,
+            "name": entry.name,
+            "source": meta.source,
+            "vars": meta.vars,
+            "base_character": meta.base_character.or(entry.base_character),
+            "host": meta.host.filter(|s| !s.is_empty()).unwrap_or(entry.host),
+            "toggles": found.options,
+            "unusable": found.unusable,
+            "nude_preset": found.nude_preset,
+        }))
+    }
+
+    /// Re-import the same WWMI character with a new clothing var set.
+    pub fn apply_wwmi_char_toggles(
+        &mut self,
+        char_id: &str,
+        var_overrides: Option<&HashMap<String, f64>>,
+        progress: &dyn Fn(&str),
+    ) -> Result<BundleSummary> {
+        let (entry, meta, sdir) = self.wwmi_import_meta_of(char_id)?;
+        let source = require_wwmi_source(&meta.source)?;
+        let base = meta
+            .base_character
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or(entry.base_character.as_deref());
+        let host = meta
+            .host
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(entry.host.as_str());
+        let name = meta
+            .name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(entry.name.as_str());
+        progress(&format!("正在依新的服裝開關重新轉換「{}」…", entry.name));
+        let summary = self.import_wwmi_mod_character_with_vars(
+            &source,
+            base,
+            Some(char_id),
+            Some(name),
+            Some(host).filter(|s| !s.is_empty()),
+            var_overrides,
+            progress,
+        )?;
+        let _ = write_wwmi_import_meta(
+            &sdir,
+            &WwmiImportMeta {
+                char_id: char_id.to_string(),
+                source: meta.source,
+                vars: var_overrides.cloned().unwrap_or_default(),
+                base_character: base.map(|s| s.to_string()),
+                host: Some(host.to_string()).filter(|s| !s.is_empty()),
+                name: Some(name.to_string()),
+            },
+        );
+        Ok(summary)
+    }
+
     pub fn import_fmodel_character(
         &mut self,
         glb_path: &Path,
@@ -1549,16 +1623,6 @@ impl Library {
         )?;
         self.reload_characters();
         Ok(s)
-    }
-
-    pub fn discover_fmodel_characters(&self) -> Vec<serde_json::Value> {
-        if self.settings.fmodel_exports_dir.is_empty() {
-            return Vec::new();
-        }
-        discover_fmodel_exports(
-            Path::new(&self.settings.fmodel_exports_dir),
-            &self.characters,
-        )
     }
 
     pub fn set_character_host(&mut self, char_id: &str, new_host_id: &str) -> Result<CharacterEntry> {
@@ -1738,23 +1802,6 @@ impl Library {
         self.trim_of(clip_id)
     }
 
-    pub fn bone_overrides_for(&self, sig: &str) -> BTreeMap<String, String> {
-        self.settings
-            .bone_overrides
-            .get(sig)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    pub fn set_bone_overrides(&mut self, sig: &str, ov: BTreeMap<String, String>) -> Result<()> {
-        if ov.is_empty() {
-            self.settings.bone_overrides.remove(sig);
-        } else {
-            self.settings.bone_overrides.insert(sig.to_string(), ov);
-        }
-        self.save()
-    }
-
     pub fn motion_dirs(&self) -> Vec<PathBuf> {
         let mut dirs = Vec::new();
         let mut add = |p: PathBuf| {
@@ -1862,22 +1909,6 @@ impl Library {
         }
         out.sort();
         out
-    }
-
-    pub fn source_signature(src_path: &Path) -> Result<String> {
-        let ext = src_path
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
-        let mut names = match ext.as_str() {
-            "vmd" => VmdMotion::load(src_path)?.tracks.keys().cloned().collect(),
-            "fbx" => load_fbx_motion(src_path)?.names,
-            _ => Vec::new(),
-        };
-        names.sort();
-        names.dedup();
-        Ok(short_id_hex(&names.join("|")))
     }
 
     fn unique_name(&self, desired: &str, skip_id: Option<&str>, char_id: &str) -> String {
@@ -3721,24 +3752,6 @@ impl Library {
     }
 }
 
-pub fn measure_motion_leg_scale(
-    motion_path: &Path,
-    sk: &Skeleton,
-    overrides: Option<&HashMap<String, String>>,
-) -> Result<f64> {
-    let ext = motion_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    let src = match ext.as_str() {
-        "vmd" => VmdMotion::load(motion_path)?.sample()?,
-        "fbx" => load_fbx_motion(motion_path)?,
-        _ => bail!("不支援的動作檔格式：{}", motion_path.display()),
-    };
-    leg_height_scale(&src, sk, overrides)
-}
-
 /// 清理來自外部檔案的顯示用文字：去掉控制字元與 HTML 特殊字元，並限制長度。
 pub(crate) fn sanitize_display_text(raw: &str, max_chars: usize) -> String {
     let cleaned: String = raw
@@ -3886,5 +3899,269 @@ mod import_sanitize_tests {
         assert!(p.is_empty() && sync.cannot_hide);
         let (p, sync) = place_on_stage(&[want("a", 5.0), want("b", 6.0)], old);
         assert_eq!((p[0].shown, p[1].right, sync), (None, 6.0, fine));
+    }
+}
+
+#[cfg(test)]
+mod wwmi_toggle_adjust_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn copy_dir_files(src: &Path, dst: &Path) {
+        fs::create_dir_all(dst).unwrap();
+        for ent in fs::read_dir(src).unwrap().flatten() {
+            let p = ent.path();
+            if p.is_file() {
+                fs::copy(&p, dst.join(ent.file_name())).unwrap();
+            }
+        }
+    }
+
+    fn write_toggle_mod(dir: &Path) {
+        fs::create_dir_all(dir.join("Meshes")).unwrap();
+        fs::create_dir_all(dir.join("Textures")).unwrap();
+        let nv = 24usize;
+        let mut pos = Vec::new();
+        for i in 0..nv {
+            let z = if i < 12 { 1.0f32 } else { 2.0f32 };
+            pos.extend_from_slice(&0.0f32.to_le_bytes());
+            pos.extend_from_slice(&0.0f32.to_le_bytes());
+            pos.extend_from_slice(&z.to_le_bytes());
+        }
+        fs::write(dir.join("Meshes/Position.buf"), pos).unwrap();
+        fs::write(dir.join("Meshes/Vector.buf"), vec![127u8, 0, 0, 127, 0, 0, 127, 127].repeat(nv)).unwrap();
+        fs::write(dir.join("Meshes/Texcoord.buf"), vec![0u8; 8 * nv]).unwrap();
+        fs::write(dir.join("Meshes/Color.buf"), vec![0xffu8; 4 * nv]).unwrap();
+        fs::write(dir.join("Meshes/Blend.buf"), vec![0u8, 1, 0, 0, 200, 55, 0, 0].repeat(nv)).unwrap();
+        let mut idx = Vec::new();
+        for i in 0..nv as u32 {
+            idx.extend_from_slice(&i.to_le_bytes());
+        }
+        fs::write(dir.join("Meshes/Index.buf"), idx).unwrap();
+        let mut ini = File::create(dir.join("mod.ini")).unwrap();
+        write!(
+            ini,
+            "; WWMI synthetic toggle mod\n\
+             [Constants]\n\
+             global persist $dress = 1\n\
+             \n\
+             [ResourcePos]\nfilename = Meshes/Position.buf\n\
+             [ResourceVec]\nfilename = Meshes/Vector.buf\n\
+             [ResourceUV]\nstride = 8\nfilename = Meshes/Texcoord.buf\n\
+             [ResourceCol]\nfilename = Meshes/Color.buf\n\
+             [ResourceBlend]\nstride = 8\nfilename = Meshes/Blend.buf\n\
+             [ResourceIB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = Meshes/Index.buf\n\
+             [KeyDress]\nkey = 5\ntype = cycle\n$dress = 0,1\n\
+             [TextureOverrideComponent0]\nhash = deadbeef\n\
+             if $dress == 1\n\
+             ; [mesh:Component 0 Dress]\n\
+             drawindexed = 12, 0, 0\n\
+             else\n\
+             ; [mesh:Component 0 Body]\n\
+             drawindexed = 12, 12, 0\n\
+             endif\n"
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn wwmi_toggles_can_be_reopened_and_applied_without_repicking_source() {
+        let tmp = std::env::temp_dir().join(format!("wai_wwmi_toggle_adj_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let app_root = tmp.join("app");
+        copy_dir_files(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("skeletons"),
+            &app_root.join("skeletons"),
+        );
+        let mod_dir = tmp.join("ToggleMod");
+        write_toggle_mod(&mod_dir);
+
+        let mut lib = Library::open(Some(&app_root), Some(&tmp.join("userdata"))).unwrap();
+        let imported = lib
+            .import_wwmi_mod_character_with_vars(
+                &mod_dir,
+                Some("yangyang"),
+                Some("syn_toggle"),
+                Some("開關測試"),
+                Some("yangyang"),
+                None,
+                &|_| {},
+            )
+            .unwrap();
+        assert_eq!(imported.character.id, "syn_toggle");
+
+        let sidecar = lib.skeletons_write_dir.join("syn_toggle.wwmi_import.json");
+        assert!(sidecar.is_file(), "import should persist source and vars");
+        let listed = lib.list_wwmi_char_toggles("syn_toggle").unwrap();
+        let names: Vec<String> = listed["toggles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(|s| s.to_string()))
+            .collect();
+        assert!(names.iter().any(|n| n == "$dress"), "{names:?}");
+        assert_eq!(listed["source"].as_str().unwrap(), mod_dir.to_string_lossy());
+
+        let mesh_before = fs::read(lib.skeletons_write_dir.join("meshes/syn_toggle/Position.buf")).unwrap();
+        let vars = HashMap::from([("$dress".to_string(), 0.0)]);
+        lib.apply_wwmi_char_toggles("syn_toggle", Some(&vars), &|_| {})
+            .unwrap();
+        let listed2 = lib.list_wwmi_char_toggles("syn_toggle").unwrap();
+        assert_eq!(listed2["vars"]["$dress"].as_f64(), Some(0.0));
+        let mesh_after = fs::read(lib.skeletons_write_dir.join("meshes/syn_toggle/Position.buf")).unwrap();
+        assert_ne!(mesh_before, mesh_after, "changing $dress should rebake a different mesh");
+        assert_eq!(
+            lib.character_by_id("syn_toggle").map(|c| c.id.as_str()),
+            Some("syn_toggle")
+        );
+
+        fs::rename(&mod_dir, tmp.join("ToggleMod_moved")).unwrap();
+        let missing = lib.list_wwmi_char_toggles("syn_toggle").unwrap_err().to_string();
+        assert!(missing.contains("找不到原本的外觀 Mod"), "{missing}");
+        fs::rename(tmp.join("ToggleMod_moved"), &mod_dir).unwrap();
+
+        let _ = fs::remove_file(&sidecar);
+        let bmap = lib.skeletons_write_dir.join("syn_toggle_bone_map.json");
+        let mut bone: serde_json::Value = serde_json::from_str(&fs::read_to_string(&bmap).unwrap()).unwrap();
+        if let Some(obj) = bone.as_object_mut() {
+            obj.remove("source_wwmi_mod");
+            obj.remove("var_overrides");
+        }
+        fs::write(&bmap, serde_json::to_string_pretty(&bone).unwrap()).unwrap();
+        let old = lib.list_wwmi_char_toggles("syn_toggle").unwrap_err().to_string();
+        assert!(old.contains("請重新匯入一次"), "{old}");
+
+        let pak = lib.list_wwmi_char_toggles("yangyang").unwrap_err().to_string();
+        assert!(pak.contains("不是從 WWMI 外觀 Mod 匯入"), "{pak}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn write_alpha_mod(dir: &Path, label: &str, alpha: u8, blend: Option<f32>) {
+        fs::create_dir_all(dir.join("Meshes")).unwrap();
+        fs::create_dir_all(dir.join("Textures")).unwrap();
+        let nv = 24usize;
+        let mut pos = Vec::new();
+        for i in 0..nv {
+            pos.extend_from_slice(&0.0f32.to_le_bytes());
+            pos.extend_from_slice(&0.0f32.to_le_bytes());
+            pos.extend_from_slice(&(i as f32).to_le_bytes());
+        }
+        fs::write(dir.join("Meshes/Position.buf"), pos).unwrap();
+        fs::write(dir.join("Meshes/Vector.buf"), vec![127u8, 0, 0, 127, 0, 0, 127, 127].repeat(nv)).unwrap();
+        fs::write(dir.join("Meshes/Texcoord.buf"), vec![0u8; 8 * nv]).unwrap();
+        fs::write(dir.join("Meshes/Color.buf"), vec![0xffu8; 4 * nv]).unwrap();
+        fs::write(dir.join("Meshes/Blend.buf"), vec![0u8, 1, 0, 0, 200, 55, 0, 0].repeat(nv)).unwrap();
+        let mut idx = Vec::new();
+        for i in 0..nv as u32 {
+            idx.extend_from_slice(&i.to_le_bytes());
+        }
+        fs::write(dir.join("Meshes/Index.buf"), idx).unwrap();
+        let rgba = [190u8, 150, 130, alpha].repeat(64);
+        crate::fmodel_char::write_dds_rgba8(&dir.join("Textures/diffuse.dds"), 8, 8, &rgba, true).unwrap();
+        let shader = if let Some(op) = blend {
+            format!(
+                "[CustomShaderBlend]\n\
+                 blend = ADD BLEND_FACTOR INV_BLEND_FACTOR\n\
+                 blend_factor[0] = {op}\n\
+                 blend_factor[1] = {op}\n\
+                 blend_factor[2] = {op}\n\
+                 blend_factor[3] = 1\n\
+                 drawindexed = 24, 0, 0\n\
+                 ps-t0 = ResourceDiff\n"
+            )
+        } else {
+            String::new()
+        };
+        let draw = if blend.is_some() {
+            "run = CustomShaderBlend\n".to_string()
+        } else {
+            "drawindexed = 24, 0, 0\nps-t0 = ResourceDiff\n".to_string()
+        };
+        let mut ini = File::create(dir.join("mod.ini")).unwrap();
+        write!(
+            ini,
+            "[ResourcePos]\nfilename = Meshes/Position.buf\n\
+             [ResourceVec]\nfilename = Meshes/Vector.buf\n\
+             [ResourceUV]\nstride = 8\nfilename = Meshes/Texcoord.buf\n\
+             [ResourceCol]\nfilename = Meshes/Color.buf\n\
+             [ResourceBlend]\nstride = 8\nfilename = Meshes/Blend.buf\n\
+             [ResourceIB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = Meshes/Index.buf\n\
+             [ResourceDiff]\nfilename = Textures/diffuse.dds\n\
+             {shader}\
+             [TextureOverrideComponent0]\nhash = deadbeef\n\
+             ; [mesh:Component 0 {label}]\n\
+             {draw}"
+        )
+        .unwrap();
+    }
+
+    fn imported_section(lib: &Library, char_id: &str) -> serde_json::Value {
+        let raw = fs::read_to_string(lib.skeletons_write_dir.join(format!("{char_id}_bone_map.json"))).unwrap();
+        let bone: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        bone["sections"][0].clone()
+    }
+
+    #[test]
+    fn native_shading_alpha_is_not_imported_as_forty_percent_opacity() {
+        let tmp = std::env::temp_dir().join(format!("wai_native_alpha_import_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let app_root = tmp.join("app");
+        copy_dir_files(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("skeletons"),
+            &app_root.join("skeletons"),
+        );
+        let mut lib = Library::open(Some(&app_root), Some(&tmp.join("userdata"))).unwrap();
+
+        let native_dir = tmp.join("NativeShade");
+        write_alpha_mod(&native_dir, "transparentbody", 102, None);
+        lib.import_wwmi_mod_character_with_vars(
+            &native_dir,
+            Some("yangyang"),
+            Some("syn_native"),
+            Some("原生著色"),
+            Some("yangyang"),
+            None,
+            &|_| {},
+        )
+        .unwrap();
+        let native = imported_section(&lib, "syn_native");
+        assert!(native.get("opacity").is_none(), "{native}");
+        assert_ne!(native["kind"].as_str(), Some("alpha"), "{native}");
+
+        let veil_dir = tmp.join("CoverageVeil");
+        write_alpha_mod(&veil_dir, "transparentveil", 40, None);
+        lib.import_wwmi_mod_character_with_vars(
+            &veil_dir,
+            Some("yangyang"),
+            Some("syn_veil"),
+            Some("薄紗"),
+            Some("yangyang"),
+            None,
+            &|_| {},
+        )
+        .unwrap();
+        let veil = imported_section(&lib, "syn_veil");
+        let veil_op = veil["opacity"].as_f64().unwrap_or(0.0);
+        assert!(veil_op > 0.12 && veil_op < 0.25, "{veil}");
+
+        let blend_dir = tmp.join("AuthorBlend");
+        write_alpha_mod(&blend_dir, "seethrough", 102, Some(0.4));
+        lib.import_wwmi_mod_character_with_vars(
+            &blend_dir,
+            Some("yangyang"),
+            Some("syn_blend"),
+            Some("作者混合"),
+            Some("yangyang"),
+            None,
+            &|_| {},
+        )
+        .unwrap();
+        let blend = imported_section(&lib, "syn_blend");
+        let blend_op = blend["opacity"].as_f64().unwrap_or(0.0);
+        assert!((blend_op - 0.4).abs() < 1e-5, "{blend}");
+        assert_eq!(blend["opacity_from_blend"].as_bool(), Some(true), "{blend}");
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

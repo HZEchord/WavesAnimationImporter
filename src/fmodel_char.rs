@@ -11,7 +11,6 @@ use bcn_decode::{decode_rgba8_to_vec, Format as BcnFormat};
 use half::f16;
 use png::{ColorType, Decoder, Transformations};
 use rayon::prelude::*;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -219,6 +218,88 @@ pub fn needs_wuwa_alpha_clamp(rgba: &[u8], blends: bool) -> bool {
     }
     // Unnormalized 255-alpha export on an opaque body/cloth/hair texture: >=75% at ~255 and <10% at ~102.
     full245 * 4 >= nz * 3 && mid_native * 10 < nz
+}
+
+/// WuWa body/cloth shaders treat alpha near 102 as neutral lit shading, not as coverage.
+pub fn is_wuwa_native_shading_alpha(a: u8) -> bool {
+    (70..=135).contains(&a)
+}
+
+/// True when a sampled median alpha is real coverage rather than native WuWa shading.
+pub fn sampled_alpha_is_coverage(a: u8) -> bool {
+    (12..235).contains(&a) && !is_wuwa_native_shading_alpha(a)
+}
+
+/// Stored opacity that matches native shading alpha (~102/255), the value older imports
+/// wrote after mistaking shading for 40% translucency.
+pub fn opacity_matches_native_wuwa_shading(op: f32) -> bool {
+    let a = (op * 255.0).round() as i32;
+    (96..=108).contains(&a)
+}
+
+/// True when visible texels mostly sit in WuWa's native shading band instead of using
+/// alpha as coverage. Real veils usually have holes or a high coverage peak.
+pub fn diffuse_uses_native_wuwa_shading_alpha(rgba: &[u8]) -> bool {
+    let mut nz = 0usize;
+    let mut native = 0usize;
+    let mut coverage_low = 0usize;
+    let mut high = 0usize;
+    let step = ((rgba.len() / 4) / 16_384).max(1);
+    for px in rgba.chunks_exact(4).step_by(step) {
+        let a = px[3];
+        if a <= 16 {
+            continue;
+        }
+        nz += 1;
+        if is_wuwa_native_shading_alpha(a) {
+            native += 1;
+        }
+        if a < 40 {
+            coverage_low += 1;
+        }
+        if a > 140 {
+            high += 1;
+        }
+    }
+    nz > 0 && native * 2 > nz && coverage_low * 5 < nz && high * 2 <= nz
+}
+
+/// Older imports stored ~102/255 as opacity when the diffuse was native shading.
+/// Author `blend_factor` values stay marked with `opacity_from_blend`.
+pub fn neutralize_false_native_section_opacity(sections: &mut [crate::skeleton::SectionDef], mesh_dir: &Path) {
+    let tex_dir = mesh_dir.join("Textures");
+    for sec in sections {
+        if sec.opacity_from_blend {
+            continue;
+        }
+        let Some(op) = sec.opacity else {
+            continue;
+        };
+        if !opacity_matches_native_wuwa_shading(op) {
+            continue;
+        }
+        let Some(diff) = sec.textures.get("diffuse") else {
+            continue;
+        };
+        let Some(dec) = decode_dds_rgba8(&tex_dir.join(diff)) else {
+            continue;
+        };
+        if !diffuse_uses_native_wuwa_shading_alpha(&dec.rgba) {
+            continue;
+        }
+        sec.opacity = None;
+        if sec.blend_mode == Some(2) {
+            sec.blend_mode = Some(0);
+        }
+        if sec.kind == "alpha" {
+            let kind = classify_primitive(&sec.material, 0);
+            sec.kind = if kind == "alpha" {
+                "cloth".to_string()
+            } else {
+                kind.to_string()
+            };
+        }
+    }
 }
 
 /// True for dedicated UE4 shell/fin fur-card materials (e.g. `MI_R2T1DaniyaMd10011Fur`) that rely
@@ -1965,6 +2046,7 @@ pub fn import_fmodel_glb(
             material: mat_name,
             blend_mode: Some(blend_mode),
             opacity: if kind == "alpha" { Some(0.42) } else { None },
+            opacity_from_blend: false,
             first_index: index_offset,
             index_count: icount,
             vertex_count: vcount,
@@ -2015,75 +2097,61 @@ pub fn import_fmodel_glb(
     )
 }
 
-pub fn discover_fmodel_exports(
-    exports_root: &Path,
-    existing_chars: &[CharacterEntry],
-) -> Vec<serde_json::Value> {
-    if !exports_root.is_dir() {
-        return Vec::new();
-    }
-    let role_root = exports_root
-        .join("Client")
-        .join("Content")
-        .join("Aki")
-        .join("Character")
-        .join("Role");
-    let scan_dir = if role_root.is_dir() {
-        role_root
-    } else {
-        exports_root.to_path_buf()
-    };
-    let existing_by_id: HashMap<&str, &CharacterEntry> =
-        existing_chars.iter().map(|c| (c.id.as_str(), c)).collect();
+#[cfg(test)]
+mod native_shading_alpha_tests {
+    use super::*;
 
-    let re = Regex::new(r"^R2T1([A-Za-z0-9]+?)Md(\d+)$").unwrap();
-    let mut glbs = Vec::new();
-    let mut stack = vec![scan_dir];
-    while let Some(d) = stack.pop() {
-        if let Ok(rd) = fs::read_dir(&d) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if p
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .map(|s| s.eq_ignore_ascii_case("glb"))
-                    .unwrap_or(false)
-                {
-                    glbs.push(p);
-                }
-            }
-        }
+    fn solid(alpha: u8) -> Vec<u8> {
+        [180, 140, 120, alpha].repeat(64)
     }
-    glbs.sort();
 
-    let mut out = Vec::new();
-    for glb in glbs {
-        let stem = glb.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let par_low = glb
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if stem.to_ascii_lowercase().contains("lod") || par_low.contains("lod") {
-            continue;
-        }
-        let Some(caps) = re.captures(stem) else {
-            continue;
+    #[test]
+    fn native_wuwa_shading_alpha_is_not_coverage() {
+        assert!(is_wuwa_native_shading_alpha(102));
+        assert!(!sampled_alpha_is_coverage(102));
+        assert!(sampled_alpha_is_coverage(40));
+        assert!(opacity_matches_native_wuwa_shading(102.0 / 255.0));
+        assert!(!opacity_matches_native_wuwa_shading(0.35));
+        assert!(diffuse_uses_native_wuwa_shading_alpha(&solid(102)));
+        assert!(!diffuse_uses_native_wuwa_shading_alpha(&solid(40)));
+        assert!(!diffuse_uses_native_wuwa_shading_alpha(&solid(220)));
+    }
+
+    #[test]
+    fn old_native_opacity_is_cleared_unless_author_blend() {
+        let tmp = std::env::temp_dir().join(format!("wai_native_opacity_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("Textures")).unwrap();
+        write_dds_rgba8(&tmp.join("Textures").join("body.dds"), 8, 8, &solid(102), true).unwrap();
+
+        let mut inferred = crate::skeleton::SectionDef {
+            section: 0,
+            kind: "alpha".into(),
+            auto_kind: None,
+            material: "transparentbody".into(),
+            blend_mode: Some(2),
+            opacity: Some(102.0 / 255.0),
+            opacity_from_blend: false,
+            first_index: 0,
+            index_count: 3,
+            vertex_count: 3,
+            ue4_base_index: None,
+            ue4_bone_map: Vec::new(),
+            local_to_skeleton: BTreeMap::new(),
+            textures: HashMap::from([("diffuse".into(), "body.dds".into())]),
         };
-        let (cid, dname) = resolve_role_codename(&caps[1], &caps[2]);
-        let already = existing_by_id
-            .get(cid.as_str())
-            .map(|c| c.custom_mesh)
-            .unwrap_or(false);
-        out.push(serde_json::json!({
-            "char_id": cid,
-            "name": dname,
-            "glb_path": glb.to_string_lossy(),
-            "imported": already,
-        }));
+        let mut authored = inferred.clone();
+        authored.opacity_from_blend = true;
+        authored.opacity = Some(0.4);
+
+        neutralize_false_native_section_opacity(std::slice::from_mut(&mut inferred), &tmp);
+        neutralize_false_native_section_opacity(std::slice::from_mut(&mut authored), &tmp);
+        let _ = fs::remove_dir_all(&tmp);
+
+        assert_eq!(inferred.opacity, None);
+        assert_eq!(inferred.kind, "cloth");
+        assert_eq!(authored.opacity, Some(0.4));
+        assert_eq!(authored.kind, "alpha");
     }
-    out
 }
+

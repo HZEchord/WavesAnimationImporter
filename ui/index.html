@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
-<title>鳴潮動畫匯入器 1.3.0</title>
+<title>鳴潮動畫匯入器 1.3.2</title>
 <link rel="icon" type="image/png" href="/icon.png" />
 <style>
   :root {
@@ -463,7 +463,7 @@
         <span class="brand-dot"></span>
         <img src="/icon.png" alt="WAI" style="width:24px;height:24px;border-radius:6px;flex-shrink:0" />
         <b style="font-size:15px;letter-spacing:0.3px">WAI</b>
-        <span class="ver-pill">v1.3.0</span>
+        <span class="ver-pill">v1.3.2</span>
         <span class="muted" style="font-size:11.5px">(Alt+Num0)</span>
         <div id="wwmiStatusText" class="muted one-line grow" style="margin-left:4px">載入器檢測中…</div>
       </div>
@@ -500,6 +500,7 @@
         <span class="role-tag">主控</span>
         <select id="stageHostChar" class="grow" style="border:none;padding:2px 4px;font-weight:600"></select>
         <button id="btnHostSkin" style="padding:3px 8px;font-size:11.5px">&#x1F457; 匯入主控外觀…</button>
+        <button id="btnHostToggles" class="hidden" style="padding:3px 8px;font-size:11.5px">調整服裝開關…</button>
       </div>
       <div class="actor-pill-box partner-box">
         <span class="role-tag partner">互動</span>
@@ -507,6 +508,7 @@
         <input type="text" id="partnerFilter" class="hidden" style="width:125px;padding:2px 6px" placeholder="輸入名稱篩選…" />
         <button class="teal" id="btnStagePak" style="padding:3px 8px;font-size:11.5px">&#x26A1; 從遊戲直讀角色</button>
         <button id="btnStageMod" style="padding:3px 8px;font-size:11.5px">&#x1F457; 匯入外觀 Mod…</button>
+        <button id="btnPartnerToggles" class="hidden" style="padding:3px 8px;font-size:11.5px">調整服裝開關…</button>
       </div>
     </div>
   </header>
@@ -731,6 +733,7 @@
             <div class="row">
               <span class="muted">檢視角色</span>
               <select id="libCharBox" class="grow"></select>
+              <button id="btnLibToggles" class="hidden">調整服裝開關…</button>
               <button id="btnLibImport">批次匯入動作…</button>
             </div>
             <div class="table-wrap">
@@ -1082,6 +1085,7 @@
           <div class="row">
             <span class="muted" style="width:92px">管理角色外觀</span>
             <select id="lookCharBox" class="grow"></select>
+            <button id="btnLookToggles" class="hidden">調整服裝開關…</button>
           </div>
           <div class="row hidden" id="libHostRow">
             <span class="muted" style="width:92px">單獨替換宿主</span>
@@ -1089,7 +1093,7 @@
             <button id="btnEditParts">調整模型部位材質…</button>
           </div>
           <div class="muted" style="line-height:1.5">
-            匯入社群 WWMI 外觀 Mod 時會自動修復跳級腰椎／大腿扭轉與膝蓋摺疊權重，並提供「一鍵設為全裸」與記憶自動套用選項。
+            匯入社群 WWMI 外觀 Mod 時會自動修復跳級腰椎／大腿扭轉與膝蓋摺疊權重，並提供「一鍵設為全裸」與記憶自動套用選項。匯入後可再按「調整服裝開關」更換部件，不必重新挑選壓縮檔。
           </div>
         </div>
 
@@ -1281,7 +1285,7 @@ const esc = (v) => String(v ?? '').replace(/[&<>"'`]/g, ch => ESC_MAP[ch]);
 
 const APPLIED_KEY = 'wai_applied_stage';
 const CHANGES_STAGE = new Set(['apply', 'apply-stage', 'remove-from-game', 'set-part-kinds', 'set-loop', 'set-trim', 'delete-clip', 'set-character-host',
-  'set-bone-offset', 'reset-bone-offsets', 'import-wwmi-mod', 'import-host-mod', 'import-glb', 'pak-import']);
+  'set-bone-offset', 'reset-bone-offsets', 'import-wwmi-mod', 'apply-wwmi-char-toggles', 'import-host-mod', 'import-glb', 'pak-import']);
 const forgetApplied = () => { try { localStorage.removeItem(APPLIED_KEY); } catch (e) {} };
 const tellOtherWindow = () => { try { localStorage.setItem('wai_stage_changed', String(Date.now())); } catch (e) {} };
 window.addEventListener('storage', ev => {
@@ -1950,6 +1954,8 @@ function renderMain() {
   if (ogNative.children.length) hostSel.appendChild(ogNative);
   if (ogCustom.children.length) hostSel.appendChild(ogCustom);
   hostSel.value = s.character;
+  const hostChar = APP.characters.find(c => c.id === s.character);
+  document.getElementById('btnHostToggles')?.classList.toggle('hidden', !isWwmiAppearance(hostChar));
 
   const hostVis = s.host_vis_mode ?? (s.hide_host ? 3 : 0);
   document.getElementById('selHostVis').value = String(hostVis);
@@ -2003,6 +2009,8 @@ function renderPartnerControls() {
 
   const cur = DRAFT_PARTNERS[ACTIVE_P_IDX] || emptyPartner();
   if ([...pChar.options].some(o => o.value === cur.character)) pChar.value = cur.character;
+  const partnerChar = APP.characters.find(c => c.id === (pChar.value || cur.character));
+  document.getElementById('btnPartnerToggles')?.classList.toggle('hidden', !isWwmiAppearance(partnerChar));
   document.getElementById('partnerMode').value = cur.mode || 'spawn';
   if ((cur.mode || 'spawn') !== 'spawn' || !document.getElementById('chkPartnerInPlace').checked) document.getElementById('partnerMore').open = true;
 
@@ -2250,6 +2258,9 @@ function renderLibraryTab() {
   fillCharBox(document.getElementById('lookCharBox'));
 
   const curChar = APP.characters.find(c => c.id === LIB_SELECTED_CHAR);
+  const showToggles = isWwmiAppearance(curChar);
+  document.getElementById('btnLibToggles')?.classList.toggle('hidden', !showToggles);
+  document.getElementById('btnLookToggles')?.classList.toggle('hidden', !showToggles);
   const hostRow = document.getElementById('libHostRow');
   hostRow.classList.toggle('hidden', !curChar?.custom_mesh);
   if (curChar?.custom_mesh) {
@@ -3049,6 +3060,186 @@ async function openPakModal() {
   } finally { setPakBusy(false); }
 }
 
+const WWMI_PINYIN_LABELS = {
+  shenti:'身體', tui:'腿', jiao:'腳', xiezi:'鞋子', qunzi:'裙子',
+  neiku:'內褲', siwa:'絲襪', wazi:'襪子', qianbai:'前擺', houbai:'後擺',
+  naigai:'奶蓋', xiong:'胸', xiongdai:'胸帶', hujian:'護肩', hubo:'護脖',
+  wenshen:'紋身', yinwen:'淫紋', yinji:'印記', xianglian:'項鏈',
+  shouhuan:'手環', jiaohuan:'腳環', bishi:'臂飾', spd:'手飄帶', piaodai:'飄帶',
+  ruhuan:'乳環', rutie:'乳貼', ckt:'創可貼', keduchi:'刻度尺', jinbang:'緊綁',
+  yifu:'衣服', shangyi:'上衣', kuzi:'褲子', duanku:'短褲', changku:'長褲',
+  neiyi:'內衣', xiongzhao:'胸罩', maoyi:'毛衣', waitao:'外套', fengyi:'風衣',
+  lianyiqun:'連衣裙', duanqun:'短裙', changqun:'長裙', qipao:'旗袍',
+  toufa:'頭髮', faxing:'髮型', lian:'臉', yanjing:'眼睛', meimao:'眉毛',
+  zuiba:'嘴巴', erduo:'耳朵', erhuai:'耳環', bozi:'脖子', jianbang:'肩膀',
+  shoubi:'手臂', shouzhi:'手指', shoutao:'手套', xiuzi:'袖子', lingzi:'領子',
+  maozi:'帽子', toushi:'頭飾', fashi:'髮飾', yan:'眼鏡', yanjing2:'眼鏡',
+  yao:'腰', yaodai:'腰帶', pidai:'皮帶', koudai:'口袋', niukou:'鈕扣',
+  weijin:'圍巾', pijian:'披肩', doupeng:'斗篷', weiqun:'圍裙',
+  xie:'鞋', gao:'高跟', gaogenxie:'高跟鞋', xuezi:'靴子', tuoxie:'拖鞋',
+  xiedai:'鞋帶', wakuang:'襪圈', diaodai:'吊帶', wangwa:'網襪',
+  touming:'透明', yincang:'隱藏', xianshi:'顯示', quanbu:'全部',
+  zuo:'左', you:'右', qian:'前', hou:'後', shang:'上', xia:'下',
+  neice:'內側', waice:'外側', zhong:'中', da:'大', xiao:'小',
+  chang:'長', duan:'短', hei:'黑', bai:'白', hong:'紅', lan:'藍',
+  zi:'紫', fen:'粉', huang:'黃', lv:'綠', jin:'金', yin:'銀',
+  weiba:'尾巴', chibang:'翅膀', jiao2:'角', guanghuan:'光環',
+  wuqi:'武器', jian:'劍', dun:'盾', gong:'弓', qiang:'槍',
+  baoshi:'寶石', zhuzi:'珠子', lianzi:'鏈子', huan:'環', jie:'結',
+  hudiejie:'蝴蝶結', sizi:'絲帶', duandai:'緞帶', hua:'花', yue:'月',
+  xing:'星', xin:'心', aixin:'愛心', mao:'貓', tu:'兔', hu:'狐',
+};
+function wwmiToggleLabel(raw, note) {
+  const name = String(raw || '').replace(/^\$/, '');
+  if (note) return `${note} (${name})`;
+  const base = name.replace(/[0-9]+$/, '');
+  const suffix = name.slice(base.length);
+  const zh = WWMI_PINYIN_LABELS[base.toLowerCase()];
+  return zh ? (suffix ? `${zh} ${suffix} (${name})` : `${zh} (${name})`) : name;
+}
+function isWwmiAppearance(c) {
+  return Boolean(c && c.source_kind === 'wwmi_mod');
+}
+function fillWwmiToggleControls(box, toggles, currentVars) {
+  box.innerHTML = '';
+  for (const t of toggles) {
+    const lbl = document.createElement('label');
+    lbl.className = 'chk';
+    const values = Array.isArray(t.values) ? t.values.map(Number) : [0, 1];
+    const hints = Array.isArray(t.value_hints) ? t.value_hints : [];
+    const name = wwmiToggleLabel(t.name, t.label);
+    const hk = String(t.hotkey || '').trim();
+    const hint = [String(t.name || '')];
+    if (hk) hint.push(tr(`原版按鍵：${hk}`));
+    if (t.parts?.length) hint.push(tr(`會影響：${t.parts.slice(0, 6).join('、')}`));
+    lbl.title = hint.join('\n');
+    const current = (currentVars && Object.prototype.hasOwnProperty.call(currentVars, t.name))
+      ? Number(currentVars[t.name])
+      : Number(t.default);
+    const makeBadge = () => {
+      if (!hk) return null;
+      const kbd = document.createElement('kbd');
+      kbd.textContent = hk;
+      kbd.style.cssText = 'padding:1px 5px;border:1px solid var(--border);border-radius:4px;background:rgba(255,255,255,0.08);font-family:monospace;font-size:11px;margin-right:3px;color:var(--accent)';
+      return kbd;
+    };
+    if (values.length !== 2 || !values.includes(0) || !values.includes(1)) {
+      const badge = makeBadge();
+      if (badge) lbl.appendChild(badge);
+      const sp = document.createElement('span');
+      sp.textContent = name + ':';
+      const sel = document.createElement('select');
+      sel.dataset.var = t.name;
+      sel.dataset.default = t.default;
+      for (let vi = 0; vi < values.length; vi++) {
+        const v = values[vi];
+        const vh = hints[vi] ? ` (${hints[vi]})` : '';
+        const opt = new Option(`${v}${vh}`, String(v));
+        if (Number(v) === current) opt.selected = true;
+        sel.add(opt);
+      }
+      lbl.appendChild(sp);
+      lbl.appendChild(sel);
+    } else {
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.dataset.var = t.name;
+      chk.dataset.default = t.default;
+      chk.checked = current !== 0;
+      lbl.appendChild(chk);
+      const badge = makeBadge();
+      if (badge) lbl.appendChild(badge);
+      const sp = document.createElement('span');
+      sp.textContent = name;
+      lbl.appendChild(sp);
+    }
+    if (t.needs) {
+      const other = toggles.find(o => o.name === t.needs[0]);
+      const need = document.createElement('span');
+      need.className = 'muted';
+      need.textContent = tr(`要先把「${wwmiToggleLabel(t.needs[0], other?.label)}」設為 ${t.needs[1]}`);
+      lbl.appendChild(need);
+    }
+    box.appendChild(lbl);
+  }
+}
+function collectWwmiToggleVars(root) {
+  const vars = {};
+  root.querySelectorAll('[data-var]').forEach(el => {
+    const value = el.tagName === 'SELECT' ? Number(el.value) : (el.checked ? 1 : 0);
+    if (value !== Number(el.dataset.default)) vars[el.dataset.var] = value;
+  });
+  return vars;
+}
+function applyWwmiToggleMap(root, presetMap) {
+  root.querySelectorAll('[data-var]').forEach(el => {
+    const k = el.dataset.var;
+    const target = (presetMap && Object.prototype.hasOwnProperty.call(presetMap, k))
+      ? Number(presetMap[k])
+      : Number(el.dataset.default);
+    if (el.tagName === 'SELECT') el.value = String(target);
+    else el.checked = target !== 0;
+  });
+}
+
+async function openWwmiCharTogglesModal(charId) {
+  const c = (APP.characters || []).find(x => x.id === charId);
+  if (!charId || !c) { alert('請先選擇一位已匯入的外觀角色。'); return; }
+  const win = showBusy('讀取服裝開關', '正在讀取這位外觀的服裝開關…');
+  let info;
+  try {
+    info = await POST('wwmi-char-toggles', { char_id: charId });
+  } catch (err) {
+    if (win.isConnected) closeModal();
+    alert(err.message);
+    return;
+  }
+  if (win.isConnected) closeModal();
+  const toggles = Array.isArray(info.toggles) ? info.toggles : [];
+  const nudePreset = (info.nude_preset && typeof info.nude_preset === 'object' && Object.keys(info.nude_preset).length)
+    ? info.nude_preset
+    : null;
+  const unusable = Number(info.unusable) || 0;
+  showModal(`調整服裝開關：${c.name}`, `
+    <div class="muted" style="line-height:1.5">會依原本匯入的外觀 Mod 重新烘焙這位角色。若她已在目前舞台上，套用後會一併更新舞台。</div>
+    <div class="muted" style="font-size:12px;word-break:break-all">來源：${esc(info.source || '')}</div>
+    <div class="row" style="justify-content:space-between;align-items:center;margin-top:6px;flex-wrap:wrap;gap:6px">
+      <span class="muted">服裝部件開關：</span>
+      <div class="row" style="gap:6px">
+        <button type="button" id="btnAdjApplyNude" style="padding:2px 8px;font-size:12px"${nudePreset ? '' : ' disabled'}>一鍵設為全裸</button>
+        <button type="button" id="btnAdjResetToggles" style="padding:2px 8px;font-size:12px">還原預設開關</button>
+      </div>
+    </div>
+    <div id="adjUnusable" class="muted${unusable ? '' : ' hidden'}"></div>
+    <div id="adjToggles" class="row-wrap" style="max-height:180px;overflow-y:auto;gap:10px"></div>
+    <div id="adjEmpty" class="muted${toggles.length ? ' hidden' : ''}">這個外觀沒有可調整的服裝開關。</div>
+  `, [
+    { label: '取消', onClick: closeModal },
+    { label: '套用開關', cls: 'primary', onClick: async () => {
+      const vars = collectWwmiToggleVars(document.getElementById('adjToggles') || document);
+      const busy = showBusy('套用服裝開關', '正在重新轉換外觀…');
+      try {
+        const added = await POST('apply-wwmi-char-toggles', { char_id: charId, vars });
+        await refreshState();
+        if (busy.isConnected) closeModal();
+        logLine(`已套用「${c.name}」的服裝開關`);
+        warnUntextured([added], '請確認外觀 Mod 內含這些部位的貼圖。目前只支援 .dds 格式。');
+      } catch (err) {
+        if (busy.isConnected) closeModal();
+        logLine('操作失敗：' + err.message);
+        alert('操作失敗：' + err.message);
+        await refreshState();
+      }
+    }}
+  ]);
+  const more = document.getElementById('adjUnusable');
+  if (more && unusable) more.textContent = tr(`這個 Mod 另有 ${unusable} 個開關匯入後沒有作用（例如體型、刺青、染髮或選單按鍵），沒有列出來。`);
+  fillWwmiToggleControls(document.getElementById('adjToggles'), toggles, info.vars || {});
+  const box = document.getElementById('adjToggles');
+  document.getElementById('btnAdjApplyNude').onclick = () => { if (nudePreset) applyWwmiToggleMap(box, nudePreset); };
+  document.getElementById('btnAdjResetToggles').onclick = () => applyWwmiToggleMap(box, null);
+}
+
 async function openWwmiModModal(opts = {}) {
   const forHost = Boolean(opts && opts.forHost);
   const charOpts = (APP.characters || []).map(c => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.id)})</option>`).join('');
@@ -3076,7 +3267,7 @@ async function openWwmiModModal(opts = {}) {
           <label class="chk" style="font-size:12px;margin-left:2px"><input type="checkbox" id="wmAutoNude" /><span>匯入時自動套用全裸組合</span></label>
         </div>
       </div>
-      <div class="muted" style="margin-bottom:4px;font-size:11.5px">於匯入時定裝烘焙（標有 [按鍵] 者對應原版說明圖；目前舞台與多人模式暫不支援遊戲內按鍵即時換裝）。</div>
+      <div class="muted" style="margin-bottom:4px;font-size:11.5px">匯入時依目前開關烘焙（標有 [按鍵] 者對應原版說明圖）。匯入後仍可再調整服裝開關；目前舞台與多人模式暫不支援遊戲內按鍵即時換裝。</div>
       <div id="wmReading" class="muted hidden">正在讀取 Mod 的選項…</div>
       <div id="wmUnusable" class="muted hidden"></div>
       <div id="wmToggles" class="row-wrap" style="max-height:130px;overflow-y:auto;gap:10px"></div>
@@ -3090,11 +3281,7 @@ async function openWwmiModModal(opts = {}) {
       const name = document.getElementById('wmName').value;
       const char_id = document.getElementById('wmId').value;
       const host = document.getElementById('wmHost').value;
-      const vars = {};
-      document.querySelectorAll('#wmToggles [data-var]').forEach(el => {
-        const value = el.tagName === 'SELECT' ? Number(el.value) : (el.checked ? 1 : 0);
-        if (value !== Number(el.dataset.default)) vars[el.dataset.var] = value;
-      });
+      const vars = collectWwmiToggleVars(document.getElementById('wmToggles') || document);
       const prevPartners = DRAFT_PARTNERS.map(p => p ? { ...p } : null);
       const prevHostMotion = DRAFT_HOST_MOTION;
       const win = showBusy('匯入外部 WWMI 外觀 Mod', '正在轉換外部 WWMI Mod…');
@@ -3133,54 +3320,8 @@ async function openWwmiModModal(opts = {}) {
     if (wmHostEl && [...wmHostEl.options].some(o => o.value === candHost)) wmHostEl.value = candHost;
   };
 
-  const PINYIN_LABELS = {
-    shenti:'身體', tui:'腿', jiao:'腳', xiezi:'鞋子', qunzi:'裙子',
-    neiku:'內褲', siwa:'絲襪', wazi:'襪子', qianbai:'前擺', houbai:'後擺',
-    naigai:'奶蓋', xiong:'胸', xiongdai:'胸帶', hujian:'護肩', hubo:'護脖',
-    wenshen:'紋身', yinwen:'淫紋', yinji:'印記', xianglian:'項鏈',
-    shouhuan:'手環', jiaohuan:'腳環', bishi:'臂飾', spd:'手飄帶', piaodai:'飄帶',
-    ruhuan:'乳環', rutie:'乳貼', ckt:'創可貼', keduchi:'刻度尺', jinbang:'緊綁',
-    yifu:'衣服', shangyi:'上衣', kuzi:'褲子', duanku:'短褲', changku:'長褲',
-    neiyi:'內衣', xiongzhao:'胸罩', maoyi:'毛衣', waitao:'外套', fengyi:'風衣',
-    lianyiqun:'連衣裙', duanqun:'短裙', changqun:'長裙', qipao:'旗袍',
-    toufa:'頭髮', faxing:'髮型', lian:'臉', yanjing:'眼睛', meimao:'眉毛',
-    zuiba:'嘴巴', erduo:'耳朵', erhuai:'耳環', bozi:'脖子', jianbang:'肩膀',
-    shoubi:'手臂', shouzhi:'手指', shoutao:'手套', xiuzi:'袖子', lingzi:'領子',
-    maozi:'帽子', toushi:'頭飾', fashi:'髮飾', yan:'眼鏡', yanjing2:'眼鏡',
-    yao:'腰', yaodai:'腰帶', pidai:'皮帶', koudai:'口袋', niukou:'鈕扣',
-    weijin:'圍巾', pijian:'披肩', doupeng:'斗篷', weiqun:'圍裙',
-    xie:'鞋', gao:'高跟', gaogenxie:'高跟鞋', xuezi:'靴子', tuoxie:'拖鞋',
-    xiedai:'鞋帶', wakuang:'襪圈', diaodai:'吊帶', wangwa:'網襪',
-    touming:'透明', yincang:'隱藏', xianshi:'顯示', quanbu:'全部',
-    zuo:'左', you:'右', qian:'前', hou:'後', shang:'上', xia:'下',
-    neice:'內側', waice:'外側', zhong:'中', da:'大', xiao:'小',
-    chang:'長', duan:'短', hei:'黑', bai:'白', hong:'紅', lan:'藍',
-    zi:'紫', fen:'粉', huang:'黃', lv:'綠', jin:'金', yin:'銀',
-    weiba:'尾巴', chibang:'翅膀', jiao2:'角', guanghuan:'光環',
-    wuqi:'武器', jian:'劍', dun:'盾', gong:'弓', qiang:'槍',
-    baoshi:'寶石', zhuzi:'珠子', lianzi:'鏈子', huan:'環', jie:'結',
-    hudiejie:'蝴蝶結', sizi:'絲帶', duandai:'緞帶', hua:'花', yue:'月',
-    xing:'星', xin:'心', aixin:'愛心', mao:'貓', tu:'兔', hu:'狐',
-  };
-  const toggleLabel = (raw, note) => {
-    const name = String(raw || '').replace(/^\$/, '');
-    if (note) return `${note} (${name})`;
-    const base = name.replace(/[0-9]+$/, '');
-    const suffix = name.slice(base.length);
-    const zh = PINYIN_LABELS[base.toLowerCase()];
-    return zh ? (suffix ? `${zh} ${suffix} (${name})` : `${zh} (${name})`) : name;
-  };
   let latestNudePreset = null;
-  const applyWmToggleMap = (presetMap) => {
-    document.querySelectorAll('#wmToggles [data-var]').forEach(el => {
-      const k = el.dataset.var;
-      const target = (presetMap && Object.prototype.hasOwnProperty.call(presetMap, k))
-        ? Number(presetMap[k])
-        : Number(el.dataset.default);
-      if (el.tagName === 'SELECT') el.value = String(target);
-      else el.checked = target !== 0;
-    });
-  };
+  const applyWmToggleMap = (presetMap) => applyWwmiToggleMap(document.getElementById('wmToggles') || document, presetMap);
   const autoNudeChk = document.getElementById('wmAutoNude');
   if (autoNudeChk) {
     try { autoNudeChk.checked = localStorage.getItem('wai_auto_nude_import') === '1'; } catch (_) {}
@@ -3232,63 +3373,7 @@ async function openWwmiModModal(opts = {}) {
       more.textContent = tr(`這個 Mod 另有 ${unusable} 個開關匯入後沒有作用（例如體型、刺青、染髮或選單按鍵），沒有列出來。`);
       more.classList.toggle('hidden', !unusable);
       wrap.classList.toggle('hidden', !toggles.length && !unusable);
-      for (const t of toggles) {
-        const lbl = document.createElement('label');
-        lbl.className = 'chk';
-        const values = Array.isArray(t.values) ? t.values.map(Number) : [0, 1];
-        const hints = Array.isArray(t.value_hints) ? t.value_hints : [];
-        const name = toggleLabel(t.name, t.label);
-        const hk = String(t.hotkey || '').trim();
-        const hint = [String(t.name || '')];
-        if (hk) hint.push(tr(`原版按鍵：${hk}`));
-        if (t.parts?.length) hint.push(tr(`會影響：${t.parts.slice(0, 6).join('、')}`));
-        lbl.title = hint.join('\n');
-        const makeBadge = () => {
-          if (!hk) return null;
-          const kbd = document.createElement('kbd');
-          kbd.textContent = hk;
-          kbd.style.cssText = 'padding:1px 5px;border:1px solid var(--border);border-radius:4px;background:rgba(255,255,255,0.08);font-family:monospace;font-size:11px;margin-right:3px;color:var(--accent)';
-          return kbd;
-        };
-        if (values.length !== 2 || !values.includes(0) || !values.includes(1)) {
-          const badge = makeBadge();
-          if (badge) lbl.appendChild(badge);
-          const sp = document.createElement('span');
-          sp.textContent = name + ':';
-          const sel = document.createElement('select');
-          sel.dataset.var = t.name;
-          sel.dataset.default = t.default;
-          for (let vi = 0; vi < values.length; vi++) {
-            const v = values[vi];
-            const vh = hints[vi] ? ` (${hints[vi]})` : '';
-            const opt = new Option(`${v}${vh}`, String(v));
-            if (Number(v) === Number(t.default)) opt.selected = true;
-            sel.add(opt);
-          }
-          lbl.appendChild(sp);
-          lbl.appendChild(sel);
-        } else {
-          const chk = document.createElement('input');
-          chk.type = 'checkbox';
-          chk.dataset.var = t.name;
-          chk.dataset.default = t.default;
-          chk.checked = Number(t.default) !== 0;
-          lbl.appendChild(chk);
-          const badge = makeBadge();
-          if (badge) lbl.appendChild(badge);
-          const sp = document.createElement('span');
-          sp.textContent = name;
-          lbl.appendChild(sp);
-        }
-        if (t.needs) {
-          const other = toggles.find(o => o.name === t.needs[0]);
-          const need = document.createElement('span');
-          need.className = 'muted';
-          need.textContent = tr(`要先把「${toggleLabel(t.needs[0], other?.label)}」設為 ${t.needs[1]}`);
-          lbl.appendChild(need);
-        }
-        box.appendChild(lbl);
-      }
+      fillWwmiToggleControls(box, toggles, null);
       if (nudePreset && document.getElementById('wmAutoNude')?.checked) {
         applyWmToggleMap(nudePreset);
       }
@@ -3681,6 +3766,10 @@ function wireMainEvents() {
   document.getElementById('btnStageMod').onclick = () => openWwmiModModal();
   document.getElementById('btnLibMod').onclick = () => openWwmiModModal();
   document.getElementById('btnHostSkin').onclick = () => openWwmiModModal({ forHost: true });
+  document.getElementById('btnHostToggles').onclick = () => openWwmiCharTogglesModal(APP.settings.character);
+  document.getElementById('btnPartnerToggles').onclick = () => openWwmiCharTogglesModal(document.getElementById('partnerChar').value);
+  document.getElementById('btnLibToggles').onclick = () => openWwmiCharTogglesModal(LIB_SELECTED_CHAR);
+  document.getElementById('btnLookToggles').onclick = () => openWwmiCharTogglesModal(LIB_SELECTED_CHAR);
   document.getElementById('btnSideSetup').onclick = openSetupWizard;
   document.getElementById('btnCheckUpdate').onclick = () => openUpdateModal(false);
   document.getElementById('btnUpdateTop').onclick = () => openUpdateModal(false);

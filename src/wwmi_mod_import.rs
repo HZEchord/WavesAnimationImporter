@@ -16,6 +16,7 @@ use crate::wwmi_base::{
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
@@ -649,22 +650,6 @@ fn classify_dds_probe(
         };
     }
     "diffuse"
-}
-
-pub fn classify_dds_role(
-    dds_path: &Path,
-    res_name: &str,
-    comp_kind: &str,
-    slot_hint: &str,
-) -> &'static str {
-    let stem_low = dds_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let tag = format!("{} {stem_low}", res_name.to_ascii_lowercase());
-    let probe = probe_dds(dds_path);
-    classify_dds_probe(probe.as_ref(), &tag, comp_kind, slot_hint)
 }
 
 fn dds_component_indices(stem: &str) -> Option<Vec<i32>> {
@@ -3502,6 +3487,19 @@ fn f16_to_f32(bits: u16) -> f32 {
     f32::from_bits(fbits)
 }
 
+fn kind_without_trans_label(label: &str) -> &'static str {
+    let mut stripped = label.to_ascii_lowercase();
+    for tok in ["transparent", "translucent", "透明", "alpha"] {
+        stripped = stripped.replace(tok, "");
+    }
+    let kind = classify_primitive(&stripped, 0);
+    if kind == "alpha" {
+        "cloth"
+    } else {
+        kind
+    }
+}
+
 fn compute_uv_median_alpha(dds_path: &Path, raw_slice: &[usize], texcoords: &[u8]) -> Option<u8> {
     let dec = decode_dds_rgba8(dds_path)?;
     if dec.width == 0 || dec.height == 0 || raw_slice.is_empty() {
@@ -3904,6 +3902,104 @@ const PART_KIND_NAMES: [&str; 11] =
     ["bangs", "hair", "face", "eye", "up", "down", "cloth", "alpha", "fur", "star", "hidden"];
 
 pub struct TempDirGuard(Option<PathBuf>);
+
+/// Last import of a WWMI appearance: enough to reopen clothing toggles without picking the file again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WwmiImportMeta {
+    pub char_id: String,
+    pub source: String,
+    #[serde(default)]
+    pub vars: HashMap<String, f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_character: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+pub fn wwmi_import_meta_path(skeleton_dir: &Path, char_id: &str) -> PathBuf {
+    skeleton_dir.join(format!("{char_id}.wwmi_import.json"))
+}
+
+pub fn write_wwmi_import_meta(skeleton_dir: &Path, meta: &WwmiImportMeta) -> Result<()> {
+    crate::bake::write_atomic(
+        &wwmi_import_meta_path(skeleton_dir, &meta.char_id),
+        serde_json::to_string_pretty(meta)?.as_bytes(),
+    )
+}
+
+pub fn read_wwmi_import_meta(skeleton_dir: &Path, char_id: &str) -> Option<WwmiImportMeta> {
+    let path = wwmi_import_meta_path(skeleton_dir, char_id);
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Older imports stored the source on the bone map. Prefer the sidecar, then that leftover.
+pub fn load_wwmi_import_meta(
+    skeleton_dir: &Path,
+    char_id: &str,
+    bone_map: Option<&Path>,
+) -> Result<WwmiImportMeta> {
+    if let Some(meta) = read_wwmi_import_meta(skeleton_dir, char_id) {
+        if !meta.source.trim().is_empty() {
+            return Ok(meta);
+        }
+    }
+    if let Some(map_path) = bone_map {
+        if let Ok(raw) = fs::read_to_string(map_path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let source = val
+                    .get("source_wwmi_mod")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if !source.is_empty() {
+                    let vars = val
+                        .get("var_overrides")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value(v).ok())
+                        .unwrap_or_default();
+                    let meta = WwmiImportMeta {
+                        char_id: char_id.to_string(),
+                        source,
+                        vars,
+                        base_character: val
+                            .get("base_character")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string()),
+                        host: val.get("host").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                        name: val
+                            .get("display_name")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string()),
+                    };
+                    let _ = write_wwmi_import_meta(skeleton_dir, &meta);
+                    return Ok(meta);
+                }
+            }
+        }
+    }
+    bail!(
+        "這位外觀角色沒有保存匯入來源，無法直接調整服裝開關。請重新匯入一次該 Mod。"
+    );
+}
+
+pub fn require_wwmi_source(source: &str) -> Result<PathBuf> {
+    let path = PathBuf::from(source);
+    if path.is_file() || path.is_dir() {
+        return Ok(path);
+    }
+    bail!(
+        "找不到原本的外觀 Mod 檔案：{source}\n請把壓縮檔或資料夾放回原處，或重新匯入一次。"
+    );
+}
+
+pub fn mod_options_from_source(mod_source: &Path) -> Result<ModOptions> {
+    let (root, _guard) = open_mod(mod_source)?;
+    mod_options(&root)
+}
 
 /// Folder with the files of a mod. Archives are unpacked to a temporary place, which disappears
 /// with the guard; the folder there has the name of the archive.
@@ -5187,8 +5283,8 @@ pub fn import_wwmi_mod(
             }
         }
 
-        // Determine genuine translucency (`opacity`) from `[CustomShader*]` blend state, explicit
-        // mesh label, or UV-sampled diffuse alpha BEFORE clamping alpha for opaque G-Buffer shaders.
+        // Determine genuine translucency (`opacity`) from `[CustomShader*]` blend state or
+        // UV-sampled coverage alpha. Native WuWa shading alpha (~102) is not coverage.
         let base_mat_low = base_sec
             .as_ref()
             .and_then(|bs| bs.get("material").and_then(|v| v.as_str()))
@@ -5209,26 +5305,32 @@ pub fn import_wwmi_mod(
             None
         };
         let mut section_opacity: Option<f32> = None;
+        let mut opacity_from_blend = false;
         if let Some(op) = d.opacity {
             kind = "alpha";
             section_opacity = Some(op.clamp(0.12, 0.90));
-        } else if explicit_trans_label {
-            kind = "alpha";
-            let op = uv_med_alpha
-                .filter(|&a| a < 235)
-                .map(|a| (a as f32 / 255.0).clamp(0.18, 0.85))
-                .unwrap_or(0.42);
-            section_opacity = Some(op);
-        } else if kind == "alpha" {
+            opacity_from_blend = true;
+        } else if explicit_trans_label || kind == "alpha" {
             match uv_med_alpha {
                 Some(a) if a >= 235 && !base_mat_low.contains("fx0") => {
-                    // Solid accessory placed inside a translucent component (e.g. Mornye's shoes/tie/earrings).
-                    kind = "cloth";
+                    // Solid accessory placed inside a translucent component.
+                    kind = kind_without_trans_label(&label);
+                }
+                Some(a) if crate::fmodel_char::sampled_alpha_is_coverage(a) => {
+                    kind = "alpha";
+                    section_opacity = Some((a as f32 / 255.0).clamp(0.18, 0.85));
+                }
+                Some(a) if crate::fmodel_char::is_wuwa_native_shading_alpha(a)
+                    && !base_mat_low.contains("fx0") =>
+                {
+                    kind = kind_without_trans_label(&label);
                 }
                 Some(a) if (12..235).contains(&a) => {
+                    kind = "alpha";
                     section_opacity = Some((a as f32 / 255.0).clamp(0.18, 0.85));
                 }
                 _ => {
+                    kind = "alpha";
                     section_opacity = Some(if base_mat_low.contains("fx0") {
                         0.58
                     } else {
@@ -5289,6 +5391,7 @@ pub fn import_wwmi_mod(
             material: label,
             blend_mode: Some(blend_mode),
             opacity: section_opacity,
+            opacity_from_blend,
             first_index: index_offset,
             index_count: icnt,
             vertex_count: nv,
@@ -5437,6 +5540,18 @@ pub fn import_wwmi_mod(
             ));
         }
     }
+
+    let _ = write_wwmi_import_meta(
+        skeleton_dir,
+        &WwmiImportMeta {
+            char_id: char_id.clone(),
+            source: mod_source.to_string_lossy().into_owned(),
+            vars: var_overrides.cloned().unwrap_or_default(),
+            base_character: Some(base_char_id.clone()),
+            host: Some(host_id.to_string()),
+            name: Some(display_name.clone()),
+        },
+    );
 
     Ok(summary)
 }

@@ -134,21 +134,6 @@ pub fn find_preset(action: &str) -> Option<&'static InteractionPreset> {
     INTERACTION_PRESETS.iter().find(|p| p.key == action)
 }
 
-pub fn is_pose_token(token: &str) -> bool {
-    token
-        .strip_prefix("pose:")
-        .and_then(find_preset)
-        .is_some()
-}
-
-pub fn pose_action_of(token: &str) -> &str {
-    if is_pose_token(token) {
-        &token[5..]
-    } else {
-        ""
-    }
-}
-
 #[inline]
 fn safe_norm(v: Vec3) -> Vec3 {
     let n = vec3_norm(v).max(1e-8);
