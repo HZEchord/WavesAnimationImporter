@@ -14,8 +14,7 @@ use crate::group_bake::{
     PartnerSpec, StagePlace, MAX_PARTNERS,
 };
 use crate::interaction::{
-    analyze_pair_contact_and_apply_mouth, ensure_sounds_folders, ContactAnalysis,
-    InteractionAudioConfig,
+    ensure_sounds_folders, ContactAnalysis, InteractionAudioConfig,
 };
 use crate::live_bridge::clean_live_buffers;
 use crate::pair_align::{is_pair, placement, MotionOrigin, Moved, PairPlacement};
@@ -94,6 +93,20 @@ pub struct PairCalibration {
     pub contact_offset: [f64; 3],
     #[serde(default)]
     pub attach_offset: [f64; 3],
+    #[serde(default)]
+    pub attach_mode: String,
+    #[serde(default)]
+    pub breast_partner_hands: bool,
+    #[serde(default)]
+    pub breast_host_hands: bool,
+    #[serde(default = "default_palm_anchor_pct")]
+    pub palm_anchor_pct: f64,
+    #[serde(default)]
+    pub hand_breast_offset: [f64; 3],
+    #[serde(default = "default_foot_mode")]
+    pub foot_mode: String,
+    #[serde(default)]
+    pub foot_sole_rot: [f64; 3],
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -203,6 +216,36 @@ pub struct Settings {
     pub voice_mode: String,
     #[serde(default = "default_voice_vol")]
     pub voice_vol: i32,
+    #[serde(default = "default_oral_girth_pct")]
+    pub oral_girth_pct: f64,
+    #[serde(default)]
+    pub oral_lip_margin_cm: f64,
+    #[serde(default)]
+    pub breast_partner_hands: bool,
+    #[serde(default)]
+    pub breast_host_hands: bool,
+    #[serde(default = "default_palm_anchor_pct")]
+    pub palm_anchor_pct: f64,
+    #[serde(default)]
+    pub hand_breast_offset: [f64; 3],
+    #[serde(default = "default_foot_mode")]
+    pub foot_mode: String,
+    #[serde(default)]
+    pub foot_sole_rot: [f64; 3],
+    #[serde(default = "default_eye_follow_mode")]
+    pub eye_follow_mode: String,
+    #[serde(default = "default_pct_100")]
+    pub hair_physics_strength: f64,
+    #[serde(default = "default_pct_100")]
+    pub cloth_physics_strength: f64,
+    #[serde(default = "default_true")]
+    pub keep_back_hair_behind: bool,
+    #[serde(default = "default_climax_trigger_mode")]
+    pub climax_trigger_mode: String,
+    #[serde(default)]
+    pub climax_cues: BTreeMap<String, Vec<f64>>,
+    #[serde(default)]
+    pub partner_voice_packs: BTreeMap<String, String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -240,6 +283,24 @@ fn default_voice_mode() -> String {
 }
 fn default_voice_vol() -> i32 {
     75
+}
+fn default_oral_girth_pct() -> f64 {
+    72.0
+}
+fn default_palm_anchor_pct() -> f64 {
+    55.0
+}
+fn default_foot_mode() -> String {
+    "auto".to_string()
+}
+fn default_eye_follow_mode() -> String {
+    "host_face".to_string()
+}
+fn default_pct_100() -> f64 {
+    100.0
+}
+fn default_climax_trigger_mode() -> String {
+    "auto".to_string()
 }
 
 impl Default for Settings {
@@ -297,6 +358,21 @@ impl Default for Settings {
             sfx_climax_vol: 80,
             voice_mode: "off".to_string(),
             voice_vol: 75,
+            oral_girth_pct: 72.0,
+            oral_lip_margin_cm: 0.0,
+            breast_partner_hands: false,
+            breast_host_hands: false,
+            palm_anchor_pct: 55.0,
+            hand_breast_offset: [0.0, 0.0, 0.0],
+            foot_mode: "auto".to_string(),
+            foot_sole_rot: [0.0, 0.0, 0.0],
+            eye_follow_mode: "host_face".to_string(),
+            hair_physics_strength: 100.0,
+            cloth_physics_strength: 100.0,
+            keep_back_hair_behind: true,
+            climax_trigger_mode: "auto".to_string(),
+            climax_cues: BTreeMap::new(),
+            partner_voice_packs: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -987,8 +1063,8 @@ impl Library {
         };
         let liquid_mode = contact.map(|c| c.liquid_mode).unwrap_or_else(|| {
             match self.settings.attach_mode.as_str() {
-                "mouth" => 2,
-                "pelvis" => 1,
+                "mouth" | "chest_mouth" => 2,
+                "pelvis" | "chest" | "foot" | "armpit" => 1,
                 _ => 0,
             }
         });
@@ -1020,13 +1096,78 @@ impl Library {
         }
     }
 
+    pub fn attach_extra_params(&self) -> crate::interaction::AttachExtraParams {
+        crate::interaction::AttachExtraParams {
+            oral_girth_pct: self.settings.oral_girth_pct.clamp(40.0, 120.0),
+            oral_lip_margin_cm: self.settings.oral_lip_margin_cm.clamp(-3.0, 5.0),
+            breast_partner_hands: self.settings.breast_partner_hands,
+            breast_host_hands: self.settings.breast_host_hands,
+            palm_anchor_pct: self.settings.palm_anchor_pct.clamp(0.0, 100.0),
+            hand_breast_offset: self.settings.hand_breast_offset,
+            foot_mode: self.settings.foot_mode.clone(),
+            foot_sole_rot: self.settings.foot_sole_rot,
+            eye_follow_mode: self.settings.eye_follow_mode.clone(),
+        }
+    }
+
+    pub fn active_clip_cues_and_duration(&self) -> (f64, Vec<f64>) {
+        let host_id = &self.settings.character;
+        let first_partner_clip = self
+            .partners_of(host_id)
+            .first()
+            .and_then(|p| self.slots_of(&p.character).get(&1).cloned());
+        let host_clip = self.slots_of(host_id).get(&1).cloned();
+        let active_cid = first_partner_clip.or(host_clip);
+        let Some(cid) = active_cid else {
+            return (0.0, Vec::new());
+        };
+        let Ok(entry) = self.get_entry(&cid) else {
+            return (0.0, Vec::new());
+        };
+        let (t0, t1) = match entry.trim {
+            Some([s, e]) => (s, e),
+            None => (0.0, entry.duration),
+        };
+        let dur = (t1 - t0).max(0.0);
+        let mut cues: Vec<f64> = self
+            .settings
+            .climax_cues
+            .get(&cid)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&t| t >= t0 - 1e-4 && t <= t1 + 1e-4)
+            .map(|t| (t - t0).clamp(0.0, dur))
+            .collect();
+        cues.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        (dur, cues)
+    }
+
     pub fn interaction_audio_config(&self, mouth_active: bool, has_contact: bool) -> InteractionAudioConfig {
         let sounds_dir = ensure_sounds_folders(&self.data_dir)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let active_partner_voice = self
+            .partners_of(&self.settings.character)
+            .first()
+            .and_then(|p| self.settings.partner_voice_packs.get(&p.character))
+            .filter(|v| !v.is_empty() && *v != "default")
+            .cloned();
+        let eff_voice_mode = active_partner_voice.unwrap_or_else(|| self.settings.voice_mode.clone());
+        let (clip_duration_sec, climax_cues_sec) = self.active_clip_cues_and_duration();
+        let trigger_mode = if self.settings.climax_trigger_mode == "cues" {
+            "cues".to_string()
+        } else if self.settings.climax_without_contact || self.settings.climax_trigger_mode == "no_contact" {
+            "no_contact".to_string()
+        } else {
+            "auto".to_string()
+        };
         InteractionAudioConfig {
             climax_auto_link: self.settings.climax_auto_link,
-            climax_without_contact: self.settings.climax_without_contact,
+            climax_without_contact: self.settings.climax_without_contact || trigger_mode == "no_contact",
+            climax_trigger_mode: trigger_mode,
+            clip_duration_sec,
+            climax_cues_sec,
             climax_expr_set: self.settings.climax_expr_set.clamp(1, 3),
             climax_threshold: self.settings.climax_threshold.clamp(0.5, 2.0),
             liquid_enabled: self.settings.liquid_enabled && self.settings.character.starts_with("rover_male"),
@@ -1034,7 +1175,7 @@ impl Library {
             sfx_impact_vol: self.settings.sfx_impact_vol.clamp(0, 100),
             sfx_oral_vol: self.settings.sfx_oral_vol.clamp(0, 100),
             sfx_climax_vol: self.settings.sfx_climax_vol.clamp(0, 100),
-            voice_mode: self.settings.voice_mode.clone(),
+            voice_mode: eff_voice_mode,
             voice_vol: self.settings.voice_vol.clamp(0, 100),
             mouth_active,
             has_contact,
@@ -1143,6 +1284,9 @@ impl Library {
         if !self.settings.chest_physics {
             sk.spring_exclude.insert("chest".to_string());
         }
+        sk.hair_strength = (self.settings.hair_physics_strength / 100.0).clamp(0.0, 2.0);
+        sk.cloth_strength = (self.settings.cloth_physics_strength / 100.0).clamp(0.0, 2.0);
+        sk.keep_back_hair_behind = self.settings.keep_back_hair_behind;
         Ok(sk)
     }
 
@@ -1205,10 +1349,39 @@ impl Library {
                 }
             }
         }
-        // Embedded fallbacks for standalone single-EXE folders without external skeletons/
-        if !self.skeletons_write_dir.join("hosts.json").is_file() {
+        // Embedded fallbacks & automatic refresh of built-in host definitions on app upgrades
+        let disk_hosts_path = self.skeletons_write_dir.join("hosts.json");
+        if !disk_hosts_path.is_file() {
             let hosts = crate::embedded::hosts_json()?;
-            write_atomic(&self.skeletons_write_dir.join("hosts.json"), hosts.as_bytes())?;
+            write_atomic(&disk_hosts_path, hosts.as_bytes())?;
+        } else if let (Ok(emb_raw), Ok(disk_raw)) = (
+            crate::embedded::hosts_json(),
+            fs::read_to_string(&disk_hosts_path),
+        ) {
+            if let (Ok(emb_val), Ok(mut disk_val)) = (
+                serde_json::from_str::<serde_json::Value>(&emb_raw),
+                serde_json::from_str::<serde_json::Value>(&disk_raw),
+            ) {
+                let mut changed = false;
+                if let (Some(emb_hosts), Some(disk_hosts)) = (
+                    emb_val.get("hosts").and_then(|v| v.as_object()),
+                    disk_val.get_mut("hosts").and_then(|v| v.as_object_mut()),
+                ) {
+                    for &bid in crate::bake::BUILTIN_HOST_IDS {
+                        if let Some(bv) = emb_hosts.get(bid) {
+                            if disk_hosts.get(bid) != Some(bv) {
+                                disk_hosts.insert(bid.to_string(), bv.clone());
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if changed {
+                    if let Ok(pretty) = serde_json::to_string_pretty(&disk_val) {
+                        let _ = write_atomic(&disk_hosts_path, pretty.as_bytes());
+                    }
+                }
+            }
         }
         if !self.skeletons_write_dir.join("wuwa_keys.json").is_file() {
             let keys = crate::embedded::wuwa_keys_json()?;
@@ -1216,7 +1389,16 @@ impl Library {
         }
         for id in ["rover_male", "yangyang"] {
             let bmap_path = self.skeletons_write_dir.join(format!("{id}_bone_map.json"));
-            if !bmap_path.is_file() {
+            let needs_refresh = if !bmap_path.is_file() {
+                true
+            } else if id == "rover_male" {
+                fs::read_to_string(&bmap_path)
+                    .map(|s| s.contains("\"3b64306a\""))
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if needs_refresh {
                 if let Some((bmap, coll, props)) = crate::embedded::builtin_skeleton_jsons(id)? {
                     write_atomic(&bmap_path, bmap.as_bytes())?;
                     write_atomic(
@@ -2967,6 +3149,7 @@ impl Library {
         }
 
         let mut attached_partner: Option<usize> = None;
+        let attach_ext = self.attach_extra_params();
         let contact_res = if !partner_specs.is_empty() {
             let fallback_template = primary_slots.values().next().cloned().unwrap_or(Clip {
                 format: FORMAT_NAME.to_string(),
@@ -3007,7 +3190,7 @@ impl Library {
                         if Some(pslot) == first_hslot {
                             applied_first_host = true;
                         }
-                        analyze_pair_contact_and_apply_mouth(
+                        crate::interaction::analyze_pair_contact_and_apply_mouth_ext(
                             &sk,
                             hclip,
                             h_off,
@@ -3017,12 +3200,13 @@ impl Library {
                             [p_spec.right, p_spec.forward, p_spec.up, p_spec.yaw],
                             &self.settings.attach_mode,
                             self.settings.attach_offset,
+                            &attach_ext,
                         )
                     } else if !applied_first_host && first_hslot.is_some() {
                         applied_first_host = true;
                         let hs = first_hslot.unwrap();
                         let hclip = cand_hslots.get_mut(&hs).unwrap();
-                        analyze_pair_contact_and_apply_mouth(
+                        crate::interaction::analyze_pair_contact_and_apply_mouth_ext(
                             &sk,
                             hclip,
                             h_off,
@@ -3032,10 +3216,11 @@ impl Library {
                             [p_spec.right, p_spec.forward, p_spec.up, p_spec.yaw],
                             &self.settings.attach_mode,
                             self.settings.attach_offset,
+                            &attach_ext,
                         )
                     } else {
                         let mut tmp_h = fallback_template.clone();
-                        analyze_pair_contact_and_apply_mouth(
+                        crate::interaction::analyze_pair_contact_and_apply_mouth_ext(
                             &sk,
                             &mut tmp_h,
                             h_off,
@@ -3045,6 +3230,7 @@ impl Library {
                             [p_spec.right, p_spec.forward, p_spec.up, p_spec.yaw],
                             &self.settings.attach_mode,
                             self.settings.attach_offset,
+                            &attach_ext,
                         )
                     };
                     p_total_engaged += c.engaged_frames;
@@ -3070,6 +3256,52 @@ impl Library {
 
             if let Some(chosen_slots) = best_host_slots {
                 primary_slots = chosen_slots;
+            }
+            // Populate cross-character body colliders (EAI v5.8.0) on each spawned partner so hair/cloth avoids host body!
+            if spring && !sk.colliders.is_empty() {
+                if let Some(first_hclip) = primary_slots.values().next() {
+                    let h_off_map = self.settings.bone_rot_offsets.get(&cid);
+                    let h_loc = sk.locals_from_clip_with_offsets(first_hclip, h_off_map);
+                    let h_world = sk.fk(&h_loc);
+                    let xform = |m: &crate::math::Mat4, p: [f64; 3]| -> [f64; 3] {
+                        [
+                            m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2] + m[0][3],
+                            m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2] + m[1][3],
+                            m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2] + m[2][3],
+                        ]
+                    };
+                    let resolved_cols: Vec<(usize, [f64; 3], [f64; 3], f64)> = sk
+                        .colliders
+                        .iter()
+                        .filter_map(|col| {
+                            let bi = *sk.index.get(&col.bone)?;
+                            Some((bi, col.a, col.b, col.radius))
+                        })
+                        .collect();
+                    for p_spec in partner_specs.iter_mut() {
+                        if p_spec.mode == PartnerMode::Alternate {
+                            continue;
+                        }
+                        let pmat = crate::group_bake::placement_matrix(
+                            p_spec.right,
+                            p_spec.forward,
+                            p_spec.up,
+                            p_spec.yaw,
+                        );
+                        let inv_pmat = crate::math::mat4_inv_affine(&pmat);
+                        let mut x_frames = Vec::with_capacity(h_world.len());
+                        for wf in &h_world {
+                            let mut caps = Vec::with_capacity(resolved_cols.len());
+                            for &(bi, ca, cb, rad) in &resolved_cols {
+                                let pa = xform(&inv_pmat, xform(&wf[bi], ca));
+                                let pb = xform(&inv_pmat, xform(&wf[bi], cb));
+                                caps.push((pa, pb, rad));
+                            }
+                            x_frames.push(caps);
+                        }
+                        p_spec.skeleton.extra_world_capsules = x_frames;
+                    }
+                }
             }
             best_contact
         } else {
@@ -3187,8 +3419,8 @@ impl Library {
         let (placed, sync) = place_on_stage(&wanted, &String::from_utf8_lossy(&ini));
         let contact_hint = if !self.settings.attach_mode.eq_ignore_ascii_case("off") {
             let lm = match self.settings.attach_mode.as_str() {
-                "mouth" => 2,
-                "pelvis" => 1,
+                "mouth" | "chest_mouth" => 2,
+                "pelvis" | "chest" | "foot" | "armpit" => 1,
                 _ => 0,
             };
             Some(ContactAnalysis {
@@ -3250,6 +3482,231 @@ impl Library {
         self.settings.applied.remove(&cid);
         self.save()?;
         Ok(1)
+    }
+
+    /// One-Click Pose Auto-Align (EAI v5.0 / v5.2.12):
+    /// Preserves raw VMD/FBX pair XY offset when available, detects or aligns the requested anatomical
+    /// target (`auto` / `pelvis` / `mouth` / `chest` / `chest_mouth` / `foot` / `armpit` / `left_hand` / `right_hand`)
+    /// across the trimmed loop range, and adapts height/posture across different character builds.
+    pub fn auto_align_pose_target(
+        &mut self,
+        host_id: &str,
+        host_motion: &str,
+        partner_id: &str,
+        partner_motion: &str,
+        target: &str,
+        cur_yaw: f64,
+        in_place: bool,
+    ) -> Result<serde_json::Value> {
+        let eff_host = if host_id.is_empty() {
+            self.settings.character.clone()
+        } else {
+            host_id.to_string()
+        };
+        let host_sk = self.skeleton_of(&eff_host)?;
+        let part_sk = self.skeleton_of(partner_id)?;
+
+        let load_tok = |lib: &mut Self, cid: &str, sk: &Skeleton, tok: &str, ip: bool| -> Result<Clip> {
+            if let Some(id) = tok.strip_prefix("clip:") {
+                return lib.clip_for_bake(id, sk);
+            }
+            if let Some(src_id) = tok.strip_prefix("reuse:") {
+                let r = lib.reuse_clip_for_character(src_id, cid, Some(ip))?;
+                return lib.clip_for_bake(&r.id, sk);
+            }
+            if let Some(fp) = tok.strip_prefix("file:") {
+                let added = lib.import_motion_multi(
+                    Path::new(fp),
+                    &[cid.to_string()],
+                    None,
+                    true,
+                    ip,
+                    None,
+                    None,
+                    false,
+                    None,
+                    0,
+                )?;
+                if let Some(first) = added.first() {
+                    return lib.clip_for_bake(&first.id, sk);
+                }
+            }
+            lib.ensure_builtin_idle_clip(cid, sk)
+        };
+
+        let h_clip = load_tok(self, &eff_host, &host_sk, host_motion, false)?;
+        let p_clip = load_tok(self, partner_id, &part_sk, partner_motion, in_place)?;
+
+        let raw_pair = self
+            .pair_placement(&eff_host, host_motion, partner_id, partner_motion, in_place)
+            .ok()
+            .flatten();
+
+        let h_off = self.settings.bone_rot_offsets.get(&eff_host);
+        let p_off = self.settings.bone_rot_offsets.get(partner_id);
+        let h_loc = host_sk.locals_from_clip_with_offsets(&h_clip, h_off);
+        let p_loc = part_sk.locals_from_clip_with_offsets(&p_clip, p_off);
+        let h_world = host_sk.fk(&h_loc);
+        let p_world = part_sk.fk(&p_loc);
+        let total = h_world.len().max(p_world.len()).max(1);
+        let sample_step = (total / 24).max(1);
+
+        let h_pelvis = host_sk
+            .index
+            .get("Bip001Pelvis")
+            .copied()
+            .unwrap_or(0);
+        let p_pelvis = part_sk
+            .index
+            .get("Bip001Pelvis")
+            .copied()
+            .unwrap_or(0);
+        let p_head = part_sk
+            .index
+            .get("Bip001Head")
+            .or_else(|| part_sk.index.get("Bip001Neck"))
+            .copied()
+            .unwrap_or(p_pelvis);
+        let p_chest = part_sk
+            .index
+            .get("Bip001Spine2")
+            .or_else(|| part_sk.index.get("Bip001Spine1"))
+            .copied()
+            .unwrap_or(p_pelvis);
+        let p_lf = part_sk.index.get("Bip001LFoot").copied().unwrap_or(p_pelvis);
+        let p_rf = part_sk.index.get("Bip001RFoot").copied().unwrap_or(p_pelvis);
+        let p_lh = part_sk.index.get("Bip001LHand").copied().unwrap_or(p_pelvis);
+        let p_rh = part_sk.index.get("Bip001RHand").copied().unwrap_or(p_pelvis);
+        let p_lcla = part_sk
+            .index
+            .get("Bip001LUpperArm")
+            .or_else(|| part_sk.index.get("Bip001LClavicle"))
+            .copied()
+            .unwrap_or(p_chest);
+
+        let yaw = if raw_pair.is_some() {
+            0.0
+        } else {
+            cur_yaw
+        };
+        let yaw_rad = yaw.to_radians();
+        let (sy, cy) = yaw_rad.sin_cos();
+        let rot_xy = |pt: [f64; 3]| -> [f64; 3] {
+            [pt[0] * cy - pt[1] * sy, pt[0] * sy + pt[1] * cy, pt[2]]
+        };
+
+        // Determine target mode (auto-detects pose when target == "auto")
+        let chosen_mode = if target.is_empty() || target == "auto" {
+            let base_r = raw_pair.as_ref().map(|p| p.right).unwrap_or(0.0);
+            let base_f = raw_pair.as_ref().map(|p| p.forward).unwrap_or(32.0);
+            let mut sum_d_pelvis = 0.0f64;
+            let mut sum_d_head = 0.0f64;
+            let mut sum_d_chest = 0.0f64;
+            let mut sum_d_foot = 0.0f64;
+            for f in (0..total).step_by(sample_step) {
+                let hw = &h_world[f.min(h_world.len() - 1)];
+                let pw = &p_world[f.min(p_world.len() - 1)];
+                let hp = crate::math::mat4_trans(&hw[h_pelvis]);
+                let groin = [hp[0], hp[1] + 8.0, hp[2] - 3.0];
+                let to_w = |idx: usize, z_off: f64| -> [f64; 3] {
+                    let r = rot_xy(crate::math::mat4_trans(&pw[idx]));
+                    [r[0] + base_r, r[1] + base_f, r[2] + z_off]
+                };
+                let dist = |a: [f64; 3], b: [f64; 3]| -> f64 {
+                    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+                };
+                sum_d_pelvis += dist(groin, to_w(p_pelvis, -5.0));
+                sum_d_head += dist(groin, to_w(p_head, 5.0));
+                sum_d_chest += dist(groin, to_w(p_chest, 4.0));
+                let df_l = dist(groin, to_w(p_lf, 0.0));
+                let df_r = dist(groin, to_w(p_rf, 0.0));
+                sum_d_foot += df_l.min(df_r);
+            }
+            let mut cands = [
+                ("pelvis", sum_d_pelvis),
+                ("mouth", sum_d_head + 4.0),
+                ("chest", sum_d_chest + 6.0),
+                ("foot", sum_d_foot + 10.0),
+            ];
+            cands.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+            cands[0].0.to_string()
+        } else {
+            target.to_string()
+        };
+
+        // Compute median anatomical delta across sampled frames so host groin meets partner anchor cleanly
+        let mut dx_list = Vec::new();
+        let mut dy_list = Vec::new();
+        let mut dz_list = Vec::new();
+        for f in (0..total).step_by(sample_step) {
+            let hw = &h_world[f.min(h_world.len() - 1)];
+            let pw = &p_world[f.min(p_world.len() - 1)];
+            let hp = crate::math::mat4_trans(&hw[h_pelvis]);
+            let groin = [hp[0], hp[1] + 8.5, hp[2] - 2.5];
+            let anchor_local = match chosen_mode.as_str() {
+                "mouth" => {
+                    let h = crate::math::mat4_trans(&pw[p_head]);
+                    [h[0], h[1] + 9.0, h[2] + 4.5]
+                }
+                "chest" | "chest_mouth" => {
+                    let c = crate::math::mat4_trans(&pw[p_chest]);
+                    [c[0], c[1] + 10.5, c[2] + 3.5]
+                }
+                "foot" => {
+                    let lf = crate::math::mat4_trans(&pw[p_lf]);
+                    let rf = crate::math::mat4_trans(&pw[p_rf]);
+                    [(lf[0] + rf[0]) * 0.5, (lf[1] + rf[1]) * 0.5, (lf[2] + rf[2]) * 0.5]
+                }
+                "armpit" => {
+                    let a = crate::math::mat4_trans(&pw[p_lcla]);
+                    [a[0], a[1] + 3.0, a[2] - 4.0]
+                }
+                "left_hand" => crate::math::mat4_trans(&pw[p_lh]),
+                "right_hand" => crate::math::mat4_trans(&pw[p_rh]),
+                _ => {
+                    let p = crate::math::mat4_trans(&pw[p_pelvis]);
+                    [p[0], p[1] + 2.5, p[2] - 5.5]
+                }
+            };
+            let rot_a = rot_xy(anchor_local);
+            dx_list.push(groin[0] - rot_a[0]);
+            dy_list.push(groin[1] - rot_a[1]);
+            dz_list.push(groin[2] - rot_a[2]);
+        }
+        let median = |mut v: Vec<f64>| -> f64 {
+            if v.is_empty() {
+                return 0.0;
+            }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            v[v.len() / 2]
+        };
+        let med_dx = median(dx_list);
+        let med_dy = median(dy_list);
+        let med_dz = median(dz_list);
+
+        let (final_right, final_forward, final_up) = if let Some(rp) = raw_pair {
+            // Raw paired motions already share an authored XY stage origin; adapt cross-character height Z!
+            (
+                (rp.right * 10.0).round() / 10.0,
+                (rp.forward * 10.0).round() / 10.0,
+                (med_dz.clamp(-120.0, 120.0) * 10.0).round() / 10.0,
+            )
+        } else {
+            (
+                (med_dx.clamp(-200.0, 200.0) * 10.0).round() / 10.0,
+                (med_dy.clamp(-200.0, 200.0) * 10.0).round() / 10.0,
+                (med_dz.clamp(-120.0, 120.0) * 10.0).round() / 10.0,
+            )
+        };
+
+        Ok(serde_json::json!({
+            "right": final_right,
+            "forward": final_forward,
+            "up": final_up,
+            "yaw": yaw,
+            "attach_mode": chosen_mode,
+            "from_raw_pair": raw_pair.is_some(),
+        }))
     }
 }
 

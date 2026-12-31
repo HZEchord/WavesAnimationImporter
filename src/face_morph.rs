@@ -246,17 +246,45 @@ pub fn build_gpu_morph_weights(
 }
 
 pub fn is_female_skeleton_for_pelvic_morph(sk: &Skeleton) -> bool {
-    let id_lc = sk.host_id.to_ascii_lowercase();
+    if sk.index.contains_key("Bip001DihBase") {
+        return false;
+    }
     if sk.names.iter().any(|n| physics::spring_kind(n) == Some("chest")) {
         return true;
     }
-    // Exclude known male / mecha rigs if no chest spring bones exist
-    let has_dih = sk.index.contains_key("Bip001DihBase");
-    if has_dih {
+    let mesh_id = sk
+        .mesh_dir
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    const MALE_PREFIXES: &[&str] = &[
+        "rover_male",
+        "playermale",
+        "jiyan",
+        "kakaluo",
+        "calcharo",
+        "lingyang",
+        "yuanwu",
+        "motefei",
+        "mortefi",
+        "qiushui",
+        "aalto",
+        "xiangliyao",
+        "bulante",
+        "brant",
+        "qiuyuan",
+        "geshulin",
+        "scar",
+        "christoforo",
+    ];
+    if MALE_PREFIXES.iter().any(|p| mesh_id.starts_with(p)) {
         return false;
     }
-    let _ = id_lc;
-    false
+    sk.index.contains_key("Bip001Pelvis")
+        && sk.index.contains_key("Bip001LThigh")
+        && sk.index.contains_key("Bip001RThigh")
 }
 
 /// Scale-invariant anatomical vulva/pelvic entrance detector in bind space (`cm`), returning
@@ -398,8 +426,21 @@ pub fn write_augmented_morph_buffers(
                     .filter(|&bi| is_core_pelvic_body_bone(sk, bi))
                     .collect();
 
-                let mut v_cx_sum = vec![0.0_f64; total_v];
-                let mut v_cx_cnt = vec![0_u32; total_v];
+                // Weld triangle centroid accumulation by 0.05 mm quantized 3D position so UV-split
+                // seams (including the inner roof of sculpted 3D vaginal pouches and island borders)
+                // always receive identical continuous displacement and never rip open into holes.
+                let pos_key = |vi: usize| -> (i32, i32, i32) {
+                    let o = vi * 12;
+                    let px = f32::from_le_bytes(pos_raw[o..o + 4].try_into().unwrap()) as f64;
+                    let py = f32::from_le_bytes(pos_raw[o + 4..o + 8].try_into().unwrap()) as f64;
+                    let pz = f32::from_le_bytes(pos_raw[o + 8..o + 12].try_into().unwrap()) as f64;
+                    (
+                        (px * 200.0).round() as i32,
+                        (py * 200.0).round() as i32,
+                        (pz * 200.0).round() as i32,
+                    )
+                };
+                let mut pos_cx_sum: HashMap<(i32, i32, i32), (f64, u32)> = HashMap::new();
                 let mut body_vert_ok = vec![false; total_v];
 
                 let idx_u32: Vec<u32> = idx_raw
@@ -434,8 +475,9 @@ pub fn write_augmented_morph_buffers(
                         }
                         let cx = (read_px(i0) + read_px(i1) + read_px(i2)) / 3.0;
                         for &vi in &[i0, i1, i2] {
-                            v_cx_sum[vi] += cx;
-                            v_cx_cnt[vi] += 1;
+                            let entry = pos_cx_sum.entry(pos_key(vi)).or_insert((0.0, 0));
+                            entry.0 += cx;
+                            entry.1 += 1;
                             if !body_vert_ok[vi] {
                                 if let Some((ref blend_buf, stride)) = blend_info {
                                     let half = stride / 2;
@@ -469,9 +511,13 @@ pub fn write_augmented_morph_buffers(
                 }
 
                 for vi in 0..total_v {
-                    if !body_vert_ok[vi] || v_cx_cnt[vi] == 0 {
+                    if !body_vert_ok[vi] {
                         continue;
                     }
+                    let Some(&(cx_sum, cx_cnt)) = pos_cx_sum.get(&pos_key(vi)).filter(|x| x.1 > 0)
+                    else {
+                        continue;
+                    };
                     let o = vi * 12;
                     let px = f32::from_le_bytes(pos_raw[o..o + 4].try_into().unwrap()) as f64;
                     let py = f32::from_le_bytes(pos_raw[o + 4..o + 8].try_into().unwrap()) as f64;
@@ -481,7 +527,7 @@ pub fn write_augmented_morph_buffers(
                     let ry = (py - ent[1]) / s;
                     let rz = (pz - ent[2]) / s;
 
-                    // Separable fusiform (`()`) opening:
+                    // Separable water-tight fusiform (`()`) opening:
                     // 1. Longitudinal stiffness `env_long`: pinned rigid (`0.0` with zero slope) at
                     //    both the anterior clitoris (`ry >= -0.22`) and posterior fourchette
                     //    (`ry <= -2.68`), peaking softly only across the middle vaginal orifice
@@ -492,12 +538,11 @@ pub fn write_augmented_morph_buffers(
                     }
                     let env_long = (1.0 - ty * ty).powi(2);
 
-                    // 2. Transverse cross-section `env_cross`: plateau curve `(1 - u^1.5)^2` across
-                    //    outer labia majora (`|rx| <= 3.40`, `rz` centered at `-0.55`) so the middle
-                    //    outer lips peel wide open and blend C^1-smoothly onto the inner thighs.
+                    // 2. Transverse cross-section `env_cross`: smooth plateau `(1 - u^1.5)^2` across
+                    //    inner/outer labia (`|rx| <= 2.60`, `rz` centered at `-0.55`) without bulging thighs.
                     let dz_c = rz + 0.55;
                     let rz_norm = if dz_c < 0.0 { dz_c / 2.80 } else { dz_c / 2.90 };
-                    let rx_norm = rx / 3.40;
+                    let rx_norm = rx / 2.60;
                     let u_cross = rx_norm * rx_norm + rz_norm * rz_norm;
                     if u_cross >= 1.0 {
                         continue;
@@ -505,13 +550,13 @@ pub fn write_augmented_morph_buffers(
                     let env_cross = (1.0 - u_cross * u_cross.sqrt()).powi(2);
                     let env = env_long * env_cross;
 
-                    let avg_cx = ((v_cx_sum[vi] / v_cx_cnt[vi] as f64) - ent[0]) / s;
-                    let eff_x = 0.25 * rx + 0.75 * avg_cx;
-                    let lat_dir = eff_x / (eff_x * eff_x + 0.008 * 0.008).sqrt();
+                    let avg_cx = ((cx_sum / cx_cnt as f64) - ent[0]) / s;
+                    let eff_x = 0.50 * rx + 0.50 * avg_cx;
+                    let lat_dir = eff_x / (eff_x * eff_x + 0.10 * 0.10).sqrt();
 
-                    let dx = (1.95 * s * env * lat_dir) as f32;
+                    let dx = (1.65 * s * env * lat_dir) as f32;
                     let dy = 0.0_f32;
-                    let dz = (0.58 * s * env * (1.0 - 0.52 * lat_dir.abs())) as f32;
+                    let dz = (0.52 * s * env * (1.0 - 0.52 * lat_dir.abs())) as f32;
 
                     if (dx * dx + dy * dy + dz * dz) < 1e-6 {
                         continue;
@@ -639,4 +684,36 @@ pub fn inspect_character_active_morphs(mesh_dir: Option<&Path>) -> Vec<serde_jso
         }));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn petite_female_rigs_without_chest_springs_enable_pelvic_morph_while_males_do_not() {
+        let mut sk = Skeleton::load_builtin("yangyang").unwrap();
+        // Simulate a FemaleS rig (like Encore / Verina / Lily) hosted on rover_male with no chest jiggle bones.
+        sk.host_id = "rover_male".to_string();
+        sk.names.retain(|n| !n.contains("Chest"));
+        sk.index = sk
+            .names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.clone(), i))
+            .collect();
+        sk.mesh_dir = Some(std::path::PathBuf::from("skeletons/meshes/anke_mod_encore_wardrobe_3_7"));
+        assert!(is_female_skeleton_for_pelvic_morph(&sk));
+
+        // Male character prefix without Dih rig is still excluded.
+        sk.mesh_dir = Some(std::path::PathBuf::from("skeletons/meshes/rover_male_mod_malerover_3_7_updated"));
+        assert!(!is_female_skeleton_for_pelvic_morph(&sk));
+
+        // Explicit phallus rig is always excluded regardless of mesh folder name.
+        sk.mesh_dir = Some(std::path::PathBuf::from("skeletons/meshes/custom_skin"));
+        let idx = sk.names.len();
+        sk.names.push("Bip001DihBase".to_string());
+        sk.index.insert("Bip001DihBase".to_string(), idx);
+        assert!(!is_female_skeleton_for_pelvic_morph(&sk));
+    }
 }

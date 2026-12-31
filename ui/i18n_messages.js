@@ -3,6 +3,12 @@
 
 I18N_TABLES.push(String.raw`
 漂泊者（男）¦Rover (Male)¦漂泊者（男）
+漂泊者（男・外觀 2）¦Rover (Male, Outfit 2)¦漂泊者（男・衣装 2）
+於匯入時定裝烘焙（標有 [按鍵] 者對應原版說明圖；目前舞台與多人模式暫不支援遊戲內按鍵即時換裝）。¦Baked at import time (items with [Key] match the mod's hotkey chart; live in-game outfit hotkeys are not yet supported in stage / multi-character mode).¦インポート時に衣装を確定してベイクします（[キー] 表示は元 Mod の案内図に対応。ステージ・複数人モードでのゲーム内リアルタイム着替えキーは現在非対応です）。
+原版按鍵：{0}¦Mod hotkey: {0}¦元 Mod キー：{0}
+一鍵設為全裸¦Apply Nude Preset¦ワンクリック全裸設定
+還原預設開關¦Reset Toggles¦初期設定に戻す
+匯入時自動套用全裸組合¦Auto-apply nude preset on import¦インポート時に自動で全裸組み合わせを適用
 漂泊者（女）¦Rover (Female)¦漂泊者（女）
 漂泊者（男・生成用）¦Rover (Male, spawnable)¦漂泊者（男・召喚用）
 秧秧¦Yangyang¦秧秧

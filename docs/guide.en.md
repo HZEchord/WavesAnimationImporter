@@ -45,7 +45,7 @@ There are five steps:
 
 When items 1 to 3 have all been found, click "Close".
 
-If item 3 does not show your game, open "Physics & Settings", click "Browse…" next to "Game folder:", choose the `Wuthering Waves Game` folder, then click "Save Settings".
+If item 3 does not show your game, open "Physics & Settings", click "Browse…" next to "Game folder:", choose the `Wuthering Waves Game` folder. It is saved automatically.
 
 ![Check that everything is ready, then start the game](images/guide/en/02-ready.png)
 
@@ -122,10 +122,10 @@ For more than one spawned character, choose the first one, then click "＋ Spawn
 1. **Motion**: pick one from the list. "Breathing idle" is built in and good for a first test.
 2. **Pick Motion File…**: choose a `.vmd`, `.fbx` or `.glb` you downloaded. You can also put files in the `motions` folder next to the program. They appear in the list after a restart.
 
-"Advanced" has more options for when you need them:
+The "Play" tab has more options for when you need them:
 
-- **Slot**: each character can have up to nine motions. Choose slot 2 and pick another motion, then switch between them with hotkeys in the game.
-- **In place**: keeps the character from moving away during the motion. Recommended for dances.
+- **Slot**: each character can have up to nine motions. Click box 2 in the grid and pick another motion, then switch between them with hotkeys in the game.
+- **In place** (under "More character options"): keeps the character from moving away during the motion. Recommended for dances.
 - **No-numpad mode**: required if your keyboard has no number pad. Most laptops need it.
 
 "converted on apply" is normal and handled automatically. Motions marked "shared" were imported for another character and can be used directly.
@@ -151,7 +151,7 @@ Back in the game:
 
 Press F10 in the game again every time you apply the stage.
 
-**If you only changed position or facing**, click "Update Position Only" next to it. It takes a moment, then press F10 in the game. After changing a character or motion you must click "Apply Stage to Game".
+**If you only changed position or facing**, there is nothing to click: it updates by itself. Just press F10 in the game. After changing a character or motion you must click "Apply Stage to Game".
 
 ### Common hotkeys
 
@@ -201,7 +201,7 @@ To change only the host's own appearance, use "Import Host Appearance…" next t
 
 ## Saving, disabling and updating
 
-**Save a stage**: click the "Advanced" button, then "Save Current…". Next time, choose it from the list and click "Load".
+**Save a stage**: click "+ Save This Stage" at the top of the "Play" tab. Next time, choose it from the list and click "Load & Apply".
 
 **Pause all mods**: press F6 in the game. Press it again to bring them back.
 
@@ -225,7 +225,7 @@ To change only the host's own appearance, use "Import Host Appearance…" next t
 | It still looks the same after updating | Apply the stage again, then press F10 in the game. The program also reminds you at startup when the stage is too old |
 | An imported appearance is the host, but the game shows the original look | With "Keep the game's own motion", the original look is shown first. Press F7 to switch to the imported one. To always show it, choose another "Host Motion" |
 | The host cannot walk | Set "Host Motion" to "Keep the game's own motion" and apply again |
-| Ankles or hands look wrong | Click "3D Bone Studio" in "Advanced", select the joint in the picture, move the sliders, and apply again |
+| Ankles or hands look wrong | Click "More" at the bottom right of the "Play" tab, then "3D Bone Studio", select the joint in the picture, move the sliders, and apply again |
 | "Import from Game" finds no characters | Check the game folder in "Physics & Settings", then click "Sync Latest Keys Online" |
 | It stopped working after restarting the game | Start the game from this program or XXMI, not from the official launcher |
 

@@ -333,6 +333,8 @@ struct HostsRoot {
 pub(crate) struct HostProfile {
     pub vb0_hash: String,
     #[serde(default)]
+    pub legacy_vb0_hashes: Vec<String>,
+    #[serde(default)]
     pub cb_hash: String,
     pub blend_stride: usize,
     #[serde(default)]
@@ -342,6 +344,46 @@ pub(crate) struct HostProfile {
     #[serde(default)]
     pub shared_textures: HashMap<String, HostTexSlot>,
     pub sections: Vec<HostSection>,
+}
+
+pub(crate) const BUILTIN_HOST_IDS: &[&str] = &["yangyang", "rover_male", "rover_male_skin2"];
+
+/// Maps pre-4.0 Wuthering Waves character VB0 hashes to their 4.0+ hash so both built-in and
+/// user-registered hosts keep working across major game updates.
+pub(crate) fn upgrade_wuwa_40_vb0_hash(vb0: &str) -> Option<&'static str> {
+    let low = vb0.trim().to_ascii_lowercase();
+    match low.as_str() {
+        "3b64306a" | "52c1090e" | "b8b24b6c" | "101e8dbb" | "1e003b5a" | "8b386efa"
+        | "b22dacf9" | "e18ca2cc" | "c9db8418" | "d53c2cc7" => Some("15397a17"),
+        "c8bde3d3" | "c698c02f" | "f1f5aa2a" => Some("c6d7293e"),
+        "b7b6abd9" | "a38211d3" | "2330a489" | "680c3e35" | "25a5716a" | "4d3d06a6"
+        | "06482222" | "bd26f515" | "3533a957" | "e8b5a730" | "be84b775" => Some("06fb2903"),
+        "5ad6ac5d" | "aa9d9edb" | "e8b0d332" => Some("3b03a370"),
+        _ => None,
+    }
+}
+
+pub(crate) fn collect_vb0_hashes(primary: &str, extras: &[String]) -> Vec<String> {
+    fn push_uniq(out: &mut Vec<String>, h: &str) {
+        let clean = h.trim().to_ascii_lowercase();
+        if !clean.is_empty() && !out.contains(&clean) {
+            out.push(clean);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(upgraded) = upgrade_wuwa_40_vb0_hash(primary) {
+        push_uniq(&mut out, upgraded);
+    }
+    push_uniq(&mut out, primary);
+    for ex in extras {
+        push_uniq(&mut out, ex);
+    }
+    if out.first().map(|s| s.as_str()) == Some("15397a17") {
+        push_uniq(&mut out, "3b64306a");
+    } else if out.first().map(|s| s.as_str()) == Some("c6d7293e") {
+        push_uniq(&mut out, "c8bde3d3");
+    }
+    out
 }
 
 #[derive(Debug, Deserialize)]
@@ -368,7 +410,7 @@ pub(crate) fn load_host_by_id(host_id: &str, skeletons_dir: Option<&Path>) -> Re
         if let Ok(raw) = fs::read_to_string(&candidate) {
             if let Ok(disk) = serde_json::from_str::<HostsRoot>(&raw) {
                 for (k, v) in disk.hosts {
-                    if !matches!(k.as_str(), "yangyang" | "rover_male") {
+                    if !BUILTIN_HOST_IDS.contains(&k.as_str()) {
                         root.hosts.insert(k, v);
                     }
                 }
@@ -376,9 +418,16 @@ pub(crate) fn load_host_by_id(host_id: &str, skeletons_dir: Option<&Path>) -> Re
         }
     }
     let key = if host_id.is_empty() { "yangyang" } else { host_id };
-    root.hosts
+    let mut host = root
+        .hosts
         .remove(key)
-        .with_context(|| format!("hosts.json 找不到宿主定義：{key}"))
+        .with_context(|| format!("hosts.json 找不到宿主定義：{key}"))?;
+    let all_hashes = collect_vb0_hashes(&host.vb0_hash, &host.legacy_vb0_hashes);
+    if let Some(first) = all_hashes.first() {
+        host.vb0_hash = first.clone();
+        host.legacy_vb0_hashes = all_hashes[1..].to_vec();
+    }
+    Ok(host)
 }
 
 pub(crate) fn load_host_profile(skeleton: &Skeleton) -> Result<HostProfile> {
@@ -395,6 +444,139 @@ pub(crate) fn host_vis_limit_for_kind(kind: &str) -> u8 {
         "up" => 2,
         _ => 3,
     }
+}
+
+/// When a custom-mesh host carries articulated phallus bones (`Bip001Dih*` / `Penis*` / `Cock*`),
+/// extracts contiguous index slices containing only triangles weighted to those phallus bones and
+/// appends them to `Index.buf` so `$host_vis == 2` ("Penis Only") hides the entire body except the
+/// phallus without duplicating vertex buffers or pose buffers.
+fn extract_phallus_index_slices(
+    skeleton: &Skeleton,
+    mesh_dir: &Path,
+) -> Option<(Vec<u8>, HashMap<usize, (usize, usize)>)> {
+    if !skeleton.custom_mesh {
+        return None;
+    }
+    let dih_skel_ids: HashSet<usize> = skeleton
+        .names
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| {
+            let low = n.to_ascii_lowercase();
+            if low.contains("dih")
+                || low.contains("penis")
+                || low.contains("phallus")
+                || low.contains("cock")
+            {
+                Some(i)
+            } else {
+                None
+            }
+        })
+        .collect();
+    if dih_skel_ids.is_empty() {
+        return None;
+    }
+    let idx_raw = fs::read(mesh_dir.join("Index.buf")).ok()?;
+    let (b_raw, stride) = if let Ok(b8) = fs::read(mesh_dir.join("Blend8.buf")) {
+        (b8, 8usize)
+    } else {
+        let b = fs::read(mesh_dir.join("Blend.buf")).ok()?;
+        let s = fs::metadata(mesh_dir.join("Position.buf"))
+            .ok()
+            .and_then(|m| {
+                let nv = (m.len() / 12) as usize;
+                (nv > 0 && b.len() == nv * 16).then_some(16usize)
+            })
+            .unwrap_or(8usize);
+        (b, s)
+    };
+    if idx_raw.len() < 12 || idx_raw.len() % 4 != 0 || b_raw.len() < stride {
+        return None;
+    }
+    let total_v = b_raw.len() / stride;
+    let total_idx = idx_raw.len() / 4;
+    let mut out_bytes = idx_raw.clone();
+    let mut next_first = total_idx;
+    let mut slices: HashMap<usize, (usize, usize)> = HashMap::new();
+
+    for sec in &skeleton.sections {
+        let dih_locals: HashSet<u8> = sec
+            .local_to_skeleton
+            .iter()
+            .filter_map(|(k, &sk_i)| {
+                if dih_skel_ids.contains(&sk_i) {
+                    k.parse::<u8>().ok()
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if dih_locals.is_empty() {
+            continue;
+        }
+        let fi = sec.first_index;
+        let ic = sec.index_count;
+        if ic < 3 || fi + ic > total_idx {
+            continue;
+        }
+        let slice_start = next_first;
+        let mut added = 0usize;
+        let mut t = fi;
+        while t + 2 < fi + ic {
+            let v0 = u32::from_le_bytes(idx_raw[t * 4..t * 4 + 4].try_into().unwrap()) as usize;
+            let v1 =
+                u32::from_le_bytes(idx_raw[(t + 1) * 4..(t + 1) * 4 + 4].try_into().unwrap())
+                    as usize;
+            let v2 =
+                u32::from_le_bytes(idx_raw[(t + 2) * 4..(t + 2) * 4 + 4].try_into().unwrap())
+                    as usize;
+            if v0 < total_v && v1 < total_v && v2 < total_v {
+                let dih_w = |v: usize| -> u16 {
+                    let o = v * stride;
+                    let half = stride / 2;
+                    let mut s = 0u16;
+                    for k in 0..half {
+                        if dih_locals.contains(&b_raw[o + k]) {
+                            s += b_raw[o + half + k] as u16;
+                        }
+                    }
+                    s
+                };
+                let (w0, w1, w2) = (dih_w(v0), dih_w(v1), dih_w(v2));
+                if w0 > 0 && w1 > 0 && w2 > 0 && (w0 + w1 + w2) >= 96 {
+                    out_bytes.extend_from_slice(&(v0 as u32).to_le_bytes());
+                    out_bytes.extend_from_slice(&(v1 as u32).to_le_bytes());
+                    out_bytes.extend_from_slice(&(v2 as u32).to_le_bytes());
+                    added += 3;
+                }
+            }
+            t += 3;
+        }
+        if added > 0 {
+            slices.insert(sec.section, (slice_start, added));
+            next_first += added;
+        }
+    }
+
+    if slices.is_empty() {
+        None
+    } else {
+        Some((out_bytes, slices))
+    }
+}
+
+pub(crate) fn effective_section_opacity(sec: &SectionDef) -> Option<f32> {
+    if let Some(op) = sec.opacity {
+        return (op < 0.94).then(|| op.clamp(0.08, 0.92));
+    }
+    if sec.blend_mode == Some(2)
+        || (sec.kind == "alpha"
+            && crate::fmodel_char::classify_primitive(&sec.material, 0) == "alpha")
+    {
+        return Some(0.42);
+    }
+    None
 }
 
 pub(crate) fn route_primitives_to_host<'a>(
@@ -417,6 +599,15 @@ pub(crate) fn route_primitives_to_host<'a>(
         }
         None
     };
+    // Route translucent primitives to the body/outfit host section drawn latest in the frame
+    // (`first_index` max) so every opaque body section writes depth & G-Buffer before outer veils.
+    let alpha_slot = host
+        .sections
+        .iter()
+        .filter(|s| matches!(s.kind.as_str(), "up" | "down" | "body" | "cloth"))
+        .max_by_key(|s| s.first_index)
+        .or_else(|| host.sections.iter().max_by_key(|s| s.first_index))
+        .map(|s| s.section);
 
     let has_inner_fur = primitives.iter().any(|p| {
         let m = p.material.trim().to_ascii_lowercase();
@@ -442,20 +633,28 @@ pub(crate) fn route_primitives_to_host<'a>(
         if is_shell_fur {
             continue;
         }
-        let slot = match prim.kind.as_str() {
-            "hidden" | "star" | "fur" => None,
-            "bangs" => find_slot(&["bangs", "hair"]),
-            "hair" => find_slot(&["hair", "bangs"]),
-            "face" => find_slot(&["face"]),
-            "eye" => find_slot(&["eye"]),
-            "down" => find_slot(&["down", "up"]),
-            "cloth" => find_slot(&["body", "up", "down"]),
-            "alpha" => find_slot(&["up", "body", "down"]),
-            _ => find_slot(&["up", "body", "down"]),
+        let is_translucent = effective_section_opacity(prim).is_some();
+        let slot = if is_translucent && !matches!(prim.kind.as_str(), "hidden" | "star" | "fur") {
+            alpha_slot.or_else(|| find_slot(&["down", "up", "body"]))
+        } else {
+            match prim.kind.as_str() {
+                "hidden" | "star" | "fur" => None,
+                "bangs" => find_slot(&["bangs", "hair"]),
+                "hair" => find_slot(&["hair", "bangs"]),
+                "face" => find_slot(&["face"]),
+                "eye" => find_slot(&["eye"]),
+                "down" => find_slot(&["down", "up"]),
+                "cloth" => find_slot(&["body", "up", "down"]),
+                "alpha" => alpha_slot.or_else(|| find_slot(&["down", "up", "body"])),
+                _ => find_slot(&["up", "body", "down"]),
+            }
         };
         if let Some(s) = slot {
             routed.get_mut(&s).unwrap().push(prim);
         }
+    }
+    for list in routed.values_mut() {
+        list.sort_by_key(|p| u8::from(effective_section_opacity(p).is_some()));
     }
     routed
 }
@@ -575,7 +774,7 @@ Key = no_modifiers VK_F7
 type = cycle
 $body_anim_enabled = 0, 1
 
-; Ctrl+Alt+Insert = 主控 4 段顯示切換（0=全部顯示 / 1=僅隱藏頭部 / 2=僅下半身 / 3=全部隱藏）
+; Ctrl+Alt+Insert = 主控 4 段顯示切換（0=全部顯示 / 1=僅隱藏頭部 / 2=僅顯示陰莖 / 3=全部隱藏）
 [KeyToggleHideHost]
 Key = CTRL ALT VK_INSERT
 type = cycle
@@ -956,9 +1155,14 @@ pub fn bake_slots_to_mod_ext(
     let mut has_main_morph = false;
 
     let mut ini = if !skeleton.custom_mesh {
+        let all_vb0 = collect_vb0_hashes(&skeleton.vb0_hash, &[]);
+        let primary_vb0 = all_vb0
+            .first()
+            .map(String::as_str)
+            .unwrap_or(skeleton.vb0_hash.as_str());
         let mut s = mod_ini_head(
             mod_name,
-            &skeleton.vb0_hash,
+            primary_vb0,
             &first_clip.name,
             first_clip.frame_count,
             &fmt_fps(first_clip.fps),
@@ -977,13 +1181,17 @@ pub fn bake_slots_to_mod_ext(
             resource_names.push(rname);
             let vis_lim = host_vis_limit_for_kind(&sec.kind);
             s.push_str(&format!(
-                "[ResourcePose_Section{sid}]
-type = StructuredBuffer
-stride = 80
-filename = Buffers/Pose_Section{sid}.buf
-
-; {mat}
-[TextureOverride_Body_Section{sid}]
+                "[ResourcePose_Section{sid}]\ntype = StructuredBuffer\nstride = 80\nfilename = Buffers/Pose_Section{sid}.buf\n\n"
+            ));
+            for (vi, vb0_cur) in all_vb0.iter().enumerate() {
+                let sec_tag = if vi == 0 {
+                    format!("Section{sid}")
+                } else {
+                    format!("Section{sid}_Legacy{vi}")
+                };
+                s.push_str(&format!(
+                    "; {mat}
+[TextureOverride_Body_{sec_tag}]
 hash = {vb0}
 match_first_index = {fi}
 match_index_count = {ic}
@@ -1002,12 +1210,13 @@ else
 endif
 
 ",
-                mat = sec.material,
-                vb0 = skeleton.vb0_hash,
-                fi = sec.first_index,
-                ic = sec.index_count,
-                cnt = layout.len()
-            ));
+                    mat = sec.material,
+                    vb0 = vb0_cur,
+                    fi = sec.first_index,
+                    ic = sec.index_count,
+                    cnt = layout.len()
+                ));
+            }
         }
 
         for (pid, prop) in skeleton.props.iter().enumerate() {
@@ -1053,16 +1262,25 @@ endif
             .filter(|d| d.is_dir())
             .context("找不到自訂角色網格目錄")?;
         let host = load_host_profile(skeleton)?;
-        let host_vb0 = &host.vb0_hash;
+        let all_host_vb0 = collect_vb0_hashes(&host.vb0_hash, &host.legacy_vb0_hashes);
+        let host_vb0 = all_host_vb0
+            .first()
+            .map(String::as_str)
+            .unwrap_or(host.vb0_hash.as_str());
         let blend_stride = host.blend_stride;
         for sub in ["Buffers", "Meshes", "Textures"] {
             fs::create_dir_all(mod_dir.join(sub))?;
         }
-        for buf_name in [
-            "Index.buf",
-            "Position.buf",
-            "Vector.buf",
-        ] {
+        let phallus_only = extract_phallus_index_slices(skeleton, mesh_dir);
+        if let Some((ref ext_idx, _)) = phallus_only {
+            write_atomic(&mod_dir.join("Meshes").join("Index.buf"), ext_idx)?;
+        } else {
+            fs::copy(
+                mesh_dir.join("Index.buf"),
+                mod_dir.join("Meshes").join("Index.buf"),
+            )?;
+        }
+        for buf_name in ["Position.buf", "Vector.buf"] {
             fs::copy(mesh_dir.join(buf_name), mod_dir.join("Meshes").join(buf_name))?;
         }
         copy_vertex_colors(skeleton, mesh_dir, &mod_dir.join("Meshes").join("Color.buf"))?;
@@ -1253,10 +1471,16 @@ endif\n",
                 )
             };
             if prims.is_empty() {
-                ini_parts.push(format!(
-                    "; Host Section {hs}: {} (hidden)\n\
-[TextureOverride_Body_HostSection{hs}]\n\
-hash = {host_vb0}\n\
+                for (vi, h_vb0) in all_host_vb0.iter().enumerate() {
+                    let htag = if vi == 0 {
+                        format!("HostSection{hs}")
+                    } else {
+                        format!("HostSection{hs}_Legacy{vi}")
+                    };
+                    ini_parts.push(format!(
+                        "; Host Section {hs}: {} (hidden)\n\
+[TextureOverride_Body_{htag}]\n\
+hash = {h_vb0}\n\
 match_first_index = {}\n\
 match_index_count = {}\n\
 match_priority = -1\n\
@@ -1265,35 +1489,42 @@ if $body_anim_enabled == 1\n\
     handling = skip\n\
 {}\
 endif\n\n",
-                    hsec.material,
-                    hsec.first_index,
-                    hsec.index_count,
-                    if host_anim_enabled { format!("; @PARTNERS_FULL {hs}\n") } else { String::new() }
-                ));
+                        hsec.material,
+                        hsec.first_index,
+                        hsec.index_count,
+                        if host_anim_enabled { format!("; @PARTNERS_FULL {hs}\n") } else { String::new() }
+                    ));
+                }
                 continue;
             }
             let mats_joined: Vec<&str> = prims.iter().map(|p| p.material.as_str()).collect();
-            let mut lines = vec![
-                format!("; Host Section {hs}: {} -> {}", hsec.material, mats_joined.join(", ")),
-                format!("[TextureOverride_Body_HostSection{hs}]"),
-                format!("hash = {host_vb0}"),
-                format!("match_first_index = {}", hsec.first_index),
-                format!("match_index_count = {}", hsec.index_count),
-                format!("match_priority = -1\n{}", native_block.trim_end()).trim_end().to_string(),
+            let mut body_lines = vec![
                 "if $body_anim_enabled == 1".to_string(),
                 "    handling = skip".to_string(),
                 "    run = SnapshotInitialTextures".to_string(),
                 "    run = CommandList_OverrideCustomMesh".to_string(),
             ];
             if !shared_skin_res.is_empty() {
-                lines.push(format!("    ps-t[Filter_Shared_skin] = ref {shared_skin_res}"));
+                body_lines.push(format!("    ps-t[Filter_Shared_skin] = ref {shared_skin_res}"));
             }
-            lines.push("; @PRIMARY_BEGIN".to_string());
+            body_lines.push("; @PRIMARY_BEGIN".to_string());
             for &prim in prims {
                 let pid = prim.section;
-                let vis_lim = host_vis_limit_for_kind(&prim.kind);
-                lines.push(format!("    ; Draw {} ({})", prim.material, prim.kind));
-                lines.push(format!("    if $host_vis < {vis_lim}"));
+                let base_vis_lim = host_vis_limit_for_kind(&prim.kind);
+                let phallus_slice = phallus_only
+                    .as_ref()
+                    .and_then(|(_, pmap)| pmap.get(&pid).copied());
+                let vis_lim = if phallus_only.is_some() {
+                    if phallus_slice.is_some() {
+                        3
+                    } else {
+                        base_vis_lim.min(2)
+                    }
+                } else {
+                    base_vis_lim
+                };
+                body_lines.push(format!("    ; Draw {} ({})", prim.material, prim.kind));
+                body_lines.push(format!("    if $host_vis < {vis_lim}"));
                 for (ti, ht) in hsec.textures.iter().enumerate() {
                     let role = &ht.role;
                     let mut dds_name = prim
@@ -1305,25 +1536,86 @@ endif\n\n",
                         dds_name = format!("_fallback_{role}.dds");
                     }
                     let res_name = ensure_tex_resource(&dds_name, &mut ini_parts)?;
-                    lines.push(format!("        ps-t[Filter_H{hs}_T{ti}_{role}] = ref {res_name}"));
+                    body_lines.push(format!("        ps-t[Filter_H{hs}_T{ti}_{role}] = ref {res_name}"));
                 }
-                lines.push(format!("        $override_count = {}", prim_counts[&pid]));
-                lines.push(format!("        ResourceActivePose = ref ResourcePose_Section{pid}"));
-                lines.push("        run = CommandList_ApplyBodyPose".to_string());
-                lines.push(format!(
-                    "        drawindexed = {}, {}, 0",
-                    prim.index_count, prim.first_index
-                ));
-                lines.push("        run = CommandList_RestoreBodyCBs".to_string());
-                lines.push("    endif".to_string());
+                body_lines.push(format!("        $override_count = {}", prim_counts[&pid]));
+                body_lines.push(format!("        ResourceActivePose = ref ResourcePose_Section{pid}"));
+                body_lines.push("        run = CommandList_ApplyBodyPose".to_string());
+                if let Some((p_fidx, p_icnt)) = phallus_slice {
+                    body_lines.push("        if $host_vis == 2".to_string());
+                    body_lines.push(format!("            drawindexed = {p_icnt}, {p_fidx}, 0"));
+                    body_lines.push("        else".to_string());
+                    if let Some(op) = effective_section_opacity(prim) {
+                        let op_s = fmt_fps(op as f64);
+                        ini_parts.push(format!(
+                            "[CustomShader_WaiAlpha_Sec{pid}]\n\
+blend = ADD BLEND_FACTOR INV_BLEND_FACTOR\n\
+blend_factor[0] = {op_s}\n\
+blend_factor[1] = {op_s}\n\
+blend_factor[2] = {op_s}\n\
+blend_factor[3] = 1\n\
+depth_write_mask = ZERO\n\
+depth_stencil_state_merge = true\n\
+drawindexed = {}, {}, 0\n\n",
+                            prim.index_count, prim.first_index
+                        ));
+                        body_lines.push(format!("            run = CustomShader_WaiAlpha_Sec{pid}"));
+                    } else {
+                        body_lines.push(format!(
+                            "            drawindexed = {}, {}, 0",
+                            prim.index_count, prim.first_index
+                        ));
+                    }
+                    body_lines.push("        endif".to_string());
+                } else if let Some(op) = effective_section_opacity(prim) {
+                    let op_s = fmt_fps(op as f64);
+                    ini_parts.push(format!(
+                        "[CustomShader_WaiAlpha_Sec{pid}]\n\
+blend = ADD BLEND_FACTOR INV_BLEND_FACTOR\n\
+blend_factor[0] = {op_s}\n\
+blend_factor[1] = {op_s}\n\
+blend_factor[2] = {op_s}\n\
+blend_factor[3] = 1\n\
+depth_write_mask = ZERO\n\
+depth_stencil_state_merge = true\n\
+drawindexed = {}, {}, 0\n\n",
+                        prim.index_count, prim.first_index
+                    ));
+                    body_lines.push(format!("        run = CustomShader_WaiAlpha_Sec{pid}"));
+                } else {
+                    body_lines.push(format!(
+                        "        drawindexed = {}, {}, 0",
+                        prim.index_count, prim.first_index
+                    ));
+                }
+                body_lines.push("        run = CommandList_RestoreBodyCBs".to_string());
+                body_lines.push("    endif".to_string());
             }
-            lines.push("; @PRIMARY_END".to_string());
+            body_lines.push("; @PRIMARY_END".to_string());
             if host_anim_enabled {
-                lines.push(format!("; @PARTNERS_INNER {hs}"));
+                body_lines.push(format!("; @PARTNERS_INNER {hs}"));
             }
-            lines.push("    run = CommandList_CleanupCustomMesh".to_string());
-            lines.push("endif\n\n".to_string());
-            ini_parts.push(lines.join("\n"));
+            body_lines.push("    run = CommandList_CleanupCustomMesh".to_string());
+            body_lines.push("endif\n\n".to_string());
+            let shared_body = body_lines.join("\n");
+            let mats_comment = mats_joined.join(", ");
+            for (vi, h_vb0) in all_host_vb0.iter().enumerate() {
+                let htag = if vi == 0 {
+                    format!("HostSection{hs}")
+                } else {
+                    format!("HostSection{hs}_Legacy{vi}")
+                };
+                let lines = [
+                    format!("; Host Section {hs}: {} -> {mats_comment}", hsec.material),
+                    format!("[TextureOverride_Body_{htag}]"),
+                    format!("hash = {h_vb0}"),
+                    format!("match_first_index = {}", hsec.first_index),
+                    format!("match_index_count = {}", hsec.index_count),
+                    format!("match_priority = -1\n{}", native_block.trim_end()).trim_end().to_string(),
+                    shared_body.clone(),
+                ];
+                ini_parts.push(lines.join("\n"));
+            }
         }
         ini_parts.push(MOD_INI_TAIL.to_string());
         if !face_morph_tail.is_empty() {
@@ -1526,10 +1818,17 @@ const UNPAINTED: [u8; 3] = [255, 128, 128];
 /// Colour of ordinary skin and clothes in the game's models.
 const PLAIN_COLOR: [u8; 4] = [0, 90, 0, 255];
 
-/// Gives unpainted vertices the typical colour of the painted ones in the same part.
+/// Gives unpainted vertices the typical colour of the painted ones in the same part, and
+/// converts legacy 1.0 magenta skin-mask vertex colours (`R >= 180, B >= 180`, used by 1.0 body
+/// templates such as Encore/Verina and community nude bases) into the 4.0 host body convention
+/// `[0, G, 0, 255]` so skin does not blow out into fullbright white bloom on 4.0 host shaders.
 fn repair_vertex_colors(colors: &mut [u8], indices: &[u32], sections: &[SectionDef]) -> usize {
     let mut repaired = 0;
     for sec in sections {
+        let is_body_like = !matches!(
+            sec.kind.as_str(),
+            "face" | "eye" | "hair" | "bangs" | "star" | "hidden" | "fur"
+        );
         let end = (sec.first_index + sec.index_count).min(indices.len());
         let mut verts: Vec<usize> = indices[sec.first_index.min(end)..end]
             .iter()
@@ -1538,6 +1837,16 @@ fn repair_vertex_colors(colors: &mut [u8], indices: &[u32], sections: &[SectionD
             .collect();
         verts.sort_unstable();
         verts.dedup();
+        if is_body_like {
+            for &v in &verts {
+                let c = &mut colors[v * 4..v * 4 + 4];
+                if c[0..3] != UNPAINTED && c[0] >= 180 && c[2] >= 180 && c[1] <= 175 {
+                    let g = c[1].clamp(55, 110);
+                    c.copy_from_slice(&[0, g, 0, 255]);
+                    repaired += 1;
+                }
+            }
+        }
         let (bare, painted): (Vec<usize>, Vec<usize>) =
             verts.into_iter().partition(|&v| colors[v * 4..v * 4 + 3] == UNPAINTED);
         if bare.is_empty() {
@@ -1698,7 +2007,7 @@ const STAGE_FORMAT_PREFIX: &str = "; WAI STAGE FORMAT ";
 /// Raise this whenever the generated stage changes in a way players need: stages in the game
 /// folder keep their old files until they are applied again, so the program then asks for it.
 /// Format 1 is everything up to 1.2.8, which wrote no number.
-pub const STAGE_FORMAT: u32 = 2;
+pub const STAGE_FORMAT: u32 = 4;
 
 /// The format of a stage in the game folder, read from its mod.ini.
 pub fn stage_format_of(mod_ini: &str) -> u32 {
@@ -1729,13 +2038,19 @@ mod marker_tests {
             255, 128, 128, 102, 255, 128, 128, 128, // added, same part
             255, 128, 128, 255, // a part with nothing painted
             255, 0, 0, 255, // a face colour that only looks similar
+            255, 89, 255, 77, // 1.0 legacy magenta skin-mask vertex colour on body
         ];
-        let n = repair_vertex_colors(&mut c, &[0, 1, 2, 2, 3, 4, 5, 5, 5, 6, 6, 6], &[sec(0, 6), sec(6, 3), sec(9, 3)]);
-        assert_eq!(n, 3);
+        let n = repair_vertex_colors(
+            &mut c,
+            &[0, 1, 2, 2, 3, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7],
+            &[sec(0, 6), sec(6, 3), sec(9, 3), sec(12, 3)],
+        );
+        assert_eq!(n, 4);
         assert_eq!(c[..12], [0, 70, 0, 255, 0, 80, 0, 255, 0, 90, 0, 250]);
         assert_eq!(c[12..20], [0, 80, 0, 255, 0, 80, 0, 255]);
         assert_eq!(c[20..24], PLAIN_COLOR);
-        assert_eq!(c[24..], [255, 0, 0, 255]);
+        assert_eq!(c[24..28], [255, 0, 0, 255]);
+        assert_eq!(c[28..32], [0, 89, 0, 255]);
     }
 
     #[test]
@@ -1779,5 +2094,104 @@ mod marker_tests {
         assert_eq!(source.matches("3381.7777").count(), 3);
         assert_eq!(MOD_INI_TAIL.matches("== 3381.7777").count(), 2);
         assert_eq!(source.matches("match_priority = -1").count(), 3);
+    }
+
+    #[test]
+    fn rover_male_40_host_carries_new_and_legacy_vb0_hashes() {
+        let h1 = load_host_by_id("rover_male", None).unwrap();
+        assert_eq!(h1.vb0_hash, "15397a17");
+        assert!(h1.legacy_vb0_hashes.contains(&"3b64306a".to_string()));
+
+        let h2 = load_host_by_id("rover_male_skin2", None).unwrap();
+        assert_eq!(h2.vb0_hash, "c6d7293e");
+        assert!(h2.legacy_vb0_hashes.contains(&"c8bde3d3".to_string()));
+
+        let upgraded = collect_vb0_hashes("b7b6abd9", &[]);
+        assert_eq!(upgraded, vec!["06fb2903".to_string(), "b7b6abd9".to_string()]);
+    }
+
+    #[test]
+    fn translucent_primitives_route_to_last_body_section_after_opaque_draws() {
+        let host = load_host_by_id("rover_male", None).unwrap();
+        let mk_sec = |section: usize, kind: &str, mat: &str, opacity: Option<f32>| -> SectionDef {
+            SectionDef {
+                section,
+                kind: kind.to_string(),
+                auto_kind: None,
+                material: mat.to_string(),
+                blend_mode: Some(if opacity.is_some() { 2 } else { 0 }),
+                opacity,
+                first_index: section * 300,
+                index_count: 300,
+                vertex_count: 100,
+                ue4_base_index: None,
+                ue4_bone_map: Vec::new(),
+                local_to_skeleton: BTreeMap::new(),
+                textures: HashMap::new(),
+            }
+        };
+        let prims = vec![
+            mk_sec(0, "alpha", "Component 7 veil", Some(0.35)),
+            mk_sec(1, "down", "Component 3 legs", None),
+            mk_sec(2, "up", "Component 2 torso", None),
+        ];
+        let routed = route_primitives_to_host(&prims, &host);
+        // On `rover_male`, Section 3 (`down`, first_index 88566) is the latest body section;
+        // opaque `legs` must draw BEFORE translucent `veil` inside Section 3!
+        let sec3: Vec<usize> = routed[&3].iter().map(|p| p.section).collect();
+        assert_eq!(sec3, vec![1, 0]);
+        let sec2: Vec<usize> = routed[&2].iter().map(|p| p.section).collect();
+        assert_eq!(sec2, vec![2]);
+    }
+
+    #[test]
+    fn phallus_index_slice_isolates_only_phallus_weighted_triangles() {
+        let mut sk = Skeleton::load_builtin("rover_male").unwrap();
+        let dih_idx = sk.names.len();
+        sk.names.push("Bip001DihBase".to_string());
+        sk.index.insert("Bip001DihBase".to_string(), dih_idx);
+        let thigh_idx = *sk.index.get("Bip001LThigh").expect("Bip001LThigh in rover_male");
+        sk.custom_mesh = true;
+        sk.sections = vec![SectionDef {
+            section: 0,
+            kind: "down".to_string(),
+            auto_kind: None,
+            material: "RyuBody".to_string(),
+            blend_mode: None,
+            opacity: None,
+            first_index: 0,
+            index_count: 6,
+            vertex_count: 6,
+            ue4_base_index: None,
+            ue4_bone_map: Vec::new(),
+            local_to_skeleton: BTreeMap::from([
+                ("0".to_string(), thigh_idx),
+                ("1".to_string(), dih_idx),
+            ]),
+            textures: HashMap::new(),
+        }];
+
+        let tmp = std::env::temp_dir().join(format!("wai_phallus_slice_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        // 6 vertices: 0..3 weighted to thigh (local bone 0), 3..6 weighted to dih (local bone 1)
+        let mut blend = Vec::new();
+        for v in 0..6 {
+            let b = if v < 3 { 0u8 } else { 1u8 };
+            blend.extend_from_slice(&[b, 0, 0, 0, 255, 0, 0, 0]);
+        }
+        fs::write(tmp.join("Blend.buf"), &blend).unwrap();
+        let mut idx_raw = Vec::new();
+        for idx in [0u32, 1, 2, 3, 4, 5] {
+            idx_raw.extend_from_slice(&idx.to_le_bytes());
+        }
+        fs::write(tmp.join("Index.buf"), &idx_raw).unwrap();
+
+        let (merged_idx, slices) = extract_phallus_index_slices(&sk, &tmp).expect("phallus slice");
+        let _ = fs::remove_dir_all(&tmp);
+
+        assert_eq!(slices.get(&0), Some(&(6, 3)), "only the 2nd triangle (3 indices) belongs to phallus");
+        assert_eq!(merged_idx.len(), (6 + 3) * 4);
     }
 }

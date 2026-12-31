@@ -12,6 +12,45 @@
 const I18N_TABLES = [];
 
 I18N_TABLES.push(String.raw`
+已存舞台¦Saved Stages¦保存済みステージ
+載入並套用¦Load & Apply¦読み込んで適用
+＋ 儲存目前舞台¦+ Save This Stage¦＋ 現在のステージを保存
+主控顯示¦Host View¦操作キャラ表示
+全顯¦Full¦全表示
+藏頭¦No Head¦頭なし
+下半身¦Lower¦下半身
+隱藏¦Hidden¦非表示
+顯示生成¦Show Spawned¦召喚を表示
+表情¦Expression¦表情設定
+生成角色¦Spawned¦召喚キャラ
+音樂¦Music¦音楽
+⏮ 重頭播放¦⏮ Restart¦⏮ 最初から
+■ 停止¦■ Stop¦■ 停止する
+清除音樂¦Remove Music¦音楽を解除
+動作槽位（點一格來編輯，遊戲裡按 Alt+小鍵盤 1～9 切換）¦Motion slots (click one to edit; switch in game with Alt+Numpad 1-9)¦モーションスロット（クリックで編集、ゲーム内は Alt+テンキー 1～9 で切替）
+更多角色選項¦More character options¦キャラの詳細オプション
+更多 ▴¦More ▴¦その他 ▴
+選音樂…¦Choose Music…¦音楽を選択…
+播放／暫停¦Play / Pause¦再生／一時停止
+輸入名稱篩選…¦Filter by name…¦名前で絞り込み…
+完整重新套用¦Full Re-apply¦すべて再適用
+平常不需要。遊戲裡的舞台怪怪的，或更新程式之後再用。¦Not needed normally. Use it when the stage in the game looks wrong, or after updating this program.¦通常は不要です。ゲーム内のステージがおかしいときや、ツールの更新後に使ってください。
+刪除上方選取的舞台¦Delete the Stage Selected Above¦上で選択中のステージを削除
+管理已存舞台¦Manage Saved Stages¦保存済みステージの管理
+表情微調、音量、動作槽位、骨架微調…¦Expression tuning, volume, motion slots, bone tuning…¦表情の微調整、音量、モーションスロット、ボーン調整…
+變更會自動儲存¦Changes are saved automatically¦変更は自動で保存されます
+(還沒有存檔)¦(Nothing saved yet)¦（保存なし）
+● 有變更還沒套用¦● Changes not applied yet¦● 未適用の変更があります
+✓ 遊戲按 F10 就是最新的¦✓ Up to date: press F10 in game¦✓ ゲームで F10 を押せば最新です
+已更新，回遊戲按 F10 就會生效。¦Updated. Press F10 in game.¦更新しました。ゲームで F10 を押すと反映されます。
+確定要刪除這個已存舞台？¦Delete this saved stage?¦この保存済みステージを削除しますか？
+請輸入舞台名稱：¦Name for this stage:¦ステージの名前を入力：
+站位、表情和顯示會自動更新，回遊戲按 F10。¦Position, expression and visibility update by themselves. Press F10 in game.¦位置・表情・表示は自動で更新されます。ゲームで F10 を押してください。
+遊戲裡還沒有這個舞台，請先按「套用角色／動作變更」。¦This stage is not in the game yet. Click "Apply Character / Motion" first.¦このステージはまだゲームにありません。先に「キャラ／動作を適用」を押してください。
+站位已更新。換過的角色或動作，還要按「套用角色／動作變更」。¦Position updated. Characters or motions you changed still need "Apply Character / Motion".¦位置を更新しました。変更したキャラや動作は「キャラ／動作を適用」を押してください。
+要讓遊戲用上新設定，請回「雙人舞台・生成角色」按「套用舞台到遊戲」。¦To use the new settings in the game, go to "Paired Stage & Spawn" and click "Apply Stage to Game".¦新しい設定をゲームに反映するには、「ペアステージ・キャラ召喚」で「ゲームへ適用」を押してください。
+正在套用，請稍候…¦Applying, please wait…¦適用中です。お待ちください…
+套用完成，回遊戲按 F10。¦Applied. Press F10 in game.¦適用しました。ゲームで F10 を押してください。
 雙人舞台・生成角色¦Paired Stage & Spawn¦ペアステージ・キャラ召喚
 動作庫與角色模型¦Motions & Characters¦モーション・モデル管理
 物理與系統設定¦Physics & Settings¦物理・システム設定
@@ -34,7 +73,153 @@ XXMI 設定¦XXMI Settings¦XXMI の設定
 全部顯示¦Show Full¦すべて表示
 僅隱藏頭部（第一人稱）¦Hide Head Only (1st Person)¦頭部のみ非表示 (一人称)
 僅下半身¦Lower Body Only¦下半身のみ表示
+僅顯示陰莖¦Penis Only¦局部のみ表示
+僅陰莖¦Penis Only¦局部のみ
+主控：僅顯示陰莖¦Host: penis only¦操作キャラ：局部のみ表示
 全部隱藏¦Hide Host All¦すべて非表示
+前一格¦Previous frame¦前のフレーム
+後一格¦Next frame¦次のフレーム
+試聽口交高潮¦Preview oral climax¦フェラ絶頂を試聴
+匯入口交高潮音檔¦Import oral climax audio¦フェラ絶頂の音声を読込
+懸浮面板¦Overlay¦パネル
+診斷 Log¦Diag Log¦診断ログ
+其他工具 ▾¦More Tools ▾¦その他ツール ▾
+主控¦Host¦操作キャラ
+互動¦Partner¦パートナー
+校準¦Calibrate¦調整
+高潮¦Climax¦絶頂
+外觀¦Look¦外見
+系統¦System¦システム
+胸部物理¦Breast Physics¦胸の揺れ
+衣物／頭髮物理¦Cloth / Hair Physics¦衣装・髪物理
+3×3 快捷互動插槽（Alt+小鍵盤 1～9）¦3×3 Quick Interaction Slots (Alt+Numpad 1–9)¦3×3 クイックスロット (Alt+テンキー 1～9)
+場上主控動作¦Host Motion¦操作キャラのモーション
+互動角色與多人舞台（* 代表已保存專屬參數）¦Partner & Group Stage (* = saved parameters)¦パートナー＆複数キャラ（* は調整値保存済み）
+還沒有可以生成的角色。請先按上方「從遊戲直讀角色」，勾選角色後按「匯入勾選角色」，完成後就會出現在這個選單。¦There is no character to spawn yet. Click "Import from Game" above, tick the characters you want and click "Import Selected". They will then appear here.¦召喚できるキャラがまだいません。上の「ゲームから読込」からキャラを選択して読み込むと、この一覧に表示されます。
+生成方式¦Spawn mode¦召喚方式
+一鍵體位自動對齊¦One-Click Auto Pose Align¦ワンクリック体位自動整列
+匯入與動畫庫¦Import & Library¦読込・アニメ庫
+時間軸配對¦Timeline & Pairs¦タイムライン・ペア
+骨架與吸附¦Bones & Attachment¦ボーン・吸着
+導入動畫（原生內建 FBX / VMD / GLB 解析）¦Import Animations (Built-in FBX / VMD / GLB Parser)¦アニメーション読込（FBX / VMD / GLB 標準対応）
+匯入互動 FBX / VMD¦Import Partner FBX / VMD¦相手 FBX / VMD を読込
+匯入主控 FBX / VMD¦Import Host FBX / VMD¦操作キャラ FBX / VMD を読込
+VMD / FBX 自動套用跨身高比例與雙骨貼地 IK，匯入雙人同組動作時自動保留原始高低差與站位。¦VMD / FBX automatically adapts cross-character height with grounded 2-bone leg IK, preserving original relative positioning for paired motions.¦VMD / FBX は身長差補正と接地脚 IK を自動適用し、ペアモーションの元の位置関係と高低差を保持します。
+互動動畫 ({0})¦Partner Clips ({0})¦相手アニメ ({0})
+主控動畫 ({0})¦Host Clips ({0})¦操作アニメ ({0})
+依角色檢視¦By Character¦キャラ別表示
+動畫裁剪與粉紅高潮點位（精準高潮結束＋射精落點）¦Trim & Pink Climax Cues (Exact Climax-End + Ejaculation)¦トリミング＆ピンク絶頂ポイント（絶頂終了＋射精の瞬間）
+＋ 增加高潮點位¦+ Add Climax Cue¦＋ 絶頂ポイントを追加
+－ 刪除高潮點位¦- Remove Climax Cue¦－ 絶頂ポイントを削除
+目前片段共 {0} 個粉紅高潮標記¦{0} pink climax cue(s) on this clip¦現在のクリップにピンク絶頂マーカー {0} 個
+於「高潮 → 觸發模式」選用「使用動畫點位高潮」時，系統會依播放速度提前啟動高潮人聲與表情，並在抵達粉紅標記瞬間準時射精。¦When "Use Animation Climax Cues" is selected under Climax, voice and expressions automatically lead in ahead of the pink marker and trigger ejaculation right on the cue.¦「アニメの絶頂ポイントを使用」を選ぶと、再生速度に合わせてマーカーの手前から表情とボイスが始まり、マーカー到達の瞬間に射精が連動します。
+已配對動畫清單（支援勾選單獨打包分享）¦Paired Animations (Tick to Export Selected)¦ペアアニメーション一覧（選択して ZIP 書出対応）
+全選／取消全選¦Select All / Clear All¦すべて選択／解除
+匯出已選配對 ZIP¦Export Selected ZIP¦選択したペアを ZIP 書出
+匯出全部 ZIP¦Export All ZIP¦すべて ZIP 書出
+刪除選取舞台¦Delete Selected¦選択ステージを削除
+一鍵體位自動對齊 & 3D 骨架工作台¦One-Click Auto Pose Align & 3D Bone Studio¦ワンクリック体位自動整列＆3D ボーン調整
+對齊目標¦Align Target¦整列ターゲット
+自動辨識互動體位¦Auto-Detect Pose¦体位を自動判定
+骨盆接觸（正面／後入）¦Pelvis Contact (Front / Rear)¦骨盤接触（正常位／バック）
+口部接觸（純口交）¦Mouth Contact (Oral Only)¦口部接触（フェラのみ）
+胸部吸附（乳交）¦Chest Contact (Paizuri)¦胸への吸着（パイズリ）
+胸口共存（乳口交）¦Chest + Mouth (Paizuri + Oral)¦パイズリ＋口部併用
+足部吸附（足交）¦Foot Contact (Footjob)¦足への吸着（足コキ）
+腋部吸附（腋交）¦Armpit Contact (Armpitjob)¦脇への吸着（脇コキ）
+左手掌接觸¦Left Palm Contact¦左手への接触
+右手掌接觸¦Right Palm Contact¦右手への接触
+開啟 3D 骨架與三軸操控器（支援滑鼠直接拖曳軸環）¦Open 3D Skeleton & Gizmo Studio (Direct Axis Dragging)¦3D スケルトン＆3軸ギズモを開く（直接ドラッグ操作対応）
+手部抓胸／托胸物理（可搭配任意吸附模式獨立開關）¦Hand-to-Breast Physics (Works Alongside Any Attachment Mode)¦手による胸の吸着・揉み物理（どの吸着モードとも併用可）
+胸部吸附女主手¦Breast-to-Partner Hands¦胸を相手の手に吸着
+胸部吸附男主手¦Breast-to-Controlled Hands¦胸を操作キャラの手に吸着
+手掌取點 %¦Palm Anchor %¦手のひら基準点 %
+手胸內外 X¦Hand-Breast X¦手胸吸着 左右 X
+手胸上下 Y¦Hand-Breast Y¦手胸吸着 上下 Y
+手胸前後 Z¦Hand-Breast Z¦手胸吸着 前後 Z
+部位吸附設定（依選取模式動態顯示參數）¦Attachment Settings (Shows Active Mode Controls)¦部位吸着設定（選択モードの項目を表示）
+還原吸附預設¦Reset Attachment¦吸着設定を初期化
+吸附模式¦Attach Mode¦吸着モード
+吸附：口部接觸（純口交）¦Attach: Mouth (Oral Only)¦吸着：口部接触（口のみ）
+吸附：胸部吸附（乳交）¦Attach: Chest (Paizuri)¦吸着：胸への吸着（パイズリ）
+吸附：胸口吸附（乳口交共存）¦Attach: Chest + Mouth (Paizuri + Oral)¦吸着：胸口吸着（パイズリ＋口）
+吸附：足部吸附（足交）¦Attach: Foot (Footjob)¦吸着：足への吸着（足コキ）
+吸附：腋部吸附（腋交）¦Attach: Armpit (Armpitjob)¦吸着：脇への吸着（脇コキ）
+口交圓形唇部包覆與貼合微調¦Circular Lip Wrapping & Oral Fit Tuning¦唇の円形フィット＆口元密着調整
+口交粗細 %¦Oral Girth %¦口部太さフィット %
+唇緣貼合裕度¦Lip Margin¦唇の密着余白
+足交模式¦Footjob Mode¦足コキモード
+自動（單腳貼面／雙腳夾道）¦Auto (Single Sole / Double-Foot Channel)¦自動（片足裏／両足挟みチャンネル）
+單腳踩貼面（防穿模）¦Single Sole Plane (Anti-Clip)¦片足裏（貫通防止）
+雙腳夾道（對準雙足弓中央）¦Double-Foot Channel (Between Arches)¦両足挟みチャンネル（土踏まず中央）
+足面俯仰¦Sole Pitch¦足裏ピッチ
+足面側傾¦Sole Roll¦足裏ロール
+足面偏航¦Sole Yaw¦足裏ヨー
+儲存配對動畫／更新當前角色參數¦Save Paired Animation / Update Partner Params¦ペアアニメ保存／現在のキャラ調整値を更新
+互動與高潮設定¦Interaction & Climax¦インタラクションと絶頂
+聲音管理（聲線套組／音效庫）¦Audio Manager (Voice Packs & SFX)¦サウンド管理（ボイスパック・効果音）
+三階段高潮推進與觸發模式¦3-Stage Climax Progression & Trigger Mode¦3段階絶頂進行＆トリガー方式
+高潮觸發模式¦Climax Trigger¦絶頂トリガー
+接觸自動累積高潮¦Auto Climax on Contact¦接触で絶頂を自動蓄積
+免插入自動累積高潮¦Auto Climax Without Insertion¦非挿入でも絶頂を自動蓄積
+使用動畫點位高潮（粉紅標記射精）¦Use Animation Climax Cues (Pink Markers)¦アニメの絶頂ポイントを使用（ピンクマーカー）
+高潮表情組¦Climax Set¦絶頂表情セット
+3D 射精液體滑落與即時測試¦3D Climax Liquid & Live Preview¦3D 射精エフェクト＆即時テスト
+開啟後於高潮完成瞬間自動依接觸部位（口交／乳交／骨盆／足交）噴發並沿角色肌膚滑落淡出，遊戲內亦可按¦Triggers 3D liquid on climax completion according to the contact target (oral, chest, pelvis, or foot) and slides down the skin; press¦有効にすると絶頂完了時に接触部位（口・胸・骨盤・足）へ射精エフェクトが発生して肌を伝って落ちます。ゲーム内で
+手動觸發。¦in-game to test manually.¦を押して手動発動も可能。
+角色聲線套組（含口交高潮 4 槽位）¦Character Voice Packs (4 Slots incl. Oral Climax)¦ボイスパック（フェラ絶頂を含む 4 枠）
+新增聲線套組¦New Voice Pack¦新規ボイスパック
+預設人聲聲線¦Default Voice¦既定のボイス
+▶ 試聽¦▶ Preview¦▶ 試聴
+互動角色綁定¦Partner Voice¦キャラ別割当
+導入聲音套組 ZIP¦Import Voice Pack ZIP¦ボイスパック ZIP 読込
+匯出聲音套組 ZIP¦Export Voice Pack ZIP¦ボイスパック ZIP 書出
+通用音效庫與音量控制¦Shared SFX Library & Volume¦共通効果音ライブラリと音量
+支援匯入 WAV / MP3 / OGG / M4A / FLAC，更新程式不會覆蓋已匯入的自訂音檔。¦Supports WAV / MP3 / OGG / M4A / FLAC. App updates keep all imported custom audio intact.¦WAV / MP3 / OGG / M4A / FLAC に対応。アップデート後も追加した音源は保持されます。
+眼神跟隨與即時表情預設（Ctrl+Alt+M・0.01 秒免重烘）¦Eye Follow & Live Expressions (Ctrl+Alt+M)¦視線追従＆即時表情プリセット (Ctrl+Alt+M)
+眼神跟隨¦Eye Follow¦視線追従
+跟隨男主的臉（隱藏主控頭部或僅顯示陰莖亦生效）¦Follow Male Lead's Face (Works with Head Hidden / Penis Only)¦主人公の顔を追従（頭部非表示・局部のみ表示でも有効）
+不跟隨（維持原動畫視線）¦Do Not Follow (Keep Original Gaze)¦追従しない（元の視線を維持）
+常用情緒快選（當表情本身帶有眼神偏移時，自動以表情設定為優先）：¦Quick Emotion Chips (expressions with custom gaze take priority automatically):¦感情クイック選択（表情側に視線設定がある場合は表情が優先されます）：
+臉部 Morph 通道即時滑桿¦Live Facial Morph Sliders¦表情モーフ即時スライダー
+角色模型匯入與部件管理（內建全裸組合自動求解）¦Character Model Import & Part Manager (Auto-Nude Solver)¦キャラモデル読込・部位管理（全裸プリセット自動検出）
+管理角色外觀¦Character¦対象キャラ
+匯入社群 WWMI 外觀 Mod 時會自動修復跳級腰椎／大腿扭轉與膝蓋摺疊權重，並提供「一鍵設為全裸」與記憶自動套用選項。¦Automatically repairs skipped spine, thigh twist, and knee weights when importing community WWMI mods, with one-click & persistent auto-nude options.¦外部 WWMI 外見 Mod の読込時に腰・太もも捻り・膝のウェイトを自動補正し、ワンクリック全裸設定と自動適用オプションを提供します。
+衣物與頭髮物理（原版重力＋跨角色身體防穿模）¦Cloth & Hair Physics (Native Gravity + Cross-Actor Anti-Clipping)¦衣装・髪物理（純正重力＋キャラ間貫通防止）
+頭髮物理強度¦Hair Strength¦髪物理の強度
+衣物物理強度¦Cloth Strength¦衣装物理の強度
+後髮維持在後背（防止前傾時長後髮繞過肩膀掉到胸前，不影響前瀏海）¦Keep Back Hair Behind (Stops long back hair swinging over shoulders without affecting bangs)¦後ろ髪を背中に維持（前傾時に長い後ろ髪が肩を越えて前に落ちるのを防止・前髪には影響しません）
+切換主控（含僅顯示陰莖）｜¦host view (incl. penis only) |¦操作キャラ表示（局部のみ対応）｜
+切換主控動作¦switch host motion¦操作モーション切替
+準備就緒。在「播放」或「校準」選好角色與動作後，按「套用舞台到遊戲」即可！¦Ready. Choose your characters and motions in "Play" or "Calibrate", then click "Apply Stage to Game"!¦準備完了。「再生」または「調整」でキャラとモーションを選び、「ゲームへ適用」を押してください！
+跟隨預設聲線¦Use Default Voice¦既定のボイスを使用
+一般呻吟¦Moan¦通常喘ぎ
+口交人聲¦Oral Voice¦フェラ音声
+高潮叫聲¦Climax Voice¦絶頂ボイス
+口交高潮¦Oral Climax¦フェラ絶頂
+左鍵點關節跳轉 · 拖曳 RGB 軸端點直接旋轉 · 按 X / Y / Z 鎖定軸向¦Click joint to select · Drag RGB axis tips to rotate · Press X / Y / Z to lock axis¦左クリックで関節選択 · RGB 軸先端ドラッグで回転 · X / Y / Z キーで軸固定
+請輸入新聲線套組名稱：¦Name for the new voice pack:¦新しいボイスパック名を入力：
+請先在下方清單勾選至少一組要匯出的配對動畫。¦Tick at least one paired stage below to export.¦書き出すペアアニメーションを下の一覧から1つ以上選択してください。
+要讓遊戲用上新設定，請按「套用舞台到遊戲」。¦To use the new settings in the game, click "Apply Stage to Game".¦新しい設定をゲームに反映するには、「ゲームへ適用」を押してください。
+套組：{0}¦Pack: {0}¦パック：{0}
+尚無自訂聲線套組。可按右上「＋ 新增聲線套組」或下方「導入聲音套組 ZIP」。¦No custom voice packs yet. Click "+ New Voice Pack" above or "Import Voice Pack ZIP" below.¦カスタムボイスパックはまだありません。「＋ 新規ボイスパック」または「ボイスパック ZIP 読込」から追加できます。
+匯出此套組 ZIP¦Export Pack ZIP¦このパックを ZIP 書出
+紅虛線：主控至吸附目標對齊軸線。¦Red dashed line: alignment guide from host to attachment target.¦赤破線：操作キャラから吸着目標への整列ガイドライン。
+{0} 軸拖曳旋轉¦Drag to rotate {0} axis¦{0} 軸をドラッグ回転
+已完成一鍵體位自動對齊（吸附：{0}，前 {1} / 右 {2} / 高 {3}）¦Auto-aligned pose (attach: {0}, fwd {1} / right {2} / up {3})¦体位を自動整列しました（吸着：{0}、前 {1} / 右 {2} / 高 {3}）
+已新增粉紅高潮標記：{0}s¦Added pink climax cue: {0}s¦ピンク絶頂マーカーを追加：{0}s
+已移除粉紅高潮標記：{0}s¦Removed pink climax cue: {0}s¦ピンク絶頂マーカーを削除：{0}s
+已完成一鍵體位自動對齊與身高適配¦Completed one-click auto pose alignment and height adaptation¦ワンクリック体位自動整列と身長補正が完了しました
+已匯入音訊素材：{0}¦Imported audio clip: {0}¦音声素材を読み込みました：{0}
+已匯出 {0} 組聲線套組至 {1}¦Exported {0} voice pack(s) to {1}¦ボイスパック {0} 組を {1} に書き出しました
+已導入 {0} 組聲線套組（共 {1} 支新音檔）¦Imported {0} voice pack(s) ({1} new audio files)¦ボイスパック {0} 組を読み込みました（新規音声 {1} 件）
+聲線套組名稱不可為空¦Voice pack name cannot be empty¦ボイスパック名は空にできません
+不支援的音訊檔案格式（支援 WAV / MP3 / OGG / M4A / FLAC）¦Unsupported audio format (supports WAV / MP3 / OGG / M4A / FLAC)¦未対応の音声形式です（WAV / MP3 / OGG / M4A / FLAC に対応）
+無效的聲線套組或槽位：{0}¦Invalid voice pack or slot: {0}¦無効なボイスパックまたはスロット：{0}
+無效的音效槽位：{0}¦Invalid SFX slot: {0}¦無効な効果音スロット：{0}
+目前沒有可匯出的自訂聲線套組¦There are no custom voice packs to export yet¦書き出せるカスタムボイスパックがありません
+音訊壓縮包內檔案過大：{0}¦Audio file in archive is too large: {0}¦圧縮ファイル内の音声が大きすぎます：{0}
+壓縮包內找不到有效的聲線套組音檔（需包含 moan / oral / climax / oral_climax 音訊槽位）¦No valid voice pack audio found in ZIP (expected moan / oral / climax / oral_climax folders)¦ZIP 内に有効なボイスパック音声が見つかりません（moan / oral / climax / oral_climax フォルダが必要）
 表情預設與微調（Ctrl+Alt+M・0.01 秒免重烘）¦Expressions & Morph Studio (Ctrl+Alt+M)¦表情プリセット・微調整 (Ctrl+Alt+M)
 互動吸附・三段高潮・液體與音效連動¦Attachment, Climax, Liquid & Audio Link¦吸着・絶頂3段階・液体・音声連動
 微調 ▼¦Tune ▼¦調整 ▼
@@ -219,6 +404,7 @@ WAI 遊戲懸浮面板 (Alt+Num0 / Ctrl+Alt+0)¦WAI Overlay (Alt+Num0 / Ctrl+Alt
 面對面 120¦Face 120¦対面 120
 貼近 48¦Close 48¦接近 48
 環抱 44¦Hug 44¦抱擁 44
+動作槽位¦Slots¦スロット番号
 並肩 42¦Side 42¦並ぶ 42
 寫入站位 (按 F10)¦Write Position (F10)¦位置を書込 (F10)
 套用角色／動作變更¦Apply Character / Motion¦キャラ／動作を適用
@@ -534,6 +720,11 @@ glTF / GLB 動作 (*.glb;*.gltf)¦glTF / GLB motion (*.glb;*.gltf)¦glTF / GLB �
 匯入雙人配對包 (.zip)¦Import Pair Stages (.zip)¦ペアステージを読込 (.zip)
 配對壓縮包 (*.zip)¦Pair stage archive (*.zip)¦ペアステージのアーカイブ (*.zip)
 匯出雙人配對包 (.zip)¦Export Pair Stages (.zip)¦ペアステージを出力 (.zip)
+導入聲音套組 (.zip)¦Import Voice Pack (.zip)¦ボイスパックを読込 (.zip)
+聲音套組壓縮包 (*.zip)¦Voice pack archive (*.zip)¦ボイスパック (.zip)
+匯出聲音套組 (.zip)¦Export Voice Pack (.zip)¦ボイスパックを書出 (.zip)
+選擇人聲或音效檔案¦Choose a Voice or SFX File¦ボイス・効果音ファイルを選択
+音訊檔案 (*.wav;*.mp3;*.ogg;*.m4a;*.flac)¦Audio files (*.wav;*.mp3;*.ogg;*.m4a;*.flac)¦音声ファイル (*.wav;*.mp3;*.ogg;*.m4a;*.flac)
 匯出角色動作 JSON¦Export Motion as JSON¦モーションを JSON で出力
 JSON 動作 (*.json)¦JSON motion (*.json)¦JSON モーション (*.json)
 選擇鳴潮 Pak 解密金鑰檔 (.json / .txt)¦Choose a Pak Key File (.json / .txt)¦Pak 復号キーファイルを選択 (.json / .txt)
@@ -558,7 +749,8 @@ const CN_TERMS = [
   ['列表', '列表'], ['啟用', '启用'], ['套用', '应用'], ['偵測', '检测'], ['支援', '支持'], ['資訊', '信息'], ['紀錄', '记录'], ['最佳化', '优化'],
   ['系統管理員', '管理员'], ['圖示', '图标'], ['影格', '帧'], ['代號', '代号'], ['貼圖', '贴图'], ['骨架', '骨架'], ['內插', '插值'],
   ['音效', '音效'], ['筆電', '笔记本电脑'], ['登錄', '注册'], ['註冊', '注册'], ['通道', '通道'], ['資料', '数据'], ['發布', '发布'], ['回傳', '返回'],
-  ['智慧', '智能'], ['相容', '兼容'], ['權限', '权限'], ['模組', '模组'], ['循環', '循环'], ['摺疊', '折叠'], ['位址', '地址'], ['裡', '里']
+  ['智慧', '智能'], ['相容', '兼容'], ['權限', '权限'], ['模組', '模组'], ['循環', '循环'], ['摺疊', '折叠'], ['位址', '地址'], ['裡', '里'],
+  ['導入', '导入'], ['聲線', '声线'], ['陰莖', '阴茎'], ['噴發', '喷发'], ['肌膚', '肌肤'], ['後髮', '后发']
 ];
 const CN_FROM = '並亞來係個側偵備傳僅儲內冊刪動勢匯區參員啟單嘗圍圖執報場塊壓夾奧嬌實寧寫專尋對屬帳幀庫張強彌徑從復悅愛態慍憤憶應懸戲捨掃掛換摟擁擇擊擴擷擺攜攬敗數斷時暫會桿條棄構樂標機檔檢檻欄權歸氣決沒淪淵測湊準溫滾瀏為無熾燈牽狀獨現環產畫當疊發盤確碼稱積筆節範篩紀約納紗組結絕給統綁經綠維網緒線緩縮繪羅義聲腳膠臉與舊華萊著蓋蘆蘭號螢衝裝裡製襬見視覽觀觸訂計訊記訝設許診註評試該誌認誤說調請諾證議讀變讓貝貼資質贊軌軟軸載輕輪輸轉這連進遊過遠選還邊鈕錄錯鍵鎖鏡鑒鑰長門閉開間關陽階隨隱雙雜離電靈頁頂順須預頭類顯駐驅驗驚體髮鬆鳴點';
 const CN_TO = '并亚来系个侧侦备传仅储内册删动势汇区参员启单尝围图执报场块压夹奥娇实宁写专寻对属帐帧库张强弥径从复悦爱态愠愤忆应悬戏舍扫挂换搂拥择击扩撷摆携揽败数断时暂会杆条弃构乐标机档检槛栏权归气决没沦渊测凑准温滚浏为无炽灯牵状独现环产画当叠发盘确码称积笔节范筛纪约纳纱组结绝给统绑经绿维网绪线缓缩绘罗义声脚胶脸与旧华莱着盖芦兰号萤冲装里制摆见视览观触订计讯记讶设许诊注评试该志认误说调请诺证议读变让贝贴资质赞轨软轴载轻轮输转这连进游过远选还边钮录错键锁镜鉴钥长门闭开间关阳阶随隐双杂离电灵页顶顺须预头类显驻驱验惊体发松鸣点';

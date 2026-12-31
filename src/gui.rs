@@ -4,7 +4,10 @@ use crate::diag;
 use crate::embedded;
 use crate::face_morph::shared_emotion_presets;
 use crate::fmodel_char::PART_KINDS;
-use crate::interaction::{ensure_sounds_folders, ClimaxStatus, InteractionAudioEngine};
+use crate::interaction::{
+    create_voice_pack, ensure_sounds_folders, export_voice_packs_zip, import_audio_file_to_slot,
+    import_voice_pack_zip, list_audio_assets, ClimaxStatus, InteractionAudioEngine,
+};
 use crate::library::{Library, PairCalibration, PartnerConfigEntry};
 use crate::paired::INTERACTION_PRESETS;
 use crate::preview::{build_preview_payload, PreviewRequest};
@@ -27,7 +30,7 @@ use wry::http::{header, Method, Request, Response, StatusCode};
 use wry::{RequestAsyncResponder, WebContext, WebView, WebViewBuilder};
 
 const OVERLAY_WIDTH: f64 = 440.0;
-const OVERLAY_HEIGHT: f64 = 515.0;
+const OVERLAY_HEIGHT: f64 = 625.0;
 const OVERLAY_COLLAPSED_HEIGHT: f64 = 48.0;
 const APP_ICON_PNG: &[u8] = include_bytes!("../ui/icon_64.png");
 
@@ -76,7 +79,7 @@ impl AppState {
             let _ = p_key.send_event(UserEvent::BgmKey(ev));
         });
         let sfx_cfg = lib.interaction_audio_config(
-            lib.settings.attach_mode == "mouth",
+            matches!(lib.settings.attach_mode.as_str(), "mouth" | "chest_mouth"),
             !lib.partners_of(&lib.settings.character).is_empty(),
         );
         let p_tick = proxy;
@@ -92,7 +95,10 @@ impl AppState {
     }
 
     fn sync_sfx(&self) {
-        let mouth_active = self.lib.settings.attach_mode == "mouth";
+        let mouth_active = matches!(
+            self.lib.settings.attach_mode.as_str(),
+            "mouth" | "chest_mouth"
+        );
         let has_contact = !self
             .lib
             .partners_of(&self.lib.settings.character)
@@ -306,6 +312,30 @@ mod win32 {
                 true,
                 "zip",
             ),
+            "voice_pack_zip" => (
+                "導入聲音套組 (.zip)",
+                &[("聲音套組壓縮包 (*.zip)", "*.zip"), ("所有檔案 (*.*)", "*.*")],
+                false,
+                "",
+            ),
+            "save_voice_pack_zip" => (
+                "匯出聲音套組 (.zip)",
+                &[("聲音套組壓縮包 (*.zip)", "*.zip")],
+                true,
+                "zip",
+            ),
+            "audio_clip" => (
+                "選擇人聲或音效檔案",
+                &[
+                    (
+                        "音訊檔案 (*.wav;*.mp3;*.ogg;*.m4a;*.flac)",
+                        "*.wav;*.mp3;*.ogg;*.m4a;*.flac",
+                    ),
+                    ("所有檔案 (*.*)", "*.*"),
+                ],
+                false,
+                "",
+            ),
             "save_json" => (
                 "匯出角色動作 JSON",
                 &[("JSON 動作 (*.json)", "*.json")],
@@ -517,7 +547,11 @@ fn load_hosts_array(skel_write_dir: Option<&Path>) -> Vec<serde_json::Value> {
         if custom_path.is_file() {
             if let Ok(raw) = fs::read_to_string(&custom_path) {
                 if let Ok(parsed) = serde_json::from_str::<HostsFileRaw>(&raw) {
-                    merged.extend(parsed.hosts);
+                    for (k, v) in parsed.hosts {
+                        if !crate::bake::BUILTIN_HOST_IDS.contains(&k.as_str()) {
+                            merged.insert(k, v);
+                        }
+                    }
                 }
             }
         }
@@ -707,7 +741,16 @@ fn apply_stage_draft(
     if let Some(v) = body.get("attach_mode").and_then(|v| v.as_str()) {
         if matches!(
             v,
-            "off" | "auto" | "mouth" | "pelvis" | "left_hand" | "right_hand"
+            "off"
+                | "auto"
+                | "mouth"
+                | "pelvis"
+                | "chest"
+                | "chest_mouth"
+                | "foot"
+                | "armpit"
+                | "left_hand"
+                | "right_hand"
         ) {
             lib.settings.attach_mode = v.to_string();
         }
@@ -719,6 +762,64 @@ fn apply_stage_draft(
                 arr[1].as_f64().unwrap_or(0.0),
                 arr[2].as_f64().unwrap_or(0.0),
             ];
+        }
+    }
+    if let Some(v) = body.get("oral_girth_pct").and_then(|v| v.as_f64()) {
+        lib.settings.oral_girth_pct = v.clamp(40.0, 120.0);
+    }
+    if let Some(v) = body.get("oral_lip_margin_cm").and_then(|v| v.as_f64()) {
+        lib.settings.oral_lip_margin_cm = v.clamp(-3.0, 5.0);
+    }
+    if let Some(v) = body.get("breast_partner_hands").and_then(|v| v.as_bool()) {
+        lib.settings.breast_partner_hands = v;
+    }
+    if let Some(v) = body.get("breast_host_hands").and_then(|v| v.as_bool()) {
+        lib.settings.breast_host_hands = v;
+    }
+    if let Some(v) = body.get("palm_anchor_pct").and_then(|v| v.as_f64()) {
+        lib.settings.palm_anchor_pct = v.clamp(0.0, 100.0);
+    }
+    if let Some(arr) = body.get("hand_breast_offset").and_then(|v| v.as_array()) {
+        if arr.len() == 3 {
+            lib.settings.hand_breast_offset = [
+                arr[0].as_f64().unwrap_or(0.0),
+                arr[1].as_f64().unwrap_or(0.0),
+                arr[2].as_f64().unwrap_or(0.0),
+            ];
+        }
+    }
+    if let Some(v) = body.get("foot_mode").and_then(|v| v.as_str()) {
+        if matches!(v, "auto" | "single_sole" | "double_foot") {
+            lib.settings.foot_mode = v.to_string();
+        }
+    }
+    if let Some(arr) = body.get("foot_sole_rot").and_then(|v| v.as_array()) {
+        if arr.len() == 3 {
+            lib.settings.foot_sole_rot = [
+                arr[0].as_f64().unwrap_or(0.0),
+                arr[1].as_f64().unwrap_or(0.0),
+                arr[2].as_f64().unwrap_or(0.0),
+            ];
+        }
+    }
+    if let Some(v) = body.get("eye_follow_mode").and_then(|v| v.as_str()) {
+        if matches!(v, "host_face" | "off") {
+            lib.settings.eye_follow_mode = v.to_string();
+        }
+    }
+    if let Some(v) = body.get("hair_physics_strength").and_then(|v| v.as_f64()) {
+        lib.settings.hair_physics_strength = v.clamp(0.0, 200.0);
+    }
+    if let Some(v) = body.get("cloth_physics_strength").and_then(|v| v.as_f64()) {
+        lib.settings.cloth_physics_strength = v.clamp(0.0, 200.0);
+    }
+    if let Some(v) = body.get("keep_back_hair_behind").and_then(|v| v.as_bool()) {
+        lib.settings.keep_back_hair_behind = v;
+    }
+    if let Some(v) = body.get("climax_trigger_mode").and_then(|v| v.as_str()) {
+        if matches!(v, "auto" | "no_contact" | "cues") {
+            lib.settings.climax_trigger_mode = v.to_string();
+            lib.settings.climax_without_contact = v == "no_contact";
         }
     }
     if let Some(v) = body.get("climax_auto_link").and_then(|v| v.as_bool()) {
@@ -752,7 +853,7 @@ fn apply_stage_draft(
         lib.settings.sfx_climax_vol = (v as i32).clamp(0, 100);
     }
     if let Some(v) = body.get("voice_mode").and_then(|v| v.as_str()) {
-        if matches!(v, "off" | "light" | "deep") {
+        if matches!(v, "off" | "light" | "deep") || v.starts_with("pack:") {
             lib.settings.voice_mode = v.to_string();
         }
     }
@@ -850,6 +951,20 @@ fn apply_stage_draft(
         .get("in_place")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    // Motions chosen for the other spawned characters since the last apply.
+    if resolve_files {
+        for m in body.get("partner_motions").and_then(|v| v.as_array()).into_iter().flatten() {
+            let text = |k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let (who, motion) = (text("character"), text("motion"));
+            let slot = m.get("slot").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 9) as usize;
+            if who.is_empty() || (who == p_char && slot == p_slot) {
+                continue;
+            }
+            if let Some(cid) = resolve_motion_token_to_clip(lib, who, motion, in_place, proxy)? {
+                lib.set_slot(who, slot, Some(&cid))?;
+            }
+        }
+    }
     if !p_char.is_empty() {
         if let Some(pm) = body.get("active_partner_motion").and_then(|v| v.as_str()) {
             if resolve_files {
@@ -872,6 +987,13 @@ fn apply_stage_draft(
                     yaw: p_entry.yaw,
                     contact_offset: lib.settings.contact_offset,
                     attach_offset: lib.settings.attach_offset,
+                    attach_mode: lib.settings.attach_mode.clone(),
+                    breast_partner_hands: lib.settings.breast_partner_hands,
+                    breast_host_hands: lib.settings.breast_host_hands,
+                    palm_anchor_pct: lib.settings.palm_anchor_pct,
+                    hand_breast_offset: lib.settings.hand_breast_offset,
+                    foot_mode: lib.settings.foot_mode.clone(),
+                    foot_sole_rot: lib.settings.foot_sole_rot,
                 },
             );
         }
@@ -1413,7 +1535,12 @@ fn handle_api(
                 diag::warn("WWMI_MOD", &format!("options not readable: {e:#}"));
                 Default::default()
             });
-            Ok(serde_json::json!({ "base_character": guess, "toggles": found.options, "unusable": found.unusable }))
+            Ok(serde_json::json!({
+                "base_character": guess,
+                "toggles": found.options,
+                "unusable": found.unusable,
+                "nude_preset": found.nude_preset,
+            }))
         }
         "import-wwmi-mod" => {
             let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
@@ -1437,6 +1564,35 @@ fn handle_api(
                 vars.as_ref(),
                 &move |m| push_progress(&p_clone, m),
             )?;
+            let imported_id = entry.character.id.clone();
+            let active_host = st.lib.settings.character.clone();
+            let on_active_stage = active_host == imported_id
+                || st
+                    .lib
+                    .partners_of(&active_host)
+                    .iter()
+                    .any(|p| p.character == imported_id);
+            let active_mod_deployed = st
+                .lib
+                .character_by_id(&active_host)
+                .map(|c| {
+                    let mname = if c.mod_name.is_empty() {
+                        crate::bake::MOD_NAME
+                    } else {
+                        c.mod_name.as_str()
+                    };
+                    PathBuf::from(&st.lib.settings.wwmi_mods_dir)
+                        .join(mname)
+                        .join("mod.ini")
+                        .is_file()
+                })
+                .unwrap_or(false);
+            if on_active_stage && active_mod_deployed {
+                push_progress(proxy, "正在套用舞台配置並烘焙動態緩衝…");
+                if let Err(e) = st.lib.apply_character(Some(&active_host)) {
+                    diag::warn("GUI", &format!("auto re-apply after mod re-import skipped: {e:#}"));
+                }
+            }
             push_progress(
                 proxy,
                 &format!(
@@ -1658,6 +1814,87 @@ fn handle_api(
                 Some(p) => serde_json::json!({ "pair": true, "right": p.right, "forward": p.forward }),
                 None => serde_json::json!({ "pair": false }),
             })
+        }
+        "auto-align-pose" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let in_place = body.get("in_place").and_then(|v| v.as_bool()).unwrap_or(false);
+            let cur_yaw = body.get("yaw").and_then(|v| v.as_f64()).unwrap_or(180.0);
+            let target = str_opt("target").unwrap_or_else(|| "auto".to_string());
+            let res = st.lib.auto_align_pose_target(
+                &str_req("host_id")?,
+                &str_req("host_motion")?,
+                &str_req("partner_id")?,
+                &str_req("partner_motion")?,
+                &target,
+                cur_yaw,
+                in_place,
+            )?;
+            push_progress(proxy, "已完成一鍵體位自動對齊與身高適配");
+            Ok(res)
+        }
+        "audio-assets" => {
+            let sdir = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                ensure_sounds_folders(&st.lib.data_dir)?
+            };
+            list_audio_assets(&sdir)
+        }
+        "audio-create-pack" => {
+            let sdir = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                ensure_sounds_folders(&st.lib.data_dir)?
+            };
+            let pid = create_voice_pack(&sdir, &str_req("name")?)?;
+            let assets = list_audio_assets(&sdir)?;
+            Ok(serde_json::json!({ "pack_id": pid, "assets": assets }))
+        }
+        "audio-import-clip" => {
+            let sdir = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                ensure_sounds_folders(&st.lib.data_dir)?
+            };
+            let pack_id = str_opt("pack_id").filter(|s| !s.is_empty());
+            let slot = str_req("slot")?;
+            let src = PathBuf::from(str_req("source")?);
+            let fname = import_audio_file_to_slot(&sdir, pack_id.as_deref(), &slot, &src)?;
+            push_progress(proxy, &format!("已匯入音訊素材：{fname}"));
+            let assets = list_audio_assets(&sdir)?;
+            Ok(serde_json::json!({ "file": fname, "assets": assets }))
+        }
+        "audio-preview" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let slot = str_opt("slot").unwrap_or_else(|| "light".to_string());
+            st.sfx.preview_slot(&slot);
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "export-voice-packs-zip" => {
+            let sdir = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                ensure_sounds_folders(&st.lib.data_dir)?
+            };
+            let ids: Vec<String> = serde_json::from_value(
+                body.get("pack_ids")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!([])),
+            )?;
+            let zp = PathBuf::from(str_req("path")?);
+            let n = export_voice_packs_zip(&sdir, &ids, &zp)?;
+            push_progress(proxy, &format!("已匯出 {n} 組聲線套組至 {}", zp.display()));
+            Ok(serde_json::json!({ "exported": n }))
+        }
+        "import-voice-pack-zip" => {
+            let sdir = {
+                let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                ensure_sounds_folders(&st.lib.data_dir)?
+            };
+            let zp = PathBuf::from(str_req("path")?);
+            let (p_n, f_n) = import_voice_pack_zip(&sdir, &zp)?;
+            push_progress(
+                proxy,
+                &format!("已導入 {p_n} 組聲線套組（共 {f_n} 支新音檔）"),
+            );
+            let assets = list_audio_assets(&sdir)?;
+            Ok(serde_json::json!({ "imported_packs": p_n, "imported_files": f_n, "assets": assets }))
         }
         "outdated-stage" => {
             let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;

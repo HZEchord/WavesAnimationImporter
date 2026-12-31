@@ -897,6 +897,7 @@ fn cmd_import_wwmi_mod(args: &[String]) -> Result<()> {
     let mut host: Option<String> = None;
     let mut skel_dir: Option<PathBuf> = None;
     let mut game_dir: Option<PathBuf> = None;
+    let mut var_overrides: Option<HashMap<String, f64>> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -929,6 +930,10 @@ fn cmd_import_wwmi_mod(args: &[String]) -> Result<()> {
                 i += 1;
                 game_dir = Some(PathBuf::from(args.get(i).context("--game-dir")?));
             }
+            "--vars" => {
+                i += 1;
+                var_overrides = Some(serde_json::from_str(args.get(i).context("--vars")?)?);
+            }
             other => bail!("unknown argument: {other}"),
         }
         i += 1;
@@ -949,7 +954,7 @@ fn cmd_import_wwmi_mod(args: &[String]) -> Result<()> {
         name.as_deref(),
         host.as_deref(),
         pak.as_ref(),
-        None,
+        var_overrides.as_ref(),
         &|m| eprintln!("{m}"),
     )?;
     println!("{}", serde_json::to_string_pretty(&summary)?);
@@ -1110,15 +1115,37 @@ fn cmd_library_cmd(args: &[String]) -> Result<()> {
         }
         "import-wwmi-mod" => {
             let src = PathBuf::from(str_arg("source").context("source required")?);
-            let s = lib.import_wwmi_mod_character(
+            let vars: Option<HashMap<String, f64>> = json_args
+                .get("vars")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .filter(|m: &HashMap<String, f64>| !m.is_empty());
+            let s = lib.import_wwmi_mod_character_with_vars(
                 &src,
                 str_arg("base").as_deref(),
                 str_arg("char_id").as_deref(),
                 str_arg("name").as_deref(),
                 str_arg("host").as_deref(),
+                vars.as_ref(),
                 &|m| eprintln!("{m}"),
             )?;
             serde_json::json!(s)
+        }
+        "guess-base-char" => {
+            let mut src = PathBuf::from(str_arg("source").context("source required")?);
+            let mut _unpacked = None;
+            if archive::is_archive(&src) {
+                let (root, guard) = wwmi_mod_import::open_mod(&src)?;
+                src = root;
+                _unpacked = Some(guard);
+            }
+            let guess = wwmi_mod_import::guess_base_character(&src, &lib.characters);
+            let found = wwmi_mod_import::mod_options(&src).unwrap_or_default();
+            serde_json::json!({
+                "base_character": guess,
+                "toggles": found.options,
+                "unusable": found.unusable,
+                "nude_preset": found.nude_preset,
+            })
         }
         "import-glb" => {
             let glb = PathBuf::from(str_arg("glb").context("glb required")?);

@@ -32,9 +32,13 @@ enum AttachTarget {
     Off,
     Auto,
     Mouth,
+    Chest,
+    ChestMouth,
     Pelvis,
     LeftHand,
     RightHand,
+    Foot,
+    Armpit,
 }
 
 impl AttachTarget {
@@ -42,10 +46,43 @@ impl AttachTarget {
         match raw.trim().to_ascii_lowercase().as_str() {
             "off" | "none" => Self::Off,
             "mouth" | "oral" => Self::Mouth,
+            "chest" | "paizuri" | "boobjob" => Self::Chest,
+            "chest_mouth" | "paizuri_oral" | "chestmouth" => Self::ChestMouth,
             "pelvis" | "vagina" => Self::Pelvis,
             "left_hand" | "lefthand" | "lhand" => Self::LeftHand,
             "right_hand" | "righthand" | "rhand" => Self::RightHand,
+            "foot" | "footjob" | "feet" => Self::Foot,
+            "armpit" | "axilla" | "armpitjob" => Self::Armpit,
             _ => Self::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachExtraParams {
+    pub oral_girth_pct: f64,
+    pub oral_lip_margin_cm: f64,
+    pub breast_partner_hands: bool,
+    pub breast_host_hands: bool,
+    pub palm_anchor_pct: f64,
+    pub hand_breast_offset: [f64; 3],
+    pub foot_mode: String,
+    pub foot_sole_rot: [f64; 3],
+    pub eye_follow_mode: String,
+}
+
+impl Default for AttachExtraParams {
+    fn default() -> Self {
+        Self {
+            oral_girth_pct: 72.0,
+            oral_lip_margin_cm: 0.0,
+            breast_partner_hands: false,
+            breast_host_hands: false,
+            palm_anchor_pct: 55.0,
+            hand_breast_offset: [0.0, 0.0, 0.0],
+            foot_mode: "auto".to_string(),
+            foot_sole_rot: [0.0, 0.0, 0.0],
+            eye_follow_mode: "host_face".to_string(),
         }
     }
 }
@@ -561,7 +598,7 @@ fn partner_pelvic_anchor(
     (offset_anchor(raw, &axes, attach_offset), axes, hip_scale)
 }
 
-/// EAI `PalmAnchor` + `PalmAxes` adapted to WuWa cm coordinates.
+/// EAI `PalmAnchor` + `PalmAxes` adapted to WuWa cm coordinates, with adjustable wrist->finger %.
 fn partner_palm_anchor(
     partner_sk: &Skeleton,
     p_world_frame: &[Mat4],
@@ -569,12 +606,24 @@ fn partner_palm_anchor(
     left_side: bool,
     attach_offset: [f64; 3],
 ) -> Option<(Vec3, AttachAxes)> {
+    partner_palm_anchor_pct(partner_sk, p_world_frame, pmat, left_side, 55.0, attach_offset)
+}
+
+fn partner_palm_anchor_pct(
+    partner_sk: &Skeleton,
+    p_world_frame: &[Mat4],
+    pmat: &Mat4,
+    left_side: bool,
+    palm_pct: f64,
+    attach_offset: [f64; 3],
+) -> Option<(Vec3, AttachAxes)> {
     let prefix = if left_side { "Bip001L" } else { "Bip001R" };
     let hand_i = *partner_sk.index.get(&format!("{prefix}Hand"))?;
     let mid_i = *partner_sk.index.get(&format!("{prefix}Finger2"))?;
     let wrist = mat4_trans(&mat4_mul(pmat, &p_world_frame[hand_i]));
     let middle = mat4_trans(&mat4_mul(pmat, &p_world_frame[mid_i]));
-    let raw = vec3_add(wrist, vec3_scale(vec3_sub(middle, wrist), 0.55));
+    let frac = (palm_pct / 100.0).clamp(0.0, 1.15);
+    let raw = vec3_add(wrist, vec3_scale(vec3_sub(middle, wrist), frac));
 
     let up_v = vec3_sub(middle, wrist);
     let up = if vec3_norm(up_v) > 1e-4 {
@@ -614,6 +663,182 @@ fn partner_palm_anchor(
     };
 
     Some((offset_anchor(raw, &axes, attach_offset), axes))
+}
+
+fn find_partner_breast_roots(partner_sk: &Skeleton) -> (Option<usize>, Option<usize>) {
+    let mut left_b: Option<usize> = None;
+    let mut right_b: Option<usize> = None;
+    for (i, n) in partner_sk.names.iter().enumerate() {
+        let is_br = (n.contains("Chest") && !n.contains("Piao"))
+            || n.starts_with("ZSpring_Spine_")
+            || n.to_ascii_lowercase().contains("breast");
+        if !is_br {
+            continue;
+        }
+        let p = partner_sk.parents[i];
+        if p >= 0 {
+            let pn = &partner_sk.names[p as usize];
+            if (pn.contains("Chest") && !pn.contains("Piao"))
+                || pn.starts_with("ZSpring_Spine_")
+                || pn.to_ascii_lowercase().contains("breast")
+            {
+                continue;
+            }
+        }
+        let bx = mat4_trans(&partner_sk.bind[i])[0];
+        if bx > 0.8 && left_b.is_none() {
+            left_b = Some(i);
+        } else if bx < -0.8 && right_b.is_none() {
+            right_b = Some(i);
+        }
+    }
+    (left_b, right_b)
+}
+
+fn partner_cleavage_anchor(
+    partner_sk: &Skeleton,
+    p_world_frame: &[Mat4],
+    pmat: &Mat4,
+    p_bfwd: Vec3,
+    p_bup: Vec3,
+    breast_roots: (Option<usize>, Option<usize>),
+    attach_offset: [f64; 3],
+) -> (Vec3, AttachAxes) {
+    let sp_i = partner_sk
+        .index
+        .get("Bip001Spine2")
+        .or_else(|| partner_sk.index.get("Bip001Spine1"))
+        .or_else(|| partner_sk.index.get("Bip001Pelvis"))
+        .copied()
+        .unwrap_or(0);
+    let pw_sp = mat4_mul(pmat, &p_world_frame[sp_i]);
+    let (sp_pos, sp_fwd, sp_up) = bone_frame_from_mats(&partner_sk.bind[sp_i], &pw_sp, p_bfwd, p_bup);
+    let right = safe_normalize(vec3_cross(sp_up, sp_fwd), [1.0, 0.0, 0.0]);
+    let axes = AttachAxes {
+        right,
+        up: sp_up,
+        forward: sp_fwd,
+    };
+    let raw = if let (Some(li), Some(ri)) = breast_roots {
+        let lp = mat4_trans(&mat4_mul(pmat, &p_world_frame[li]));
+        let rp = mat4_trans(&mat4_mul(pmat, &p_world_frame[ri]));
+        let mid = vec3_scale(vec3_add(lp, rp), 0.5);
+        vec3_add(mid, vec3_scale(sp_fwd, 2.8))
+    } else {
+        vec3_sub(vec3_add(sp_pos, vec3_scale(sp_fwd, 10.8)), vec3_scale(sp_up, 1.2))
+    };
+    (offset_anchor(raw, &axes, attach_offset), axes)
+}
+
+fn partner_foot_anchor(
+    partner_sk: &Skeleton,
+    p_world_frame: &[Mat4],
+    pmat: &Mat4,
+    probe_base: Vec3,
+    foot_mode: &str,
+    foot_sole_rot: [f64; 3],
+    attach_offset: [f64; 3],
+) -> Option<(Vec3, AttachAxes, bool)> {
+    let lf = *partner_sk.index.get("Bip001LFoot")?;
+    let rf = *partner_sk.index.get("Bip001RFoot")?;
+    let lt = partner_sk.index.get("Bip001LToe0").copied().unwrap_or(lf);
+    let rt = partner_sk.index.get("Bip001RToe0").copied().unwrap_or(rf);
+
+    let l_ank = mat4_trans(&mat4_mul(pmat, &p_world_frame[lf]));
+    let r_ank = mat4_trans(&mat4_mul(pmat, &p_world_frame[rf]));
+    let l_toe = mat4_trans(&mat4_mul(pmat, &p_world_frame[lt]));
+    let r_toe = mat4_trans(&mat4_mul(pmat, &p_world_frame[rt]));
+
+    let l_arch = vec3_add(vec3_scale(l_ank, 0.45), vec3_scale(l_toe, 0.55));
+    let r_arch = vec3_add(vec3_scale(r_ank, 0.45), vec3_scale(r_toe, 0.55));
+    let arch_gap = vec3_norm(vec3_sub(r_arch, l_arch));
+
+    let use_double = match foot_mode.trim().to_ascii_lowercase().as_str() {
+        "double_foot" | "double" => true,
+        "single_sole" | "single" => false,
+        _ => arch_gap <= 16.5,
+    };
+
+    if use_double {
+        let center = vec3_scale(vec3_add(l_arch, r_arch), 0.5);
+        let right = safe_normalize(vec3_sub(r_arch, l_arch), [1.0, 0.0, 0.0]);
+        let fwd_toe = safe_normalize(
+            vec3_add(vec3_sub(l_toe, l_ank), vec3_sub(r_toe, r_ank)),
+            [0.0, -1.0, 0.0],
+        );
+        let up = safe_normalize(vec3_cross(fwd_toe, right), [0.0, 0.0, 1.0]);
+        let forward = safe_normalize(vec3_cross(right, up), fwd_toe);
+        let axes = AttachAxes { right, up, forward };
+        Some((offset_anchor(center, &axes, attach_offset), axes, true))
+    } else {
+        let dl = vec3_norm(vec3_sub(l_arch, probe_base));
+        let dr = vec3_norm(vec3_sub(r_arch, probe_base));
+        let (ank, toe, arch, is_left) = if dl <= dr {
+            (l_ank, l_toe, l_arch, true)
+        } else {
+            (r_ank, r_toe, r_arch, false)
+        };
+        let mut forward = safe_normalize(vec3_sub(toe, ank), [0.0, -1.0, 0.0]);
+        let side_hint = if is_left { [1.0, 0.0, 0.0] } else { [-1.0, 0.0, 0.0] };
+        let mut up = safe_normalize(vec3_cross(forward, side_hint), [0.0, 0.0, 1.0]);
+        let mut right = safe_normalize(vec3_cross(up, forward), [1.0, 0.0, 0.0]);
+        // Apply high-heel sole plane rotation (pitch / roll / yaw in degrees)
+        if foot_sole_rot[0].abs() + foot_sole_rot[1].abs() + foot_sole_rot[2].abs() > 1e-3 {
+            let rp = crate::math::rotations_about(right, foot_sole_rot[0].to_radians());
+            forward = mat3_mul_vec3(&rp, forward);
+            up = mat3_mul_vec3(&rp, up);
+            let rr = crate::math::rotations_about(forward, foot_sole_rot[1].to_radians());
+            right = mat3_mul_vec3(&rr, right);
+            up = mat3_mul_vec3(&rr, up);
+            let ry = crate::math::rotations_about(up, foot_sole_rot[2].to_radians());
+            right = mat3_mul_vec3(&ry, right);
+            forward = mat3_mul_vec3(&ry, forward);
+        }
+        // Keep sole contact point flush outside the anti-clip sole plane (+2.2 cm clearance)
+        let sole_pt = vec3_sub(arch, vec3_scale(up, 2.2));
+        let axes = AttachAxes { right, up, forward };
+        Some((offset_anchor(sole_pt, &axes, attach_offset), axes, false))
+    }
+}
+
+fn partner_armpit_anchor(
+    partner_sk: &Skeleton,
+    p_world_frame: &[Mat4],
+    pmat: &Mat4,
+    probe_base: Vec3,
+    p_bfwd: Vec3,
+    p_bup: Vec3,
+    attach_offset: [f64; 3],
+) -> Option<(Vec3, AttachAxes, bool)> {
+    let lu = *partner_sk.index.get("Bip001LUpperArm")?;
+    let ru = *partner_sk.index.get("Bip001RUpperArm")?;
+    let sp = partner_sk
+        .index
+        .get("Bip001Spine2")
+        .or_else(|| partner_sk.index.get("Bip001Spine1"))
+        .copied()
+        .unwrap_or(0);
+    let pw_sp = mat4_mul(pmat, &p_world_frame[sp]);
+    let (sp_pos, sp_fwd, sp_up) = bone_frame_from_mats(&partner_sk.bind[sp], &pw_sp, p_bfwd, p_bup);
+    let l_sh = mat4_trans(&mat4_mul(pmat, &p_world_frame[lu]));
+    let r_sh = mat4_trans(&mat4_mul(pmat, &p_world_frame[ru]));
+    let l_ax = vec3_add(
+        vec3_add(vec3_scale(l_sh, 0.68), vec3_scale(sp_pos, 0.32)),
+        vec3_sub(vec3_scale(sp_fwd, 1.8), vec3_scale(sp_up, 3.4)),
+    );
+    let r_ax = vec3_add(
+        vec3_add(vec3_scale(r_sh, 0.68), vec3_scale(sp_pos, 0.32)),
+        vec3_sub(vec3_scale(sp_fwd, 1.8), vec3_scale(sp_up, 3.4)),
+    );
+    let is_left = vec3_norm(vec3_sub(l_ax, probe_base)) <= vec3_norm(vec3_sub(r_ax, probe_base));
+    let pt = if is_left { l_ax } else { r_ax };
+    let right = safe_normalize(vec3_cross(sp_up, sp_fwd), [1.0, 0.0, 0.0]);
+    let axes = AttachAxes {
+        right,
+        up: sp_up,
+        forward: sp_fwd,
+    };
+    Some((offset_anchor(pt, &axes, attach_offset), axes, is_left))
 }
 
 /// Measured Ryu shaft cross-section radius (cm) at normalized axial position `s` in `0.0..=1.0`.
@@ -787,6 +1012,33 @@ pub fn analyze_pair_contact_and_apply_mouth(
     attach_mode: &str,
     attach_offset: [f64; 3],
 ) -> ContactAnalysis {
+    analyze_pair_contact_and_apply_mouth_ext(
+        host_sk,
+        host_clip,
+        host_offsets,
+        partner_sk,
+        partner_clip,
+        partner_offsets,
+        placement,
+        attach_mode,
+        attach_offset,
+        &AttachExtraParams::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn analyze_pair_contact_and_apply_mouth_ext(
+    host_sk: &Skeleton,
+    host_clip: &mut Clip,
+    host_offsets: Option<&BTreeMap<String, [f64; 3]>>,
+    partner_sk: &Skeleton,
+    partner_clip: &mut Clip,
+    partner_offsets: Option<&BTreeMap<String, [f64; 3]>>,
+    placement: [f64; 4],
+    attach_mode: &str,
+    attach_offset: [f64; 3],
+    extra: &AttachExtraParams,
+) -> ContactAnalysis {
     let target_mode = AttachTarget::parse(attach_mode);
     let dih_base_i = host_sk.index.get("Bip001DihBase").copied();
     let dih_shaft_i = host_sk.index.get("Bip001DihShaft").copied();
@@ -904,11 +1156,26 @@ pub fn analyze_pair_contact_and_apply_mouth(
     let mut total_engaged_count = 0usize;
     let mut oral_engaged_count = 0usize;
     let mut pelvic_engaged_count = 0usize;
+    let mut chest_engaged_count = 0usize;
+    let mut foot_engaged_count = 0usize;
+    let mut armpit_engaged_count = 0usize;
+    let breast_roots = find_partner_breast_roots(partner_sk);
+    let h_head_i = host_sk.index.get("Bip001Head").copied().unwrap_or(h_pelvis_i);
+    let mut cleavage_frames = Vec::with_capacity(f_cnt);
+    let mut breast_squeeze_l = vec![0.0_f64; f_cnt];
+    let mut breast_squeeze_r = vec![0.0_f64; f_cnt];
+    let mut foot_curl_frames = vec![0.0_f64; f_cnt];
+    let mut gaze_deg_frames = vec![0.0_f32; f_cnt];
 
     let mut engaged = false;
     let mut active_auto_kind = AttachTarget::Mouth;
+    let mut prev_aimed_tip: Option<Vec3> = None;
+    let max_hold_frames = ((0.75 / dt.max(0.01)).round() as usize).clamp(8, 30);
+    let mut hold_left = 0usize;
     let mut q_cur = QUAT_IDENTITY;
     let mut q_distal_cur = QUAT_IDENTITY;
+    let mut hand_l_engaged_count = 0usize;
+    let mut hand_r_engaged_count = 0usize;
 
     let warm_frames = if (host_clip.loop_anim || partner_clip.loop_anim) && f_cnt > 4 {
         12.min(f_cnt)
@@ -972,17 +1239,71 @@ pub fn analyze_pair_contact_and_apply_mouth(
             pelvis_local_hips,
             attach_offset,
         );
-        let l_palm = partner_palm_anchor(partner_sk, &p_world[pf], &pmat, true, attach_offset);
-        let r_palm = partner_palm_anchor(partner_sk, &p_world[pf], &pmat, false, attach_offset);
+        let l_palm = partner_palm_anchor_pct(
+            partner_sk,
+            &p_world[pf],
+            &pmat,
+            true,
+            extra.palm_anchor_pct,
+            attach_offset,
+        );
+        let r_palm = partner_palm_anchor_pct(
+            partner_sk,
+            &p_world[pf],
+            &pmat,
+            false,
+            extra.palm_anchor_pct,
+            attach_offset,
+        );
+        let (cleavage_pt, cleavage_axes) = partner_cleavage_anchor(
+            partner_sk,
+            &p_world[pf],
+            &pmat,
+            p_bfwd,
+            p_bup,
+            breast_roots,
+            attach_offset,
+        );
+        let foot_anc = partner_foot_anchor(
+            partner_sk,
+            &p_world[pf],
+            &pmat,
+            probe_base,
+            &extra.foot_mode,
+            extra.foot_sole_rot,
+            attach_offset,
+        );
+        let armpit_anc = partner_armpit_anchor(
+            partner_sk,
+            &p_world[pf],
+            &pmat,
+            probe_base,
+            p_bfwd,
+            p_bup,
+            attach_offset,
+        );
+
+        let eff_tip_for = |is_eng: bool| -> Vec3 {
+            if is_eng {
+                prev_aimed_tip.unwrap_or(probe_tip)
+            } else {
+                probe_tip
+            }
+        };
 
         // Evaluate EAI target gates in cm
         let check_mouth = |is_eng: bool, explicit: bool| -> Option<(Vec3, f64)> {
             let entry = vec3_sub(probe_tip, mouth.center);
-            let tip_dist = vec3_norm(entry);
+            let raw_tip_dist = vec3_norm(entry);
+            let tip_dist = if is_eng {
+                raw_tip_dist.min(vec3_norm(vec3_sub(eff_tip_for(true), mouth.center)))
+            } else {
+                raw_tip_dist
+            };
             let reach_vec = vec3_sub(mouth.center, probe_base);
             let reach = vec3_norm(reach_vec);
             let base_front = vec3_dot(vec3_sub(probe_base, mouth.center), mouth.axes.forward);
-            let tip_front = vec3_dot(entry, mouth.axes.forward);
+            let tip_front = vec3_dot(vec3_sub(eff_tip_for(is_eng), mouth.center), mouth.axes.forward);
             let at_lips = tip_dist < 3.0 && tip_front.abs() < 2.2;
             // Reject rear approach behind head
             if !at_lips && (base_front < -8.5 || (base_front < -2.5 && tip_front < -3.5)) {
@@ -991,11 +1312,11 @@ pub fn analyze_pair_contact_and_apply_mouth(
             let max_tip_dist = if explicit {
                 if is_eng { 26.0 } else { 22.0 }
             } else if is_eng {
-                18.5
+                20.5
             } else {
                 14.0
             };
-            let max_reach = shaft_len * if explicit { 1.55 } else { 1.32 };
+            let max_reach = shaft_len * if explicit { 1.60 } else if is_eng { 1.52 } else { 1.32 };
             if tip_dist > max_tip_dist || reach > max_reach || reach < 1.5 {
                 return None;
             }
@@ -1040,20 +1361,25 @@ pub fn analyze_pair_contact_and_apply_mouth(
         let check_pelvis = |is_eng: bool, explicit: bool| -> Option<(Vec3, f64)> {
             let reach_vec = vec3_sub(pelvis_pt, probe_base);
             let reach = vec3_norm(reach_vec);
-            let tip_dist = vec3_norm(vec3_sub(pelvis_pt, probe_tip));
+            let raw_tip_dist = vec3_norm(vec3_sub(pelvis_pt, probe_tip));
+            let tip_dist = if is_eng {
+                raw_tip_dist.min(vec3_norm(vec3_sub(pelvis_pt, eff_tip_for(true))))
+            } else {
+                raw_tip_dist
+            };
             let shaft_vec = vec3_sub(probe_tip, probe_base);
-            let max_reach = shaft_len * if explicit { 1.65 } else if is_eng { 1.40 } else { 1.30 };
+            let max_reach = shaft_len * if explicit || is_eng { 1.65 } else { 1.30 };
             let max_tip = if explicit {
                 28.0
             } else if is_eng {
-                (shaft_len * 1.35).max(23.5)
+                (shaft_len * 1.45).max(24.5)
             } else {
                 (shaft_len * 1.18).max(19.5)
             };
             if reach < 1.5 || reach > max_reach || tip_dist > max_tip {
                 return None;
             }
-            if !explicit && vec3_dot(reach_vec, shaft_vec) < 0.08 * reach * shaft_len {
+            if !explicit && !is_eng && vec3_dot(reach_vec, shaft_vec) < 0.08 * reach * shaft_len {
                 return None;
             }
             let score = (1.0 - (tip_dist / max_tip)).clamp(0.05, 1.0);
@@ -1085,56 +1411,194 @@ pub fn analyze_pair_contact_and_apply_mouth(
 
         let check_hand = |palm: Option<(Vec3, AttachAxes)>, is_eng: bool, explicit: bool| -> Option<(Vec3, f64)> {
             let (pt, _) = palm?;
-            let tip_dist = vec3_norm(vec3_sub(pt, probe_tip));
+            let raw_tip_dist = vec3_norm(vec3_sub(pt, probe_tip));
+            let tip_dist = if is_eng {
+                raw_tip_dist.min(vec3_norm(vec3_sub(pt, eff_tip_for(true))))
+            } else {
+                raw_tip_dist
+            };
             let reach_vec = vec3_sub(pt, probe_base);
             let reach = vec3_norm(reach_vec);
             let shaft = vec3_sub(probe_tip, probe_base);
-            let max_tip = if explicit { 22.0 } else if is_eng { 12.0 } else { 8.5 };
-            if tip_dist > max_tip || reach < 1.5 || (shaft_len - reach).abs() > (if explicit { 14.0 } else { 7.5 }) {
+            let max_tip = if explicit { 22.0 } else if is_eng { 13.5 } else { 8.5 };
+            if tip_dist > max_tip || reach < 1.5 || (shaft_len - reach).abs() > (if explicit { 14.0 } else if is_eng { 9.5 } else { 7.5 }) {
                 return None;
             }
-            if !explicit && vec3_dot(shaft, reach_vec) < 0.45 * shaft_len * reach {
+            if !explicit && !is_eng && vec3_dot(shaft, reach_vec) < 0.45 * shaft_len * reach {
                 return None;
             }
             let score = (1.0 - (tip_dist / max_tip)).clamp(0.05, 1.0);
             Some((pt, score))
         };
 
+        let check_chest = |is_eng: bool, explicit: bool| -> Option<(Vec3, f64)> {
+            let reach = vec3_norm(vec3_sub(cleavage_pt, probe_base));
+            let raw_tip_dist = vec3_norm(vec3_sub(cleavage_pt, probe_tip));
+            let tip_dist = if is_eng {
+                raw_tip_dist.min(vec3_norm(vec3_sub(cleavage_pt, eff_tip_for(true))))
+            } else {
+                raw_tip_dist
+            };
+            let max_reach = shaft_len * if explicit || is_eng { 1.65 } else { 1.32 };
+            let max_tip = if explicit { 26.0 } else if is_eng { 20.0 } else { 14.5 };
+            if reach < 1.5 || reach > max_reach || tip_dist > max_tip {
+                return None;
+            }
+            let score = (1.0 - (tip_dist / max_tip)).clamp(0.05, 1.0);
+            let chest_canal = safe_normalize(
+                vec3_add(
+                    vec3_scale(cleavage_axes.up, 0.92),
+                    vec3_scale(cleavage_axes.forward, 0.38),
+                ),
+                cleavage_axes.up,
+            );
+            let aim_pt = virtual_canal_aim_target(probe_base, cleavage_pt, chest_canal, shaft_len);
+            Some((aim_pt, score))
+        };
+
+        let check_foot = |is_eng: bool, explicit: bool| -> Option<(Vec3, f64)> {
+            let (pt, f_axes, is_dbl) = foot_anc?;
+            let reach = vec3_norm(vec3_sub(pt, probe_base));
+            let raw_tip_dist = vec3_norm(vec3_sub(pt, probe_tip));
+            let tip_dist = if is_eng {
+                raw_tip_dist.min(vec3_norm(vec3_sub(pt, eff_tip_for(true))))
+            } else {
+                raw_tip_dist
+            };
+            let max_reach = shaft_len * if explicit || is_eng { 1.70 } else { 1.32 };
+            let max_tip = if explicit { 26.0 } else if is_eng { 18.0 } else { 12.5 };
+            if reach < 1.5 || reach > max_reach || tip_dist > max_tip {
+                return None;
+            }
+            let score = (1.0 - (tip_dist / max_tip)).clamp(0.05, 1.0);
+            let aim_pt = if is_dbl {
+                let canal = safe_normalize(
+                    vec3_add(vec3_scale(f_axes.up, 0.85), vec3_scale(f_axes.forward, 0.52)),
+                    f_axes.up,
+                );
+                virtual_canal_aim_target(probe_base, pt, canal, shaft_len)
+            } else {
+                // Single sole plane: keep tip flush along the anti-clipping sole plane
+                let raw = vec3_add(pt, vec3_scale(f_axes.forward, 3.5));
+                let pen = vec3_dot(vec3_sub(raw, pt), f_axes.up);
+                if pen > 0.0 {
+                    vec3_sub(raw, vec3_scale(f_axes.up, pen))
+                } else {
+                    raw
+                }
+            };
+            Some((aim_pt, score))
+        };
+
+        let check_armpit = |is_eng: bool, explicit: bool| -> Option<(Vec3, f64)> {
+            let (pt, ax_axes, _) = armpit_anc?;
+            let reach = vec3_norm(vec3_sub(pt, probe_base));
+            let raw_tip_dist = vec3_norm(vec3_sub(pt, probe_tip));
+            let tip_dist = if is_eng {
+                raw_tip_dist.min(vec3_norm(vec3_sub(pt, eff_tip_for(true))))
+            } else {
+                raw_tip_dist
+            };
+            let max_reach = shaft_len * if explicit || is_eng { 1.65 } else { 1.28 };
+            let max_tip = if explicit { 25.0 } else if is_eng { 18.0 } else { 12.0 };
+            if reach < 1.5 || reach > max_reach || tip_dist > max_tip {
+                return None;
+            }
+            let score = (1.0 - (tip_dist / max_tip)).clamp(0.05, 1.0);
+            let canal = safe_normalize(
+                vec3_sub(vec3_scale(ax_axes.up, 0.35), vec3_scale(ax_axes.forward, 0.93)),
+                vec3_scale(ax_axes.forward, -1.0),
+            );
+            let aim_pt = virtual_canal_aim_target(probe_base, pt, canal, shaft_len);
+            Some((aim_pt, score))
+        };
+
         let chosen: Option<(AttachTarget, Vec3, f64)> = match target_mode {
             AttachTarget::Mouth => check_mouth(engaged, true).map(|(p, s)| (AttachTarget::Mouth, p, s)),
+            AttachTarget::Chest => check_chest(engaged, true).map(|(p, s)| (AttachTarget::Chest, p, s)),
+            AttachTarget::ChestMouth => check_mouth(engaged, true)
+                .map(|(p, s)| (AttachTarget::Mouth, p, s))
+                .or_else(|| check_chest(engaged, true).map(|(p, s)| (AttachTarget::Chest, p, s))),
             AttachTarget::Pelvis => check_pelvis(engaged, true).map(|(p, s)| (AttachTarget::Pelvis, p, s)),
             AttachTarget::LeftHand => check_hand(l_palm, engaged, true).map(|(p, s)| (AttachTarget::LeftHand, p, s)),
             AttachTarget::RightHand => check_hand(r_palm, engaged, true).map(|(p, s)| (AttachTarget::RightHand, p, s)),
+            AttachTarget::Foot => check_foot(engaged, true).map(|(p, s)| (AttachTarget::Foot, p, s)),
+            AttachTarget::Armpit => check_armpit(engaged, true).map(|(p, s)| (AttachTarget::Armpit, p, s)),
             AttachTarget::Auto => {
-                if let Some((p, s)) = check_mouth(engaged && active_auto_kind == AttachTarget::Mouth, false) {
-                    Some((AttachTarget::Mouth, p, s))
-                } else if let Some((p, s)) = check_pelvis(engaged && active_auto_kind == AttachTarget::Pelvis, false) {
-                    Some((AttachTarget::Pelvis, p, s))
-                } else if let Some((p, s)) = check_hand(l_palm, engaged && active_auto_kind == AttachTarget::LeftHand, false) {
-                    Some((AttachTarget::LeftHand, p, s))
+                let try_kind = |k: AttachTarget| -> Option<(AttachTarget, Vec3, f64)> {
+                    let is_cur = engaged && active_auto_kind == k;
+                    match k {
+                        AttachTarget::Mouth => check_mouth(is_cur, false).map(|(p, s)| (k, p, s)),
+                        AttachTarget::Pelvis => check_pelvis(is_cur, false).map(|(p, s)| (k, p, s)),
+                        AttachTarget::Chest => check_chest(is_cur, false).map(|(p, s)| (k, p, s)),
+                        AttachTarget::LeftHand => check_hand(l_palm, is_cur, false).map(|(p, s)| (k, p, s)),
+                        AttachTarget::RightHand => check_hand(r_palm, is_cur, false).map(|(p, s)| (k, p, s)),
+                        AttachTarget::Foot => check_foot(is_cur, false).map(|(p, s)| (k, p, s)),
+                        AttachTarget::Armpit => check_armpit(is_cur, false).map(|(p, s)| (k, p, s)),
+                        _ => None,
+                    }
+                };
+                let all_kinds = [
+                    AttachTarget::Mouth,
+                    AttachTarget::Pelvis,
+                    AttachTarget::Chest,
+                    AttachTarget::LeftHand,
+                    AttachTarget::RightHand,
+                    AttachTarget::Foot,
+                    AttachTarget::Armpit,
+                ];
+                if engaged {
+                    try_kind(active_auto_kind).or_else(|| {
+                        all_kinds
+                            .into_iter()
+                            .filter(|&k| k != active_auto_kind)
+                            .find_map(try_kind)
+                    })
                 } else {
-                    check_hand(r_palm, engaged && active_auto_kind == AttachTarget::RightHand, false)
-                        .map(|(p, s)| (AttachTarget::RightHand, p, s))
+                    all_kinds.into_iter().find_map(try_kind)
                 }
             }
             AttachTarget::Off => None,
         };
 
+        let anchor_for_kind = |k: AttachTarget| -> Vec3 {
+            match k {
+                AttachTarget::Pelvis => pelvis_pt,
+                AttachTarget::Chest | AttachTarget::ChestMouth => cleavage_pt,
+                AttachTarget::LeftHand => l_palm.map(|x| x.0).unwrap_or(pelvis_pt),
+                AttachTarget::RightHand => r_palm.map(|x| x.0).unwrap_or(pelvis_pt),
+                AttachTarget::Foot => foot_anc.map(|x| x.0).unwrap_or(pelvis_pt),
+                AttachTarget::Armpit => armpit_anc.map(|x| x.0).unwrap_or(cleavage_pt),
+                _ => mouth.center,
+            }
+        };
+
         let default_marker = match target_mode {
             AttachTarget::Pelvis => pelvis_pt,
+            AttachTarget::Chest => cleavage_pt,
+            AttachTarget::ChestMouth => mouth.center,
             AttachTarget::LeftHand => l_palm.map(|x| x.0).unwrap_or(mouth.center),
             AttachTarget::RightHand => r_palm.map(|x| x.0).unwrap_or(mouth.center),
+            AttachTarget::Foot => foot_anc.map(|x| x.0).unwrap_or(pelvis_pt),
+            AttachTarget::Armpit => armpit_anc.map(|x| x.0).unwrap_or(cleavage_pt),
+            AttachTarget::Auto => anchor_for_kind(active_auto_kind),
             _ => mouth.center,
         };
 
         let (q_desired, marker_pt, c_score) = if let Some((kind, anchor_pt, score)) = chosen {
             engaged = true;
+            hold_left = max_hold_frames;
             active_auto_kind = kind;
             if recording {
                 total_engaged_count += 1;
                 match kind {
                     AttachTarget::Mouth => oral_engaged_count += 1,
                     AttachTarget::Pelvis => pelvic_engaged_count += 1,
+                    AttachTarget::Chest | AttachTarget::ChestMouth => chest_engaged_count += 1,
+                    AttachTarget::LeftHand => hand_l_engaged_count += 1,
+                    AttachTarget::RightHand => hand_r_engaged_count += 1,
+                    AttachTarget::Foot => foot_engaged_count += 1,
+                    AttachTarget::Armpit => armpit_engaged_count += 1,
                     _ => {}
                 }
             }
@@ -1145,6 +1609,26 @@ pub fn analyze_pair_contact_and_apply_mouth(
                 anchor_pt,
                 score,
             )
+        } else if hold_left > 0 && target_mode != AttachTarget::Off {
+            let hold_pt = anchor_for_kind(active_auto_kind);
+            let reach = vec3_norm(vec3_sub(hold_pt, probe_base));
+            if (1.5..=shaft_len * 2.05).contains(&reach) {
+                hold_left -= 1;
+                engaged = hold_left > 0;
+                let keep_w = (hold_left as f64 / max_hold_frames.max(1) as f64).clamp(0.15, 1.0);
+                let world_dir = vec3_sub(hold_pt, probe_base);
+                let bind_dir = mat3_mul_vec3(&w_rot_base_t, world_dir);
+                let q_aim = aim_rotation_clamped(bind_shaft_dir, bind_dir, MAX_AIM_RAD);
+                (
+                    quat_nlerp(QUAT_IDENTITY, q_aim, keep_w),
+                    hold_pt,
+                    0.05 * keep_w,
+                )
+            } else {
+                hold_left = 0;
+                engaged = false;
+                (QUAT_IDENTITY, default_marker, 0.0)
+            }
         } else {
             engaged = false;
             (QUAT_IDENTITY, default_marker, 0.0)
@@ -1207,6 +1691,8 @@ pub fn analyze_pair_contact_and_apply_mouth(
         let distal_half_bind = quat_rotate_vec3(q_distal_cur, vec3_scale(bind_shaft_dir, 0.5));
         let aimed_tip = vec3_add(mid_pt, mat3_mul_vec3(&r_after_s0, distal_half_bind));
 
+        prev_aimed_tip = Some(aimed_tip);
+
         if recording {
             q_aim_bind_frames[f] = q_cur;
             q_distal_bind_frames[f] = q_distal_cur;
@@ -1217,13 +1703,115 @@ pub fn analyze_pair_contact_and_apply_mouth(
             tip_aimed_frames.push(aimed_tip);
             marker_frames.push(marker_pt);
             pelvis_entrance_frames.push(pelvis_pt);
+            cleavage_frames.push(cleavage_pt);
             engaged_flag_frames.push(if engaged { 1.0 } else { 0.0 });
             contact_score_frames[f] = c_score;
+
+            let mut sq_l = 0.0_f64;
+            let mut sq_r = 0.0_f64;
+            let cleav_dist = vec3_norm(vec3_sub(mid_pt, cleavage_pt))
+                .min(vec3_norm(vec3_sub(aimed_tip, cleavage_pt)));
+            let paizuri_near = matches!(
+                target_mode,
+                AttachTarget::Chest | AttachTarget::ChestMouth | AttachTarget::Mouth | AttachTarget::Auto
+            ) && cleav_dist < 8.5;
+            if paizuri_near || (engaged && matches!(active_auto_kind, AttachTarget::Chest | AttachTarget::ChestMouth)) {
+                let s = (1.0 - cleav_dist / 9.5).clamp(0.15, 1.0);
+                sq_l = sq_l.max(s);
+                sq_r = sq_r.max(s);
+            }
+            if engaged && active_auto_kind == AttachTarget::Armpit {
+                if let Some((_, _, is_l)) = armpit_anc {
+                    if is_l {
+                        sq_l = sq_l.max(0.75);
+                    } else {
+                        sq_r = sq_r.max(0.75);
+                    }
+                }
+            }
+            if extra.breast_partner_hands || extra.breast_host_hands {
+                let (lb_pt, rb_pt) = (
+                    vec3_add(cleavage_pt, vec3_scale(cleavage_axes.right, -5.5)),
+                    vec3_add(cleavage_pt, vec3_scale(cleavage_axes.right, 5.5)),
+                );
+                let mut hands: Vec<Vec3> = Vec::with_capacity(4);
+                let hb_l = [-extra.hand_breast_offset[0], extra.hand_breast_offset[1], extra.hand_breast_offset[2]];
+                let hb_r = [extra.hand_breast_offset[0], extra.hand_breast_offset[1], extra.hand_breast_offset[2]];
+                if extra.breast_partner_hands {
+                    if let Some((pt, ax)) = l_palm {
+                        hands.push(offset_anchor(pt, &ax, hb_l));
+                    }
+                    if let Some((pt, ax)) = r_palm {
+                        hands.push(offset_anchor(pt, &ax, hb_r));
+                    }
+                }
+                if extra.breast_host_hands {
+                    let id_mat = crate::math::MAT4_IDENTITY;
+                    if let Some((pt, _)) = partner_palm_anchor_pct(host_sk, &h_world[hf], &id_mat, true, extra.palm_anchor_pct, hb_l) {
+                        hands.push(pt);
+                    }
+                    if let Some((pt, _)) = partner_palm_anchor_pct(host_sk, &h_world[hf], &id_mat, false, extra.palm_anchor_pct, hb_r) {
+                        hands.push(pt);
+                    }
+                }
+                for hp in hands {
+                    let dl = vec3_norm(vec3_sub(hp, lb_pt));
+                    let dr = vec3_norm(vec3_sub(hp, rb_pt));
+                    if dl < 16.5 {
+                        sq_l = sq_l.max((1.0 - dl / 16.5).clamp(0.0, 1.0));
+                    }
+                    if dr < 16.5 {
+                        sq_r = sq_r.max((1.0 - dr / 16.5).clamp(0.0, 1.0));
+                    }
+                }
+            }
+            breast_squeeze_l[f] = sq_l;
+            breast_squeeze_r[f] = sq_r;
+
+            if engaged && active_auto_kind == AttachTarget::Foot {
+                foot_curl_frames[f] = c_score.clamp(0.2, 1.0);
+            }
+
+            if !extra.eye_follow_mode.eq_ignore_ascii_case("off") {
+                let host_head_w = mat4_trans(&h_world[hf][h_head_i]);
+                let pw_head = mat4_mul(&pmat, &p_world[pf][p_head_i]);
+                let (ph_pos, ph_fwd, ph_up) =
+                    bone_frame_from_mats(&partner_sk.bind[p_head_i], &pw_head, p_bfwd, p_bup);
+                let ph_right = safe_normalize(vec3_cross(ph_up, ph_fwd), [1.0, 0.0, 0.0]);
+                let to_h = vec3_sub(host_head_w, ph_pos);
+                let fwd_d = vec3_dot(to_h, ph_fwd);
+                let right_d = vec3_dot(to_h, ph_right);
+                if fwd_d > 3.0 {
+                    gaze_deg_frames[f] = right_d.atan2(fwd_d).to_degrees().clamp(-22.0, 22.0) as f32;
+                }
+            }
         }
     }
 
     // Write articulated phallus aiming tracks (+ live GPU target metadata) onto host_clip
     if let Some(bi) = dih_base_i {
+        // Choose a single consistent anatomical fallback target across the whole clip for Auto mode
+        // so live GPU placement nudges (`SpawnConfig.ini` / `Alt+WASD`) never jump between mouth
+        // and pelvis from frame to frame.
+        let clip_prefer_pelvis = match target_mode {
+            AttachTarget::Pelvis => true,
+            AttachTarget::Mouth => false,
+            _ => {
+                if pelvic_engaged_count > 0 || oral_engaged_count > 0 {
+                    pelvic_engaged_count >= oral_engaged_count
+                        && pelvic_engaged_count >= hand_l_engaged_count.max(hand_r_engaged_count)
+                } else {
+                    let mut sum_m = 0.0_f64;
+                    let mut sum_p = 0.0_f64;
+                    for k in 0..f_cnt {
+                        sum_m += vec3_norm(vec3_sub(mouth_frames[k].center, base_frames[k]));
+                        sum_p += vec3_norm(vec3_sub(pelvis_entrance_frames[k], base_frames[k]));
+                    }
+                    sum_p <= sum_m
+                }
+            }
+        };
+
         let r_local_bind_base = mat4_rot(&host_sk.local_bind[bi]);
         let mut base_rots = Vec::with_capacity(h_cnt);
         let mut shaft_rots = Vec::with_capacity(h_cnt);
@@ -1249,10 +1837,19 @@ pub fn analyze_pair_contact_and_apply_mouth(
             if has_shaft {
                 shaft_rots.push(q_s);
             }
-            let mw = marker_frames[f];
+            let is_eng = engaged_flag_frames[f] > 0.5;
+            let mw = if is_eng {
+                marker_frames[f]
+            } else if clip_prefer_pelvis {
+                pelvis_entrance_frames[f]
+            } else {
+                mouth_frames[f].center
+            };
             let unp = mat4_transform_point(&inv_pmat, mw);
             let bw = base_frames[f];
-            let (ref_pt, e_flag) = if engaged_flag_frames[f] > 0.5 {
+            let (ref_pt, e_flag) = if target_mode == AttachTarget::Off {
+                (tip_aimed_frames[f], 0.0)
+            } else if is_eng {
                 (mw, 1.0)
             } else {
                 (tip_aimed_frames[f], 0.25)
@@ -1293,11 +1890,13 @@ pub fn analyze_pair_contact_and_apply_mouth(
         );
     }
 
-    // Run EAI front-entry cross-section mouth opening across frames
+    // Run EAI front-entry cross-section mouth opening across frames (with Oral Girth Fit % & Lip Margin)
     let check_oral_morphs = matches!(
         target_mode,
-        AttachTarget::Mouth | AttachTarget::Auto
+        AttachTarget::Mouth | AttachTarget::ChestMouth | AttachTarget::Auto
     );
+    let girth_scale = (extra.oral_girth_pct / 72.0).clamp(0.45, 1.75);
+    let lip_margin = extra.oral_lip_margin_cm.clamp(-1.5, 2.5);
     let mut lip_state = LipOpeningState::default();
     let mut open_cm_frames = vec![0.0_f64; f_cnt];
     if check_oral_morphs {
@@ -1309,7 +1908,12 @@ pub fn analyze_pair_contact_and_apply_mouth(
             };
             lip_state.step_frame(&mouth_frames[f], base_frames[f], tip_aimed_frames[f], dt);
             if pass_i >= warm_frames {
-                open_cm_frames[f] = lip_state.opening_cm;
+                let adj = if lip_state.opening_cm > 0.05 {
+                    (lip_state.opening_cm * girth_scale + lip_margin * 0.45).max(0.06)
+                } else {
+                    0.0
+                };
+                open_cm_frames[f] = adj;
             }
         }
     }
@@ -1325,13 +1929,100 @@ pub fn analyze_pair_contact_and_apply_mouth(
         for pf in 0..p_cnt {
             let f = (pf * (f_cnt - 1)) / (p_cnt.max(2) - 1).max(1);
             let open_norm = (open_cm_frames[f] / 2.65).clamp(0.0, 1.0);
-            let va = ((open_norm * 0.86) as f32).clamp(0.0, 1.0);
-            let vo = ((open_norm * 0.96) as f32).clamp(0.0, 1.0);
+            let va = ((open_norm * 0.62) as f32).clamp(0.0, 0.88);
+            let vo = ((open_norm * 0.98) as f32).clamp(0.0, 1.0);
             new_a.push(sample_track_value(&base_a, pf, p_cnt).max(va));
             new_o.push(sample_track_value(&base_o, pf, p_cnt).max(vo));
         }
         partner_clip.morphs.insert("A".to_string(), new_a);
         partner_clip.morphs.insert("O".to_string(), new_o);
+    }
+
+    if breast_squeeze_l.iter().any(|&v| v > 0.04) || breast_squeeze_r.iter().any(|&v| v > 0.04) {
+        let p_locals = partner_sk.locals_from_clip_with_offsets(partner_clip, partner_offsets);
+        for (b_opt, sq_arr, sign) in [
+            (breast_roots.0, &breast_squeeze_l, -1.0_f64),
+            (breast_roots.1, &breast_squeeze_r, 1.0_f64),
+        ] {
+            let Some(bi) = b_opt else { continue };
+            if sq_arr.iter().all(|&v| v <= 0.04) {
+                continue;
+            }
+            let p_parent = partner_sk.parents[bi];
+            if p_parent < 0 {
+                continue;
+            }
+            let p_parent = p_parent as usize;
+            let mut sm_sq = vec![0.0_f64; f_cnt];
+            let mut cur_s = sq_arr[0];
+            let a_sm = 1.0 - (-12.0 * dt.min(0.05)).exp();
+            for f in 0..f_cnt {
+                cur_s += (sq_arr[f] - cur_s) * a_sm;
+                sm_sq[f] = cur_s;
+            }
+            let mut new_rots = Vec::with_capacity(p_cnt);
+            for pf in 0..p_cnt {
+                let f = (pf * (f_cnt - 1)) / (p_cnt.max(2) - 1).max(1);
+                let r_orig = mat4_rot(&p_locals[pf][bi]);
+                let s = sm_sq[f];
+                if s > 0.01 {
+                    let r_par_w = mat4_rot(&p_world[pf][p_parent]);
+                    let up_local = mat3_mul_vec3(&mat3_transpose(&r_par_w), [0.0, 0.0, 1.0]);
+                    let ang = sign * s * 0.21;
+                    let r_delta = crate::math::rotations_about(up_local, ang);
+                    let r_new = mat3_mul(&r_delta, &r_orig);
+                    new_rots.push(quat_normalize(mat3_to_quat(&r_new)));
+                } else {
+                    new_rots.push(quat_normalize(mat3_to_quat(&r_orig)));
+                }
+            }
+            let b_name = partner_sk.names[bi].clone();
+            let prev_t = partner_clip.tracks.get(&b_name).and_then(|t| t.translation.clone());
+            partner_clip.tracks.insert(
+                b_name,
+                Track {
+                    rotation: Some(new_rots),
+                    translation: prev_t,
+                },
+            );
+        }
+    }
+
+    if foot_engaged_count > 0 && foot_curl_frames.iter().any(|&v| v > 0.05) {
+        let p_locals = partner_sk.locals_from_clip_with_offsets(partner_clip, partner_offsets);
+        for toe_name in ["Bip001LToe0", "Bip001RToe0"] {
+            let Some(&ti) = partner_sk.index.get(toe_name) else {
+                continue;
+            };
+            let mut new_rots = Vec::with_capacity(p_cnt);
+            for pf in 0..p_cnt {
+                let f = (pf * (f_cnt - 1)) / (p_cnt.max(2) - 1).max(1);
+                let r_orig = mat4_rot(&p_locals[pf][ti]);
+                let c = foot_curl_frames[f];
+                let r_delta = crate::math::rotations_about([0.0, 0.0, 1.0], -0.26 * c);
+                let r_new = mat3_mul(&r_orig, &r_delta);
+                new_rots.push(quat_normalize(mat3_to_quat(&r_new)));
+            }
+            let prev_t = partner_clip.tracks.get(toe_name).and_then(|t| t.translation.clone());
+            partner_clip.tracks.insert(
+                toe_name.to_string(),
+                Track {
+                    rotation: Some(new_rots),
+                    translation: prev_t,
+                },
+            );
+        }
+    }
+
+    if !extra.eye_follow_mode.eq_ignore_ascii_case("off")
+        && gaze_deg_frames.iter().any(|&g| g.abs() > 0.5)
+    {
+        let mut p_gaze = Vec::with_capacity(p_cnt);
+        for pf in 0..p_cnt {
+            let f = (pf * (f_cnt - 1)) / (p_cnt.max(2) - 1).max(1);
+            p_gaze.push(gaze_deg_frames[f]);
+        }
+        partner_clip.gaze_yaw = Some(p_gaze);
     }
 
     // Dynamic cross-section vulva/labia parting (`V_Spread`) across frames when pelvically engaged
@@ -1516,7 +2207,10 @@ pub fn analyze_pair_contact_and_apply_mouth(
         .unwrap_or([0.0, 0.0, 0.0]);
     let avg_contact = (contact_score_frames.iter().sum::<f64>() / f_cnt as f64).clamp(0.0, 1.0);
 
-    if mouth_triggered || (target_mode == AttachTarget::Mouth && oral_engaged_count > 0) {
+    if mouth_triggered
+        || matches!(target_mode, AttachTarget::Mouth | AttachTarget::ChestMouth)
+            && (oral_engaged_count > 0 || target_mode == AttachTarget::Mouth)
+    {
         let h_bind = mat4_trans(&partner_sk.bind[p_head_i]);
         return ContactAnalysis {
             avg_contact_rate: avg_contact.max(0.25),
@@ -1529,19 +2223,33 @@ pub fn analyze_pair_contact_and_apply_mouth(
     }
 
     let p_bind = mat4_trans(&partner_sk.bind[p_pelvis_i]);
-    let is_pelvis = target_mode == AttachTarget::Pelvis || pelvic_engaged_count > 0;
+    let upper_liquid = matches!(
+        target_mode,
+        AttachTarget::Chest | AttachTarget::ChestMouth | AttachTarget::Armpit
+    ) || chest_engaged_count > 0
+        || armpit_engaged_count > 0;
+    let is_pelvis = matches!(target_mode, AttachTarget::Pelvis | AttachTarget::Foot)
+        || pelvic_engaged_count > 0
+        || foot_engaged_count > 0
+        || upper_liquid;
+    let h_bind = mat4_trans(&partner_sk.bind[p_head_i]);
+    let _ = cleavage_frames.len();
     ContactAnalysis {
         avg_contact_rate: avg_contact,
         engaged_frames: total_engaged_count,
         mouth_active: false,
-        liquid_mode: if is_pelvis { 1 } else { 0 },
-        liquid_anchor: [p_bind[0] as f32, (p_bind[1] + 4.0) as f32, (p_bind[2] - 3.0) as f32],
+        liquid_mode: if upper_liquid { 2 } else if is_pelvis { 1 } else { 0 },
+        liquid_anchor: if upper_liquid {
+            [h_bind[0] as f32, (h_bind[1] + 5.8) as f32, (h_bind[2] - 14.0) as f32]
+        } else {
+            [p_bind[0] as f32, (p_bind[1] + 4.0) as f32, (p_bind[2] - 3.0) as f32]
+        },
         marker_world: first_marker,
     }
 }
 
 /// Computes the per-frame 3D world-space green position marker (`定位綠點`) on the partner's
-/// active attachment target anchor (mouth / pelvis / left palm / right palm + XYZ cm offset).
+/// active attachment target anchor (mouth / chest / pelvis / hand / foot / armpit + XYZ cm offset).
 pub fn attachment_marker_for_preview(
     partner_sk: &Skeleton,
     partner_clip: &Clip,
@@ -1561,6 +2269,7 @@ pub fn attachment_marker_for_preview(
     let p_neck_i = partner_sk.index.get("Bip001Neck").copied();
     let lip_local_head = detect_lip_local_in_head(partner_sk, p_head_i);
     let pelvis_local_hips = detect_pelvis_local_in_hips(partner_sk, p_pelvis_i, p_bfwd);
+    let breast_roots = find_partner_breast_roots(partner_sk);
     let p_world =
         partner_sk.fk(&partner_sk.locals_from_clip_with_offsets(partner_clip, partner_offsets));
     let pmat = placement_matrix(placement[0], placement[1], placement[2], placement[3]);
@@ -1581,6 +2290,45 @@ pub fn attachment_marker_for_preview(
                 )
                 .0
             }
+            AttachTarget::Chest => {
+                partner_cleavage_anchor(partner_sk, wf, &pmat, p_bfwd, p_bup, breast_roots, attach_offset).0
+            }
+            AttachTarget::Foot => partner_foot_anchor(
+                partner_sk,
+                wf,
+                &pmat,
+                [0.0, 0.0, 70.0],
+                "auto",
+                [0.0; 3],
+                attach_offset,
+            )
+            .map(|x| x.0)
+            .unwrap_or_else(|| {
+                partner_pelvic_anchor(
+                    partner_sk,
+                    wf,
+                    &pmat,
+                    p_pelvis_i,
+                    p_bfwd,
+                    p_bup,
+                    pelvis_local_hips,
+                    attach_offset,
+                )
+                .0
+            }),
+            AttachTarget::Armpit => partner_armpit_anchor(
+                partner_sk,
+                wf,
+                &pmat,
+                [0.0, 0.0, 100.0],
+                p_bfwd,
+                p_bup,
+                attach_offset,
+            )
+            .map(|x| x.0)
+            .unwrap_or_else(|| {
+                partner_cleavage_anchor(partner_sk, wf, &pmat, p_bfwd, p_bup, breast_roots, attach_offset).0
+            }),
             AttachTarget::LeftHand => partner_palm_anchor(partner_sk, wf, &pmat, true, attach_offset)
                 .map(|x| x.0)
                 .unwrap_or_else(|| {
@@ -1731,19 +2479,29 @@ pub fn write_liquid_gloss_dds(path: &Path) -> Result<()> {
 
 pub fn ensure_sounds_folders(data_dir: &Path) -> Result<PathBuf> {
     let root = data_dir.join("sounds");
-    for sub in ["impact", "oral", "climax", "voice_light", "voice_deep"] {
+    for sub in [
+        "impact",
+        "oral",
+        "climax",
+        "oral_climax",
+        "voice_light",
+        "voice_deep",
+        "packs",
+    ] {
         fs::create_dir_all(root.join(sub))?;
     }
     let readme = root.join("使用說明.txt");
     if !readme.is_file() {
-        let txt = "WAI 自訂互動音效目錄說明\r\n\
-            ===========================\r\n\
-            可將自己的 .wav 或 .mp3 放入對應資料夾，系統會優先隨機挑選使用（未放入時自動使用內建柔和合成音效）：\r\n\
+        let txt = "WAI 自訂互動音效與聲線套組目錄說明\r\n\
+            ====================================\r\n\
+            可將自己的 .wav / .mp3 / .ogg / .flac 放入對應資料夾，或於「聲音管理」匯入／匯出聲線套組 ZIP：\r\n\
             - impact\\       節奏撞擊音效\r\n\
             - oral\\         口部／濕潤音效\r\n\
-            - climax\\       高潮觸發音效\r\n\
+            - climax\\       高潮／射精音效\r\n\
+            - oral_climax\\  口交高潮專屬人聲\r\n\
             - voice_light\\  少女聲線\r\n\
-            - voice_deep\\   御姐聲線\r\n";
+            - voice_deep\\   御姐聲線\r\n\
+            - packs\\<名稱>\\{moan,oral,climax,oral_climax}\\  自訂角色聲線套組\r\n";
         let _ = fs::write(&readme, txt.as_bytes());
     }
     Ok(root)
@@ -1753,6 +2511,12 @@ pub fn ensure_sounds_folders(data_dir: &Path) -> Result<PathBuf> {
 pub struct InteractionAudioConfig {
     pub climax_auto_link: bool,
     pub climax_without_contact: bool,
+    #[serde(default)]
+    pub climax_trigger_mode: String,
+    #[serde(default)]
+    pub clip_duration_sec: f64,
+    #[serde(default)]
+    pub climax_cues_sec: Vec<f64>,
     pub climax_expr_set: usize,
     pub climax_threshold: f64,
     pub liquid_enabled: bool,
@@ -1772,6 +2536,9 @@ impl Default for InteractionAudioConfig {
         Self {
             climax_auto_link: false,
             climax_without_contact: false,
+            climax_trigger_mode: "auto".to_string(),
+            clip_duration_sec: 12.0,
+            climax_cues_sec: Vec::new(),
             climax_expr_set: 1,
             climax_threshold: 1.0,
             liquid_enabled: false,
@@ -1867,6 +2634,7 @@ enum CueKind {
     Impact,
     Oral,
     Climax,
+    OralClimax,
     VoiceLight,
     VoiceDeep,
 }
@@ -1877,7 +2645,7 @@ fn synth_pcm_wav(kind: CueKind, vol_pct: i32) -> Vec<u8> {
     let dur_s = match kind {
         CueKind::Impact => 0.14,
         CueKind::Oral => 0.19,
-        CueKind::Climax => 0.75,
+        CueKind::Climax | CueKind::OralClimax => 0.75,
         CueKind::VoiceLight | CueKind::VoiceDeep => 0.42,
     };
     let n_samples = (sr as f64 * dur_s) as usize;
@@ -1915,7 +2683,7 @@ fn synth_pcm_wav(kind: CueKind, vol_pct: i32) -> Vec<u8> {
                 let bubble = (2.0 * PI * (480.0 + 360.0 * (-t * 18.0).exp()) * t).sin();
                 (0.55 * bubble + 0.45 * noise) * env
             }
-            CueKind::Climax => {
+            CueKind::Climax | CueKind::OralClimax => {
                 let env = (-t * 3.4).exp() * (t * 22.0).min(1.0);
                 let shimmer = (2.0 * PI * 320.0 * t).sin() * 0.5
                     + (2.0 * PI * 480.0 * t).sin() * 0.35
@@ -1945,6 +2713,8 @@ struct EngineInner {
     paused: bool,
     speed: f64,
     progress: f64,
+    anim_time_sec: f64,
+    lead_voiced: bool,
     climax_count: u32,
     beat_acc: f64,
     voice_acc: f64,
@@ -1969,6 +2739,8 @@ impl InteractionAudioEngine {
             paused: false,
             speed: 1.0,
             progress: 0.0,
+            anim_time_sec: 0.0,
+            lead_voiced: false,
             climax_count: 0,
             beat_acc: 0.0,
             voice_acc: 0.0,
@@ -1987,7 +2759,7 @@ impl InteractionAudioEngine {
                 let dt = last_t.elapsed().as_secs_f64().clamp(0.0, 0.25);
                 last_t = Instant::now();
 
-                let mut trigger_cues: Vec<(CueKind, i32, String)> = Vec::new();
+                let mut trigger_cues: Vec<(CueKind, i32, String, String)> = Vec::new();
                 let mut status_out: Option<ClimaxStatus> = None;
 
                 {
@@ -1995,11 +2767,113 @@ impl InteractionAudioEngine {
                     if st.stop_flag {
                         break;
                     }
+                    let cue_mode = st.cfg.climax_trigger_mode.eq_ignore_ascii_case("cues")
+                        && !st.cfg.climax_cues_sec.is_empty();
+                    let no_contact = st.cfg.climax_without_contact
+                        || st.cfg.climax_trigger_mode.eq_ignore_ascii_case("no_contact");
                     let can_build = st.cfg.climax_auto_link
                         && st.playing
                         && !st.paused
-                        && (st.cfg.climax_without_contact || st.cfg.has_contact);
-                    if can_build {
+                        && (cue_mode || no_contact || st.cfg.has_contact);
+
+                    let queue_voice = |cues: &mut Vec<(CueKind, i32, String, String)>,
+                                       vmode: &str,
+                                       vvol: i32,
+                                       sdir: &str| {
+                        if vvol <= 0 || vmode == "off" {
+                            return;
+                        }
+                        let kind = if vmode == "deep" {
+                            CueKind::VoiceDeep
+                        } else {
+                            CueKind::VoiceLight
+                        };
+                        cues.push((kind, vvol, sdir.to_string(), vmode.to_string()));
+                    };
+
+                    if can_build && cue_mode {
+                        // EAI v5.7.6: Pink markers mark the exact climax-end + ejaculation moment;
+                        // lead-in voice & expression start automatically ahead of the marker.
+                        let dur = st.cfg.clip_duration_sec.max(1.0);
+                        let prev_t = st.anim_time_sec;
+                        let step_t = dt * st.speed;
+                        let next_t = (prev_t + step_t) % dur;
+                        st.anim_time_sec = next_t;
+                        st.beat_acc += step_t;
+
+                        let lead_win = (2.6 / st.speed.max(0.5)).min(dur * 0.45).max(0.35);
+                        let mut hit_cue = false;
+                        let mut min_rem = dur;
+                        for &ct_raw in &st.cfg.climax_cues_sec {
+                            let ct = ct_raw.rem_euclid(dur);
+                            let crossed = if next_t >= prev_t {
+                                ct > prev_t && ct <= next_t
+                            } else {
+                                ct > prev_t || ct <= next_t
+                            };
+                            if crossed {
+                                hit_cue = true;
+                            }
+                            let rem = (ct - next_t).rem_euclid(dur);
+                            if rem < min_rem {
+                                min_rem = rem;
+                            }
+                        }
+
+                        if hit_cue {
+                            st.progress = 0.0;
+                            st.lead_voiced = false;
+                            st.climax_count += 1;
+                            if st.cfg.audio_link_enabled && st.cfg.sfx_climax_vol > 0 {
+                                let ck = if st.cfg.mouth_active {
+                                    CueKind::OralClimax
+                                } else {
+                                    CueKind::Climax
+                                };
+                                trigger_cues.push((
+                                    ck,
+                                    st.cfg.sfx_climax_vol,
+                                    st.cfg.sounds_dir.clone(),
+                                    st.cfg.voice_mode.clone(),
+                                ));
+                            }
+                        } else if min_rem <= lead_win {
+                            let frac = (1.0 - min_rem / lead_win).clamp(0.0, 0.99);
+                            st.progress = 0.68 + 0.31 * frac;
+                            if !st.lead_voiced && st.cfg.audio_link_enabled {
+                                st.lead_voiced = true;
+                                queue_voice(
+                                    &mut trigger_cues,
+                                    &st.cfg.voice_mode,
+                                    st.cfg.voice_vol,
+                                    &st.cfg.sounds_dir,
+                                );
+                            }
+                        } else {
+                            st.lead_voiced = false;
+                            let cycle_span = (dur - lead_win).max(0.5);
+                            let elapsed_after = (cycle_span - (min_rem - lead_win)).clamp(0.0, cycle_span);
+                            st.progress = (0.65 * (elapsed_after / cycle_span)).clamp(0.0, 0.65);
+                            if st.cfg.audio_link_enabled && st.beat_acc >= 0.42 {
+                                st.beat_acc = 0.0;
+                                if st.cfg.mouth_active && st.cfg.sfx_oral_vol > 0 {
+                                    trigger_cues.push((
+                                        CueKind::Oral,
+                                        st.cfg.sfx_oral_vol,
+                                        st.cfg.sounds_dir.clone(),
+                                        st.cfg.voice_mode.clone(),
+                                    ));
+                                } else if st.cfg.sfx_impact_vol > 0 {
+                                    trigger_cues.push((
+                                        CueKind::Impact,
+                                        st.cfg.sfx_impact_vol,
+                                        st.cfg.sounds_dir.clone(),
+                                        st.cfg.voice_mode.clone(),
+                                    ));
+                                }
+                            }
+                        }
+                    } else if can_build {
                         let base_rate = 0.075 / st.cfg.climax_threshold.clamp(0.5, 2.0);
                         st.progress += dt * st.speed * base_rate;
                         st.beat_acc += dt * st.speed;
@@ -2009,10 +2883,16 @@ impl InteractionAudioEngine {
                             st.progress = 0.0;
                             st.climax_count += 1;
                             if st.cfg.audio_link_enabled && st.cfg.sfx_climax_vol > 0 {
+                                let ck = if st.cfg.mouth_active {
+                                    CueKind::OralClimax
+                                } else {
+                                    CueKind::Climax
+                                };
                                 trigger_cues.push((
-                                    CueKind::Climax,
+                                    ck,
                                     st.cfg.sfx_climax_vol,
                                     st.cfg.sounds_dir.clone(),
+                                    st.cfg.voice_mode.clone(),
                                 ));
                             }
                         } else if st.cfg.audio_link_enabled {
@@ -2023,30 +2903,25 @@ impl InteractionAudioEngine {
                                         CueKind::Oral,
                                         st.cfg.sfx_oral_vol,
                                         st.cfg.sounds_dir.clone(),
+                                        st.cfg.voice_mode.clone(),
                                     ));
                                 } else if st.cfg.sfx_impact_vol > 0 {
                                     trigger_cues.push((
                                         CueKind::Impact,
                                         st.cfg.sfx_impact_vol,
                                         st.cfg.sounds_dir.clone(),
+                                        st.cfg.voice_mode.clone(),
                                     ));
                                 }
                             }
                             if st.voice_acc >= 2.2 && st.cfg.voice_vol > 0 {
                                 st.voice_acc = 0.0;
-                                match st.cfg.voice_mode.as_str() {
-                                    "light" => trigger_cues.push((
-                                        CueKind::VoiceLight,
-                                        st.cfg.voice_vol,
-                                        st.cfg.sounds_dir.clone(),
-                                    )),
-                                    "deep" => trigger_cues.push((
-                                        CueKind::VoiceDeep,
-                                        st.cfg.voice_vol,
-                                        st.cfg.sounds_dir.clone(),
-                                    )),
-                                    _ => {}
-                                }
+                                queue_voice(
+                                    &mut trigger_cues,
+                                    &st.cfg.voice_mode,
+                                    st.cfg.voice_vol,
+                                    &st.cfg.sounds_dir,
+                                );
                             }
                         }
                     }
@@ -2074,8 +2949,8 @@ impl InteractionAudioEngine {
                     }
                 }
 
-                for (kind, vol, sdir) in trigger_cues {
-                    Self::dispatch_cue(&in_t, &ws_t, kind, vol, &sdir);
+                for (kind, vol, sdir, vmode) in trigger_cues {
+                    Self::dispatch_cue(&in_t, &ws_t, kind, vol, &sdir, &vmode);
                 }
                 if let Some(s) = status_out {
                     on_tick(s);
@@ -2096,19 +2971,51 @@ impl InteractionAudioEngine {
         kind: CueKind,
         vol: i32,
         sounds_dir: &str,
+        voice_mode: &str,
     ) {
         if vol <= 0 {
             return;
         }
-        let sub = match kind {
-            CueKind::Impact => "impact",
-            CueKind::Oral => "oral",
-            CueKind::Climax => "climax",
-            CueKind::VoiceLight => "voice_light",
-            CueKind::VoiceDeep => "voice_deep",
-        };
+        let pack_id = voice_mode.strip_prefix("pack:");
+        let mut candidate_folders: Vec<(PathBuf, &'static str)> = Vec::new();
         if !sounds_dir.is_empty() {
-            let folder = Path::new(sounds_dir).join(sub);
+            let root = Path::new(sounds_dir);
+            if let Some(pid) = pack_id {
+                let pdir = root.join("packs").join(pid);
+                match kind {
+                    CueKind::VoiceLight | CueKind::VoiceDeep => {
+                        candidate_folders.push((pdir.join("moan"), "moan"));
+                    }
+                    CueKind::Oral => {
+                        candidate_folders.push((pdir.join("oral"), "oral"));
+                    }
+                    CueKind::OralClimax => {
+                        candidate_folders.push((pdir.join("oral_climax"), "oral_climax"));
+                        candidate_folders.push((pdir.join("climax"), "climax"));
+                    }
+                    CueKind::Climax => {
+                        candidate_folders.push((pdir.join("climax"), "climax"));
+                    }
+                    CueKind::Impact => {}
+                }
+            }
+            match kind {
+                CueKind::Impact => candidate_folders.push((root.join("impact"), "impact")),
+                CueKind::Oral => candidate_folders.push((root.join("oral"), "oral")),
+                CueKind::OralClimax => {
+                    candidate_folders.push((root.join("oral_climax"), "oral_climax"));
+                    candidate_folders.push((root.join("climax"), "climax"));
+                }
+                CueKind::Climax => candidate_folders.push((root.join("climax"), "climax")),
+                CueKind::VoiceLight => {
+                    candidate_folders.push((root.join("voice_light"), "voice_light"))
+                }
+                CueKind::VoiceDeep => {
+                    candidate_folders.push((root.join("voice_deep"), "voice_deep"))
+                }
+            }
+        }
+        for (folder, sub) in candidate_folders {
             if let Ok(rd) = fs::read_dir(&folder) {
                 let mut files: Vec<PathBuf> = rd
                     .flatten()
@@ -2163,6 +3070,8 @@ impl InteractionAudioEngine {
             st.paused = paused;
             if reset_progress {
                 st.progress = 0.0;
+                st.anim_time_sec = 0.0;
+                st.lead_voiced = false;
             }
         }
     }
@@ -2173,8 +3082,47 @@ impl InteractionAudioEngine {
         }
     }
 
+    pub fn preview_slot(&self, slot_key: &str) {
+        let (sdir, vmode, vol) = self
+            .inner
+            .lock()
+            .map(|st| {
+                (
+                    st.cfg.sounds_dir.clone(),
+                    st.cfg.voice_mode.clone(),
+                    st.cfg.voice_vol.max(70),
+                )
+            })
+            .unwrap_or_else(|_| (String::new(), "light".to_string(), 75));
+        let owned_vmode;
+        let (kind, eff_vmode) = if let Some(rest) = slot_key.strip_prefix("pack:") {
+            if let Some((pid, sub)) = rest.rsplit_once(':') {
+                owned_vmode = format!("pack:{pid}");
+                let k = match sub {
+                    "oral" => CueKind::Oral,
+                    "climax" => CueKind::Climax,
+                    "oral_climax" => CueKind::OralClimax,
+                    _ => CueKind::VoiceLight,
+                };
+                (k, owned_vmode.as_str())
+            } else {
+                (CueKind::VoiceLight, slot_key)
+            }
+        } else {
+            match slot_key {
+                "impact" => (CueKind::Impact, vmode.as_str()),
+                "oral" => (CueKind::Oral, "off"),
+                "climax" => (CueKind::Climax, "off"),
+                "oral_climax" => (CueKind::OralClimax, "off"),
+                "voice_deep" | "deep" => (CueKind::VoiceDeep, "deep"),
+                _ => (CueKind::VoiceLight, "light"),
+            }
+        };
+        Self::dispatch_cue(&self.inner, &self.wav_slots, kind, vol, &sdir, eff_vmode);
+    }
+
     pub fn test_climax_now(&self) -> ClimaxStatus {
-        let (vol, sdir, vmode, vvol, status) = {
+        let (vol, sdir, vmode, vvol, mouth_on, status) = {
             let Ok(mut st) = self.inner.lock() else {
                 return ClimaxStatus::default();
             };
@@ -2195,14 +3143,23 @@ impl InteractionAudioEngine {
                 st.cfg.sounds_dir.clone(),
                 st.cfg.voice_mode.clone(),
                 st.cfg.voice_vol,
+                st.cfg.mouth_active,
                 status,
             )
         };
-        Self::dispatch_cue(&self.inner, &self.wav_slots, CueKind::Climax, vol, &sdir);
-        if vmode == "light" && vvol > 0 {
-            Self::dispatch_cue(&self.inner, &self.wav_slots, CueKind::VoiceLight, vvol, &sdir);
-        } else if vmode == "deep" && vvol > 0 {
-            Self::dispatch_cue(&self.inner, &self.wav_slots, CueKind::VoiceDeep, vvol, &sdir);
+        let ck = if mouth_on {
+            CueKind::OralClimax
+        } else {
+            CueKind::Climax
+        };
+        Self::dispatch_cue(&self.inner, &self.wav_slots, ck, vol, &sdir, &vmode);
+        if vvol > 0 && vmode != "off" {
+            let vk = if vmode == "deep" {
+                CueKind::VoiceDeep
+            } else {
+                CueKind::VoiceLight
+            };
+            Self::dispatch_cue(&self.inner, &self.wav_slots, vk, vvol, &sdir, &vmode);
         }
         status
     }
@@ -2243,6 +3200,298 @@ impl Drop for InteractionAudioEngine {
             let _ = h.join();
         }
     }
+}
+
+pub const VOICE_PACK_SLOTS: &[&str] = &["moan", "oral", "climax", "oral_climax"];
+pub const SHARED_AUDIO_SLOTS: &[&str] = &[
+    "impact",
+    "oral",
+    "climax",
+    "oral_climax",
+    "voice_light",
+    "voice_deep",
+];
+const AUDIO_FILE_EXTS: &[&str] = &["wav", "mp3", "ogg", "m4a", "flac"];
+const MAX_VOICE_ZIP_BYTES: u64 = 256 * 1024 * 1024;
+
+pub fn sanitize_pack_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '`' | '&'
+                )
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    trimmed.chars().take(48).collect()
+}
+
+fn is_supported_audio_path(p: &Path) -> bool {
+    p.extension()
+        .and_then(|s| s.to_str())
+        .map(|e| AUDIO_FILE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+fn list_audio_files_in(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir(dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_file() && is_supported_audio_path(&p) {
+                if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                    out.push(name.to_string());
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+pub fn create_voice_pack(sounds_dir: &Path, pack_name: &str) -> anyhow::Result<String> {
+    let pid = sanitize_pack_id(pack_name);
+    if pid.is_empty() {
+        anyhow::bail!("聲線套組名稱不可為空");
+    }
+    let pdir = sounds_dir.join("packs").join(&pid);
+    for slot in VOICE_PACK_SLOTS {
+        fs::create_dir_all(pdir.join(slot))?;
+    }
+    Ok(pid)
+}
+
+pub fn list_audio_assets(sounds_dir: &Path) -> anyhow::Result<serde_json::Value> {
+    let mut shared = serde_json::Map::new();
+    for &slot in SHARED_AUDIO_SLOTS {
+        shared.insert(
+            slot.to_string(),
+            serde_json::json!(list_audio_files_in(&sounds_dir.join(slot))),
+        );
+    }
+
+    let mut packs = Vec::new();
+    let packs_root = sounds_dir.join("packs");
+    if let Ok(rd) = fs::read_dir(&packs_root) {
+        let mut pack_dirs: Vec<(String, PathBuf)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p.is_dir() {
+                    let id = sanitize_pack_id(&e.file_name().to_string_lossy());
+                    if !id.is_empty() {
+                        return Some((id, p));
+                    }
+                }
+                None
+            })
+            .collect();
+        pack_dirs.sort_by(|a, b| a.0.cmp(&b.0));
+        for (pid, pdir) in pack_dirs {
+            let mut slots = serde_json::Map::new();
+            let mut total = 0usize;
+            for &slot in VOICE_PACK_SLOTS {
+                let files = list_audio_files_in(&pdir.join(slot));
+                total += files.len();
+                slots.insert(slot.to_string(), serde_json::json!(files));
+            }
+            packs.push(serde_json::json!({
+                "id": pid,
+                "total_files": total,
+                "slots": slots,
+            }));
+        }
+    }
+
+    Ok(serde_json::json!({
+        "sounds_dir": sounds_dir.to_string_lossy(),
+        "shared": shared,
+        "packs": packs,
+    }))
+}
+
+pub fn import_audio_file_to_slot(
+    sounds_dir: &Path,
+    pack_id: Option<&str>,
+    slot: &str,
+    src_file: &Path,
+) -> anyhow::Result<String> {
+    if !src_file.is_file() || !is_supported_audio_path(src_file) {
+        anyhow::bail!("不支援的音訊檔案格式（支援 WAV / MP3 / OGG / M4A / FLAC）");
+    }
+    let target_dir = if let Some(raw_pid) = pack_id.filter(|s| !s.trim().is_empty()) {
+        let pid = sanitize_pack_id(raw_pid);
+        if pid.is_empty() || !VOICE_PACK_SLOTS.contains(&slot) {
+            anyhow::bail!("無效的聲線套組或槽位：{slot}");
+        }
+        sounds_dir.join("packs").join(pid).join(slot)
+    } else {
+        if !SHARED_AUDIO_SLOTS.contains(&slot) {
+            anyhow::bail!("無效的音效槽位：{slot}");
+        }
+        sounds_dir.join(slot)
+    };
+    fs::create_dir_all(&target_dir)?;
+    let raw_fname = src_file
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("clip.wav");
+    let fname = sanitize_pack_id(raw_fname);
+    let safe_fname = if fname.is_empty() {
+        "clip.wav".to_string()
+    } else {
+        fname
+    };
+    let dst = target_dir.join(&safe_fname);
+    fs::copy(src_file, &dst)?;
+    Ok(safe_fname)
+}
+
+pub fn export_voice_packs_zip(
+    sounds_dir: &Path,
+    pack_ids: &[String],
+    zip_path: &Path,
+) -> anyhow::Result<usize> {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    let packs_root = sounds_dir.join("packs");
+    let mut selected: Vec<(String, PathBuf)> = Vec::new();
+    if let Ok(rd) = fs::read_dir(&packs_root) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let pid = sanitize_pack_id(&ent.file_name().to_string_lossy());
+            if pid.is_empty() {
+                continue;
+            }
+            if pack_ids.is_empty() || pack_ids.iter().any(|x| x == &pid) {
+                selected.push((pid, p));
+            }
+        }
+    }
+    selected.sort_by(|a, b| a.0.cmp(&b.0));
+    if selected.is_empty() {
+        anyhow::bail!("目前沒有可匯出的自訂聲線套組");
+    }
+    if let Some(par) = zip_path.parent() {
+        fs::create_dir_all(par)?;
+    }
+    let f = fs::File::create(zip_path)?;
+    let mut zw = ZipWriter::new(f);
+    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
+    let pack_names: Vec<String> = selected.iter().map(|(id, _)| id.clone()).collect();
+    let manifest = serde_json::json!({
+        "format": "wwai-voice-packs",
+        "version": 1,
+        "packs": pack_names,
+    });
+    zw.start_file("manifest.json", opts)?;
+    zw.write_all(serde_json::to_string_pretty(&manifest)?.as_bytes())?;
+
+    for (pid, pdir) in &selected {
+        for &slot in VOICE_PACK_SLOTS {
+            let sdir = pdir.join(slot);
+            if let Ok(rd) = fs::read_dir(&sdir) {
+                for ent in rd.flatten() {
+                    let fp = ent.path();
+                    if fp.is_file() && is_supported_audio_path(&fp) {
+                        if let Some(fname) = fp.file_name().and_then(|s| s.to_str()) {
+                            let arc_path = format!("packs/{pid}/{slot}/{fname}");
+                            zw.start_file(arc_path, opts)?;
+                            zw.write_all(&fs::read(&fp)?)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    zw.finish()?;
+    Ok(selected.len())
+}
+
+pub fn import_voice_pack_zip(sounds_dir: &Path, zip_path: &Path) -> anyhow::Result<(usize, usize)> {
+    use std::collections::HashSet;
+    use std::io::Read;
+    use zip::ZipArchive;
+
+    let f = fs::File::open(zip_path)?;
+    let mut za = ZipArchive::new(f)?;
+    let mut imported_packs: HashSet<String> = HashSet::new();
+    let mut imported_files = 0usize;
+    let fallback_pack = zip_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(sanitize_pack_id)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "CustomPack".to_string());
+
+    for i in 0..za.len() {
+        let mut entry = za.by_index(i)?;
+        if entry.is_dir() {
+            continue;
+        }
+        if entry.size() > MAX_VOICE_ZIP_BYTES {
+            anyhow::bail!("音訊壓縮包內檔案過大：{}", entry.name());
+        }
+        let norm = entry.name().replace('\\', "/");
+        if norm.starts_with('/') || norm.contains("..") {
+            continue;
+        }
+        let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() || parts.last() == Some(&"manifest.json") {
+            continue;
+        }
+        let fname = sanitize_pack_id(parts.last().copied().unwrap_or(""));
+        if fname.is_empty() || !is_supported_audio_path(Path::new(&fname)) {
+            continue;
+        }
+
+        let (pid, slot) = if parts.len() >= 4 && parts[0] == "packs" && VOICE_PACK_SLOTS.contains(&parts[2]) {
+            (sanitize_pack_id(parts[1]), parts[2])
+        } else if parts.len() >= 3 && VOICE_PACK_SLOTS.contains(&parts[parts.len() - 2]) {
+            (sanitize_pack_id(parts[parts.len() - 3]), parts[parts.len() - 2])
+        } else if parts.len() == 2 && VOICE_PACK_SLOTS.contains(&parts[0]) {
+            (fallback_pack.clone(), parts[0])
+        } else {
+            continue;
+        };
+        if pid.is_empty() {
+            continue;
+        }
+
+        let pdir = sounds_dir.join("packs").join(&pid);
+        for &s in VOICE_PACK_SLOTS {
+            fs::create_dir_all(pdir.join(s))?;
+        }
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes)?;
+        let dst = pdir.join(slot).join(&fname);
+        if dst.is_file() {
+            if let Ok(existing) = fs::read(&dst) {
+                if existing == bytes {
+                    imported_packs.insert(pid);
+                    continue;
+                }
+            }
+        }
+        fs::write(&dst, &bytes)?;
+        imported_packs.insert(pid);
+        imported_files += 1;
+    }
+
+    if imported_packs.is_empty() {
+        anyhow::bail!("壓縮包內找不到有效的聲線套組音檔（需包含 moan / oral / climax / oral_climax 音訊槽位）");
+    }
+    Ok((imported_packs.len(), imported_files))
 }
 
 #[cfg(test)]
@@ -2481,5 +3730,67 @@ mod tests {
             c_fwd < raw_fwd - 3.5 && c_fwd <= 0.85,
             "2-bone curved tip must stay safely beneath belly skin including glans radius: raw={raw_fwd:.2} curved={c_fwd:.2}"
         );
+    }
+
+    #[test]
+    fn chest_foot_armpit_attach_modes_and_voice_pack_zip_roundtrip() {
+        let host_sk = Skeleton::load_builtin("rover_male").unwrap();
+        let part_sk = Skeleton::load_builtin("yangyang").unwrap();
+        let base_clip = Clip {
+            format: FORMAT_NAME.to_string(),
+            version: 1,
+            name: "test".to_string(),
+            fps: 30.0,
+            loop_anim: false,
+            frame_count: 4,
+            tracks: std::collections::HashMap::new(),
+            morphs: std::collections::HashMap::new(),
+            gaze_yaw: None,
+            gentle_smile: 0.0,
+        };
+        let ext = AttachExtraParams {
+            breast_partner_hands: true,
+            foot_mode: "double_foot".to_string(),
+            ..AttachExtraParams::default()
+        };
+        for (mode, z_off) in [("chest", -40.0), ("chest_mouth", -48.0), ("foot", 70.0), ("armpit", -42.0)] {
+            let mut hc = base_clip.clone();
+            let mut pc = base_clip.clone();
+            let res = analyze_pair_contact_and_apply_mouth_ext(
+                &host_sk,
+                &mut hc,
+                None,
+                &part_sk,
+                &mut pc,
+                None,
+                [8.0, 22.0, z_off, 180.0],
+                mode,
+                [0.0, 0.0, 0.0],
+                &ext,
+            );
+            assert!(res.liquid_mode >= 1, "mode {mode} should classify liquid target");
+            assert!(pc.gaze_yaw.is_some(), "eye_follow host_face should populate gaze_yaw");
+        }
+
+        // Voice pack ZIP export & import roundtrip with deduplication
+        let tmp = std::env::temp_dir().join(format!("wai_vpack_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let s1 = ensure_sounds_folders(&tmp.join("d1")).unwrap();
+        let pid = create_voice_pack(&s1, "SweetGirl").unwrap();
+        let dummy_wav = tmp.join("sample.wav");
+        fs::write(&dummy_wav, synth_pcm_wav(CueKind::VoiceLight, 60)).unwrap();
+        import_audio_file_to_slot(&s1, Some(&pid), "oral_climax", &dummy_wav).unwrap();
+
+        let zip_p = tmp.join("packs.zip");
+        let exp_n = export_voice_packs_zip(&s1, &[], &zip_p).unwrap();
+        assert_eq!(exp_n, 1);
+
+        let s2 = ensure_sounds_folders(&tmp.join("d2")).unwrap();
+        let (imp_p, imp_f) = import_voice_pack_zip(&s2, &zip_p).unwrap();
+        assert_eq!((imp_p, imp_f), (1, 1));
+        // Re-importing identical ZIP deduplicates existing identical audio files
+        let (imp_p2, imp_f2) = import_voice_pack_zip(&s2, &zip_p).unwrap();
+        assert_eq!((imp_p2, imp_f2), (1, 0));
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -1,5 +1,5 @@
 use crate::group_bake::{placement_matrix, PartnerMode};
-use crate::interaction::{analyze_pair_contact_and_apply_mouth, attachment_marker_for_preview};
+use crate::interaction::attachment_marker_for_preview;
 use crate::library::{Library, PartnerConfigEntry};
 use crate::math::{mat4_trans, Mat4};
 use crate::paired::{find_preset, generate_host_interaction_clip, Placement};
@@ -613,13 +613,14 @@ pub fn build_preview_payload(lib: &mut Library, req: &PreviewRequest) -> Result<
         let mut best_score = (0usize, -1i64, i64::MIN);
         let mut best_hclip: Option<Clip> = None;
         let mut best_idx = 0usize;
+        let attach_ext = lib.attach_extra_params();
         for (idx, (ref p_sk, ref mut p_clip, ref p_place, _, ref p_cfg)) in
             partner_clips.iter_mut().enumerate()
         {
             let mut cand_h = host_clip.clone();
             let p_offs = resolved_offsets_for(lib, req, &p_cfg.character);
             let p_placement = [p_place.right, p_place.forward, p_place.up, p_place.yaw];
-            let res = analyze_pair_contact_and_apply_mouth(
+            let res = crate::interaction::analyze_pair_contact_and_apply_mouth_ext(
                 &host_sk,
                 &mut cand_h,
                 h_offs.as_ref(),
@@ -629,6 +630,7 @@ pub fn build_preview_payload(lib: &mut Library, req: &PreviewRequest) -> Result<
                 p_placement,
                 amode,
                 eff_offset,
+                &attach_ext,
             );
             let dist_sq_mm = ((p_place.right * p_place.right
                 + p_place.forward * p_place.forward

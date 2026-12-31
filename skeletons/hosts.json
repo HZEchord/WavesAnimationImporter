@@ -177,7 +177,11 @@
   "rover_male": {
    "id": "rover_male",
    "name": "漂泊者（男）",
-   "vb0_hash": "3b64306a",
+   "vb0_hash": "15397a17",
+   "legacy_vb0_hashes": [
+    "3b64306a",
+    "52c1090e"
+   ],
    "cb_hash": "f02baf77",
    "blend_stride": 16,
    "skip_vb0_hashes": [],
@@ -207,7 +211,7 @@
       {
        "role": "type_mask",
        "format": "DXGI_FORMAT_BC3_UNORM",
-       "dhash": "55544d242a2263cc"
+       "dhash": "55544d244a3262cc"
       },
       {
        "role": "diffuse",
@@ -217,7 +221,7 @@
       {
        "role": "hair_mask",
        "format": "DXGI_FORMAT_BC7_UNORM",
-       "dhash": "0a38a97471394b50"
+       "dhash": "0ab8a96471794b50"
       }
      ]
     },
@@ -231,12 +235,12 @@
       {
        "role": "type_mask",
        "format": "DXGI_FORMAT_BC3_UNORM",
-       "dhash": "8040480000000000"
+       "dhash": "80404c0000000000"
       },
       {
        "role": "diffuse",
        "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
-       "dhash": "3396cce8e8b0f0c0"
+       "dhash": "3396cce8e8f0f4c0"
       }
      ]
     },
@@ -255,7 +259,7 @@
       {
        "role": "type_mask",
        "format": "DXGI_FORMAT_BC3_UNORM",
-       "dhash": "58c8921b6ac59daa"
+       "dhash": "58c8921b6ae795aa"
       },
       {
        "role": "region_id",
@@ -265,7 +269,7 @@
       {
        "role": "diffuse",
        "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
-       "dhash": "a7d3713503ea2d7a"
+       "dhash": "a753713503ee2d7a"
       }
      ]
     },
@@ -284,7 +288,7 @@
       {
        "role": "type_mask",
        "format": "DXGI_FORMAT_BC3_UNORM",
-       "dhash": "ca859622751914ad"
+       "dhash": "c2949222651914a4"
       },
       {
        "role": "region_id",
@@ -308,7 +312,7 @@
       {
        "role": "diffuse",
        "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
-       "dhash": "06f0e8d4cc4c3004"
+       "dhash": "22f06854cc4c7000"
       }
      ]
     },
@@ -330,17 +334,162 @@
       {
        "role": "type_mask",
        "format": "DXGI_FORMAT_BC3_UNORM",
-       "dhash": "480000184a641014"
+       "dhash": "682000184a641014"
       },
       {
        "role": "diffuse",
        "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
-       "dhash": "9faa9caaa7955472"
+       "dhash": "9fa89caaa7955472"
       },
       {
        "role": "hair_mask",
        "format": "DXGI_FORMAT_BC7_UNORM",
-       "dhash": "b979cae8b5b5b476"
+       "dhash": "b979cae9b5b5b476"
+      }
+     ]
+    }
+   ]
+  },
+  "rover_male_skin2": {
+   "id": "rover_male_skin2",
+   "name": "漂泊者（男・外觀 2）",
+   "vb0_hash": "c6d7293e",
+   "legacy_vb0_hashes": [
+    "c8bde3d3",
+    "c698c02f",
+    "f1f5aa2a"
+   ],
+   "cb_hash": "f02baf77",
+   "blend_stride": 16,
+   "skip_vb0_hashes": [],
+   "props": [
+    {
+     "name": "葫蘆",
+     "vb0_hash": "ba75f7d1",
+     "socket_bone": "HuluProp01",
+     "bone_count": 4
+    }
+   ],
+   "shared_textures": {
+    "skin_ramp": {
+     "role": "skin",
+     "format": "DXGI_FORMAT_B8G8R8A8_UNORM_SRGB",
+     "dhash": "181818e8e8684808"
+    }
+   },
+   "sections": [
+    {
+     "section": 0,
+     "kind": "hair",
+     "material": "MI_R2T1PlayerMaleMd20011Hair",
+     "first_index": 0,
+     "index_count": 53259,
+     "textures": [
+      {
+       "role": "type_mask",
+       "format": "DXGI_FORMAT_BC3_UNORM",
+       "dhash": "1890b85850204310"
+      },
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "350954acd4b3d2a5"
+      },
+      {
+       "role": "hair_mask",
+       "format": "DXGI_FORMAT_BC7_UNORM",
+       "dhash": "2bb1d4a8c6aba685"
+      }
+     ]
+    },
+    {
+     "section": 1,
+     "kind": "face",
+     "material": "MI_R2T1PlayerMaleMd20011Face",
+     "first_index": 53259,
+     "index_count": 14754,
+     "textures": [
+      {
+       "role": "type_mask",
+       "format": "DXGI_FORMAT_BC1_UNORM",
+       "dhash": "0102120000000000"
+      },
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "3396cce8e8f0f4c0"
+      }
+     ]
+    },
+    {
+     "section": 2,
+     "kind": "up",
+     "material": "MI_R2T1PlayerMaleMd20011Up",
+     "first_index": 68013,
+     "index_count": 51666,
+     "textures": [
+      {
+       "role": "normal",
+       "format": "DXGI_FORMAT_BC7_UNORM",
+       "dhash": "d2961dd5288a1349"
+      },
+      {
+       "role": "type_mask",
+       "format": "DXGI_FORMAT_BC3_UNORM",
+       "dhash": "aba8e44e422d28e8"
+      },
+      {
+       "role": "region_id",
+       "format": "DXGI_FORMAT_R8_UNORM",
+       "dhash": "2020b040c6303868"
+      },
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "064ae695dbca4d2d"
+      }
+     ]
+    },
+    {
+     "section": 3,
+     "kind": "down",
+     "material": "MI_R2T1PlayerMaleMd20011Down",
+     "first_index": 119679,
+     "index_count": 65388,
+     "textures": [
+      {
+       "role": "normal",
+       "format": "DXGI_FORMAT_BC7_UNORM",
+       "dhash": "2da1d2d6b96da9cd"
+      },
+      {
+       "role": "type_mask",
+       "format": "DXGI_FORMAT_BC3_UNORM",
+       "dhash": "d2459ad292408c2a"
+      },
+      {
+       "role": "region_id",
+       "format": "DXGI_FORMAT_R8_UNORM",
+       "dhash": "8220a0a000a08008"
+      },
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "f2294dcdcd6d6a2a"
+      }
+     ]
+    },
+    {
+     "section": 4,
+     "kind": "eye",
+     "material": "MI_R2T1PlayerMaleMd20011Eyes",
+     "first_index": 185067,
+     "index_count": 1536,
+     "textures": [
+      {
+       "role": "diffuse",
+       "format": "DXGI_FORMAT_BC7_UNORM_SRGB",
+       "dhash": "22f06854cc4c7000"
       }
      ]
     }

@@ -122,8 +122,10 @@ struct SimBone {
     sin_max: f64,
     p_bind_grav: Vec3,
     p_bind_lat: Vec3,
+    p_bind_back: Vec3,
     is_chest: bool,
     is_chest_root: bool,
+    is_back_hair: bool,
     translate_tip: bool,
     cap_cols: Vec<usize>,
     pair_rad: Vec<f64>,
@@ -212,19 +214,27 @@ pub fn simulate_springs(
 
     let frames = world.len();
     let capsules = if collide { &skeleton.colliders[..] } else { &[] };
-    let has_caps = !capsules.is_empty();
+    let extra_n = if collide && !skeleton.extra_world_capsules.is_empty() {
+        skeleton
+            .extra_world_capsules
+            .first()
+            .map(|v| v.len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let total_caps = capsules.len() + extra_n;
+    let has_caps = total_caps > 0;
 
-    let mut cap_bone_idx = Vec::with_capacity(capsules.len());
-    let mut cap_a = vec![vec![[0.0; 3]; capsules.len()]; frames];
-    let mut cap_b = vec![vec![[0.0; 3]; capsules.len()]; frames];
-    let mut bind_a = Vec::with_capacity(capsules.len());
-    let mut bind_b = Vec::with_capacity(capsules.len());
-    let mut cap_r = Vec::with_capacity(capsules.len());
+    let mut cap_a = vec![vec![[0.0; 3]; total_caps]; frames];
+    let mut cap_b = vec![vec![[0.0; 3]; total_caps]; frames];
+    let mut bind_a = Vec::with_capacity(total_caps);
+    let mut bind_b = Vec::with_capacity(total_caps);
+    let mut cap_r = Vec::with_capacity(total_caps);
 
-    if has_caps {
+    if !capsules.is_empty() {
         for (k, c) in capsules.iter().enumerate() {
             let bi = skeleton.index[&c.bone];
-            cap_bone_idx.push(bi);
             cap_r.push(c.radius);
             let bm = &skeleton.bind[bi];
             let bm_r = mat4_rot(bm);
@@ -240,6 +250,33 @@ pub fn simulate_springs(
             }
         }
     }
+    if extra_n > 0 {
+        let base_k = capsules.len();
+        for e_idx in 0..extra_n {
+            let r0 = skeleton.extra_world_capsules[0][e_idx].2;
+            cap_r.push(r0);
+            // Place bind-pose sentinel far away so initial rest clearance never shrinks cross-actor radius
+            bind_a.push([0.0, 0.0, 9999.0]);
+            bind_b.push([0.0, 0.0, 10050.0]);
+            for f in 0..frames {
+                let src_f = f.min(skeleton.extra_world_capsules.len() - 1);
+                let (ea, eb, _) = skeleton.extra_world_capsules[src_f][e_idx];
+                cap_a[f][base_k + e_idx] = ea;
+                cap_b[f][base_k + e_idx] = eb;
+            }
+        }
+    }
+
+    let neck_bind = skeleton
+        .index
+        .get("Bip001Neck")
+        .or_else(|| skeleton.index.get("Bip001Head"))
+        .map(|&i| mat4_trans(&skeleton.bind[i]));
+    let head_z = skeleton
+        .index
+        .get("Bip001Head")
+        .map(|&i| mat4_trans(&skeleton.bind[i])[2])
+        .unwrap_or(135.0);
 
     let mut setup_by_bone: HashMap<usize, SimBone> = HashMap::new();
     for &b in &bones {
@@ -293,20 +330,32 @@ pub fn simulate_springs(
             [1.0, 0.0, 0.0]
         };
 
+        let strength_scale = match kind {
+            "hair" => skeleton.hair_strength.clamp(0.0, 2.5),
+            "cloth" => skeleton.cloth_strength.clamp(0.0, 2.5),
+            _ => 1.0,
+        };
+        if !is_chest && strength_scale < 0.02 {
+            continue;
+        }
         let base_stiff =
             (params.stiffness * params.decay.powi(depth[&b] as i32)).max(params.min_stiffness);
         let stiffness = if is_chest_root {
             (base_stiff * 2.2).min(0.14)
-        } else {
+        } else if is_chest {
             base_stiff
+        } else {
+            (base_stiff / strength_scale.clamp(0.45, 1.85)).clamp(0.02, 0.92)
         };
         let stiff = 1.0 - (1.0 - stiffness).powf(per);
         let keep = (1.0 - params.drag).powf(per);
-        let grav = params.gravity * dt * dt;
+        let grav = params.gravity * strength_scale * dt * dt;
         let eff_max_angle = if is_chest_root {
             11.0
-        } else {
+        } else if is_chest {
             params.max_angle
+        } else {
+            (params.max_angle * strength_scale.clamp(0.15, 1.65)).clamp(5.0, 88.0)
         };
         let max_rad = eff_max_angle.to_radians();
         let cos_max = max_rad.cos();
@@ -314,6 +363,11 @@ pub fn simulate_springs(
         let p_bind_rot_t = mat3_transpose(&mat4_rot(&skeleton.bind[p]));
         let p_bind_grav = mat3_mul_vec3(&p_bind_rot_t, GRAVITY_DIR);
         let p_bind_lat = mat3_mul_vec3(&p_bind_rot_t, [1.0, 0.0, 0.0]);
+        let p_bind_back = mat3_mul_vec3(&p_bind_rot_t, [0.0, 1.0, 0.0]);
+        let is_back_hair = skeleton.keep_back_hair_behind
+            && kind == "hair"
+            && neck_bind
+                .is_some_and(|nb| b_pos[1] > nb[1] + 2.2 && b_pos[2] < head_z + 5.0);
 
         let mut cap_cols = Vec::new();
         let mut pair_rad = Vec::new();
@@ -332,7 +386,7 @@ pub fn simulate_springs(
                 root,
             );
             let mid = vec3_scale(vec3_add(root, tip), 0.5);
-            for k in 0..capsules.len() {
+            for k in 0..total_caps {
                 let thick = cap_r[k] + params.thickness;
                 let (d_tip, _) = segment_distance_point_to_capsule(tip, bind_a[k], bind_b[k]);
                 let (d_mid, _) = segment_distance_point_to_capsule(mid, bind_a[k], bind_b[k]);
@@ -364,8 +418,10 @@ pub fn simulate_springs(
                 sin_max,
                 p_bind_grav,
                 p_bind_lat,
+                p_bind_back,
                 is_chest,
                 is_chest_root,
+                is_back_hair,
                 translate_tip,
                 cap_cols,
                 pair_rad,
@@ -458,10 +514,10 @@ pub fn simulate_springs(
     };
 
     let mut state = vec![MAT4_IDENTITY; n_bones];
-    let mut seg_a_sub = vec![[0.0; 3]; capsules.len()];
-    let mut seg_b_sub = vec![[0.0; 3]; capsules.len()];
-    let mut ab_sub = vec![[0.0; 3]; capsules.len()];
-    let mut inv_ab2_sub = vec![0.0; capsules.len()];
+    let mut seg_a_sub = vec![[0.0; 3]; total_caps];
+    let mut seg_b_sub = vec![[0.0; 3]; total_caps];
+    let mut ab_sub = vec![[0.0; 3]; total_caps];
+    let mut inv_ab2_sub = vec![0.0; total_caps];
 
     for (sched_pos, (&f, &g)) in f_sched.iter().zip(prev_sched.iter()).enumerate() {
         for s_idx in 0..steps {
@@ -484,7 +540,7 @@ pub fn simulate_springs(
             }
 
             if has_caps {
-                for k in 0..capsules.len() {
+                for k in 0..total_caps {
                     let sa = vec3_add(vec3_scale(cap_a[g][k], 1.0 - t), vec3_scale(cap_a[f][k], t));
                     let sb = vec3_add(vec3_scale(cap_b[g][k], 1.0 - t), vec3_scale(cap_b[f][k], t));
                     let ab = vec3_sub(sb, sa);
@@ -532,6 +588,16 @@ pub fn simulate_springs(
                             (lat_c * 0.16).clamp(-max_lat, max_lat)
                         };
                         nxt = vec3_add(rest_tail, vec3_add(other, vec3_scale(lat_w, lat_clamped)));
+                    } else if sb.is_back_hair {
+                        // Keep long posterior hair behind the coronal neck/shoulder barrier so leaning
+                        // forward never drapes back hair over the shoulders onto the chest, while
+                        // front and side bangs remain unrestricted.
+                        let back_w = mat3_mul_vec3(&p_rot, sb.p_bind_back);
+                        let rel = vec3_sub(nxt, head);
+                        let back_c = vec3_dot(rel, back_w);
+                        if back_c < -1.2 {
+                            nxt = vec3_add(nxt, vec3_scale(back_w, -1.2 - back_c));
+                        }
                     }
 
                     if has_caps && !sb.cap_cols.is_empty() {

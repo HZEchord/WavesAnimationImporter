@@ -2044,10 +2044,15 @@ fn parse_material_instance_details(
     };
     let blend_mode = if bm_str.is_empty() {
         None
+    } else if bm_str.contains("TRANSLUCENT")
+        || bm_str.contains("ADDITIVE")
+        || bm_str.contains("ALPHACOMPOSITE")
+    {
+        Some(2)
+    } else if bm_str.contains("MASKED") || bm_str.contains("ALPHA") {
+        Some(1)
     } else {
-        Some(i32::from(
-            bm_str.contains("TRANSLUCENT") || bm_str.contains("MASKED") || bm_str.contains("ALPHA"),
-        ))
+        Some(0)
     };
 
     let parent = match props.get("Parent") {
@@ -3038,13 +3043,19 @@ pub fn ensure_character_morph_buffers(
     let Ok(sk) = parse_skeletal_mesh(&ua, &ue) else {
         return 0;
     };
+    let mesh_scale = bmap_val
+        .as_ref()
+        .and_then(|v| v.get("mesh_scale"))
+        .and_then(|v| v.as_f64())
+        .filter(|&s| (0.1..=5.0).contains(&s))
+        .unwrap_or(1.0) as f32;
     let active_secs: Vec<&ParsedSection> = sk
         .sections
         .iter()
         .filter(|s| !s.disabled && s.num_vertices > 0 && s.index_count > 0)
         .collect();
     let sum_nv: usize = active_secs.iter().map(|s| s.num_vertices).sum();
-    if sum_nv == total_verts {
+    if sum_nv == total_verts && (mesh_scale - 1.0).abs() <= 1e-4 {
         if let Ok(Some((idx_b, del_b, m_cnt))) =
             extract_uasset_morph_buffers(&ua, &ue, &active_secs, total_verts)
         {
@@ -3056,11 +3067,23 @@ pub fn ensure_character_morph_buffers(
 
     // Spatial 3D vertex transfer for WWMI appearance mods / FModel meshes whose clothing vertex
     // count differs from the base .pak SkeletalMesh while preserving face & eye geometry.
-    let Ok(src_pts) = extract_uasset_raw_morph_points(&ua, &ue, &sk.positions) else {
+    let Ok(mut src_pts) = extract_uasset_raw_morph_points(&ua, &ue, &sk.positions) else {
         return 0;
     };
     if src_pts.is_empty() {
         return 0;
+    }
+    if (mesh_scale - 1.0).abs() > 1e-4 {
+        for (sp, chs) in &mut src_pts {
+            sp[0] *= mesh_scale;
+            sp[1] *= mesh_scale;
+            sp[2] *= mesh_scale;
+            for d in chs {
+                d[0] *= mesh_scale;
+                d[1] *= mesh_scale;
+                d[2] *= mesh_scale;
+            }
+        }
     }
     let Ok(pos_raw) = fs::read(&pos_file) else {
         return 0;
@@ -3102,7 +3125,8 @@ pub fn ensure_character_morph_buffers(
     }
 
     const INV_CELL: f32 = 2.0; // 0.5 cm voxel grid
-    const MAX_DIST_SQ: f32 = 0.35 * 0.35; // 3.5 mm max match radius
+    let max_dist = 0.35 * mesh_scale.max(0.5);
+    let max_dist_sq: f32 = max_dist * max_dist;
     let cell_of = |p: [f32; 3]| -> (i32, i32, i32) {
         (
             (p[0] * INV_CELL).floor() as i32,
@@ -3128,7 +3152,7 @@ pub fn ensure_character_morph_buffers(
         ];
         let (cx, cy, cz) = cell_of(p);
         let mut best_i: Option<usize> = None;
-        let mut best_d2 = MAX_DIST_SQ;
+        let mut best_d2 = max_dist_sq;
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for dz in -1..=1 {
@@ -3315,6 +3339,12 @@ fn load_material_chain(
         if is_empty_material_ref(&parent) {
             is_empty = merged.is_empty();
             break;
+        }
+        if blend_mode.is_none() {
+            let p_low = parent.name.to_ascii_lowercase();
+            if p_low.contains("translucent") || p_low.contains("glass") {
+                blend_mode = Some(2);
+            }
         }
         let next = if !parent.package.is_empty()
             && store.has_file(&format!("{}.uasset", parent.package))
@@ -3638,7 +3668,7 @@ pub fn import_character_from_store(
         for (role, tvfs) in tex_vfs_map {
             let srgb = matches!(role.as_str(), "diffuse" | "outline_diffuse" | "skin");
             let force_opaque =
-                blend_mode == 1 && matches!(role.as_str(), "diffuse" | "outline_diffuse");
+                blend_mode >= 1 && matches!(role.as_str(), "diffuse" | "outline_diffuse");
             let cache_key = (tvfs.to_ascii_lowercase(), srgb, force_opaque);
             if !converted_textures.contains_key(&cache_key) {
                 let tstem = Path::new(&tvfs)
@@ -3675,6 +3705,7 @@ pub fn import_character_from_store(
             auto_kind: None,
             material: mat_info.name,
             blend_mode: Some(blend_mode),
+            opacity: if kind == "alpha" { Some(0.42) } else { None },
             first_index: index_offset,
             index_count: ic,
             vertex_count: nv,

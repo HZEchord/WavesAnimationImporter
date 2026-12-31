@@ -161,11 +161,10 @@ pub fn resolve_role_codename(raw_key: &str, model_code: &str) -> (String, String
 /// Alpha values near 255 (1.0) trigger self-illumination / emissive bloom in body/cloth shaders.
 pub const WUWA_OPAQUE_ALPHA: u8 = 102;
 
-/// Makes a `blend_mode == 1` diffuse texture opaque without triggering fullbright emissive glow:
-/// - For `BLEND_Translucent` textures (where >50% of visible texels have alpha > 140), clamps all
-///   texels to `WUWA_OPAQUE_ALPHA` (102) so sheer cloth renders lit & opaque instead of glowing.
-/// - For `BLEND_Masked` textures (where normal lit texels already sit around ~92..102 and only
-///   small highlights use 255 for glowing gems/marks), raises only `< 102` cutout texels to `102`.
+/// Normalizes diffuse alpha for Wuthering Waves' opaque character pixel shaders (where alpha ~102
+/// is neutral lit shading, 0 is matte, and 255 triggers fullbright self-illumination bloom):
+/// - For `BLEND_Translucent` or Photoshop-flattened `alpha=255` exports, clamps texels `> 102`
+///   down to `WUWA_OPAQUE_ALPHA` (102) while leaving native `0..=102` matte contrast untouched.
 pub fn make_wuwa_opaque_alpha(rgba: &mut [u8]) {
     let mut nz = 0usize;
     let mut high = 0usize;
@@ -179,11 +178,47 @@ pub fn make_wuwa_opaque_alpha(rgba: &mut [u8]) {
         }
     }
     let translucent_encoding = nz > 0 && high * 2 > nz;
-    for px in rgba.chunks_exact_mut(4) {
-        if translucent_encoding || px[3] < WUWA_OPAQUE_ALPHA {
-            px[3] = WUWA_OPAQUE_ALPHA;
+    if translucent_encoding {
+        for px in rgba.chunks_exact_mut(4) {
+            if px[3] > WUWA_OPAQUE_ALPHA {
+                px[3] = WUWA_OPAQUE_ALPHA;
+            }
         }
     }
+}
+
+/// True when a diffuse texture stores opacity (`BLEND_Translucent`) or unnormalized `alpha=255`
+/// across almost all visible texels (common when mod authors re-save RGB PNGs in image editors)
+/// instead of Wuthering Waves' native `0..102` shading alpha, which would otherwise glow fullbright.
+pub fn needs_wuwa_alpha_clamp(rgba: &[u8], blends: bool) -> bool {
+    let mut nz = 0usize;
+    let mut high140 = 0usize;
+    let mut full245 = 0usize;
+    let mut mid_native = 0usize;
+    let step = ((rgba.len() / 4) / 16_384).max(1);
+    for px in rgba.chunks_exact(4).step_by(step) {
+        let a = px[3];
+        if a > 16 {
+            nz += 1;
+            if a > 140 {
+                high140 += 1;
+            }
+            if a >= 245 {
+                full245 += 1;
+            }
+            if (70..=135).contains(&a) {
+                mid_native += 1;
+            }
+        }
+    }
+    if nz == 0 {
+        return false;
+    }
+    if blends && high140 * 2 > nz {
+        return true;
+    }
+    // Unnormalized 255-alpha export on an opaque body/cloth/hair texture: >=75% at ~255 and <10% at ~102.
+    full245 * 4 >= nz * 3 && mid_native * 10 < nz
 }
 
 /// True for dedicated UE4 shell/fin fur-card materials (e.g. `MI_R2T1DaniyaMd10011Fur`) that rely
@@ -210,7 +245,13 @@ pub fn classify_primitive(mat_name: &str, blend_mode: i32) -> &'static str {
         "hair"
     } else if low.contains("face") {
         "face"
-    } else if low.contains("alpha") || blend_mode == 1 {
+    } else if low.contains("alpha")
+        || low.contains("translucent")
+        || low.contains("transparent")
+        || low.contains("fx0")
+        || low.contains("透明")
+        || blend_mode >= 2
+    {
         "alpha"
     } else if low.contains("down") {
         "down"
@@ -1482,7 +1523,29 @@ fn parse_mi_json(mi_path: &Path) -> (i32, HashMap<String, String>) {
     if let Some(arr) = val.as_array() {
         val = arr.first().cloned().unwrap_or(serde_json::Value::Null);
     }
-    let blend_mode = val.get("BlendMode").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+    let parse_bm_str = |s: &str| -> i32 {
+        let up = s.to_ascii_uppercase();
+        if up.contains("TRANSLUCENT") || up.contains("ADDITIVE") || up.contains("ALPHACOMPOSITE") {
+            2
+        } else if up.contains("MASKED") || up.contains("ALPHA") {
+            1
+        } else {
+            0
+        }
+    };
+    let blend_mode = val
+        .get("BlendMode")
+        .and_then(|v| {
+            v.as_i64()
+                .map(|n| n as i32)
+                .or_else(|| v.as_str().map(parse_bm_str))
+        })
+        .or_else(|| {
+            val.pointer("/Properties/BasePropertyOverrides/BlendMode")
+                .or_else(|| val.pointer("/Properties/BlendMode"))
+                .and_then(|v| v.as_str().map(parse_bm_str))
+        })
+        .unwrap_or(0);
     let mut textures = HashMap::new();
     let extract_obj_name = |oname: &str| -> String {
         if let Some(rest) = oname.split('\'').nth(1) {
@@ -1864,7 +1927,7 @@ pub fn import_fmodel_glb(
             let srgb = matches!(role.as_str(), "diffuse" | "outline_diffuse" | "skin");
             let is_normal = role == "normal";
             let force_opaque =
-                blend_mode == 1 && matches!(role.as_str(), "diffuse" | "outline_diffuse");
+                blend_mode >= 1 && matches!(role.as_str(), "diffuse" | "outline_diffuse");
             let cache_key = (
                 png_path.to_string_lossy().into_owned(),
                 srgb,
@@ -1901,6 +1964,7 @@ pub fn import_fmodel_glb(
             auto_kind: None,
             material: mat_name,
             blend_mode: Some(blend_mode),
+            opacity: if kind == "alpha" { Some(0.42) } else { None },
             first_index: index_offset,
             index_count: icount,
             vertex_count: vcount,

@@ -518,8 +518,83 @@ pub fn game_root_of(picked: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+fn decode_b64_bytes(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\r' | b'\n' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Extracts custom installDirPath entries from Kuro Games Launcher 3.2+ `kr_game_cache/kr_game_temp.bin`.
+fn kuro_launcher_cached_paths(launcher_dir: &Path) -> Vec<PathBuf> {
+    let bin_path = launcher_dir.join("kr_game_cache").join("kr_game_temp.bin");
+    let Ok(raw_b64) = fs::read_to_string(&bin_path) else {
+        return Vec::new();
+    };
+    let Some(bytes) = decode_b64_bytes(raw_b64.trim()) else {
+        return Vec::new();
+    };
+    let Some(&first) = bytes.first() else {
+        return Vec::new();
+    };
+    let xor_key = first ^ b'{';
+    let decoded: Vec<u8> = bytes.into_iter().map(|b| b ^ xor_key).collect();
+    let Ok(outer) = serde_json::from_slice::<serde_json::Value>(&decoded) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(res_str) = outer.get("resources").and_then(|v| v.as_str()) {
+        if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(res_str) {
+            for item in arr {
+                if let Some(p) = item.get("installDirPath").and_then(|v| v.as_str()) {
+                    if !p.is_empty() {
+                        out.push(PathBuf::from(p));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn find_game(extra: &[PathBuf], xxmi_hint: Option<&Path>) -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = extra.to_vec();
+    let resolve_exe_root = |c: &Path| -> Option<PathBuf> {
+        if c.join(GAME_EXE_REL).is_file() {
+            return Some(c.to_path_buf());
+        }
+        let nested = c.join("Wuthering Waves Game");
+        if nested.join(GAME_EXE_REL).is_file() {
+            return Some(nested);
+        }
+        None
+    };
+
+    // Respect explicit user-configured paths first.
+    for c in extra {
+        if let Some(hit) = resolve_exe_root(c) {
+            return Some(hit);
+        }
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(hint) = xxmi_hint {
         let mut cur_opt = Some(hint);
         while let Some(cur) = cur_opt {
@@ -554,12 +629,12 @@ pub fn find_game(extra: &[PathBuf], xxmi_hint: Option<&Path>) -> Option<PathBuf>
             if vdf.is_file() {
                 if let Ok(txt) = fs::read_to_string(&vdf) {
                     for lib in steam_libraries(&txt) {
-                        candidates.push(
-                            lib.join("steamapps")
-                                .join("common")
-                                .join("Wuthering Waves")
-                                .join("Wuthering Waves Game"),
-                        );
+                        let wuwa_outer = lib
+                            .join("steamapps")
+                            .join("common")
+                            .join("Wuthering Waves");
+                        candidates.extend(kuro_launcher_cached_paths(&wuwa_outer));
+                        candidates.push(wuwa_outer.join("Wuthering Waves Game"));
                     }
                 }
             }
@@ -601,16 +676,30 @@ pub fn find_game(extra: &[PathBuf], xxmi_hint: Option<&Path>) -> Option<PathBuf>
         );
     }
 
-    for c in candidates {
-        if c.join(GAME_EXE_REL).is_file() {
-            return Some(c);
+    // When multiple installations exist (e.g. an older leftover copy and a freshly updated 4.0 copy),
+    // prefer the one with the newest Client-Win64-Shipping.exe binary timestamp.
+    let mut best: Option<(std::time::SystemTime, usize, PathBuf)> = None;
+    let mut seen = HashSet::new();
+    for (idx, c) in candidates.into_iter().enumerate() {
+        let Some(hit) = resolve_exe_root(&c) else {
+            continue;
+        };
+        let key = hit.to_string_lossy().to_ascii_lowercase();
+        if !seen.insert(key) {
+            continue;
         }
-        let nested = c.join("Wuthering Waves Game");
-        if nested.join(GAME_EXE_REL).is_file() {
-            return Some(nested);
+        let mtime = fs::metadata(hit.join(GAME_EXE_REL))
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let replace = match &best {
+            None => true,
+            Some((best_t, best_idx, _)) => mtime > *best_t || (mtime == *best_t && idx < *best_idx),
+        };
+        if replace {
+            best = Some((mtime, idx, hit));
         }
     }
-    None
+    best.map(|(_, _, p)| p)
 }
 
 pub fn app_root_dir() -> PathBuf {

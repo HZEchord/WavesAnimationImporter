@@ -1,5 +1,5 @@
 use crate::bake::{
-    compact_skin_and_clip, copy_blend, copy_texcoords, copy_vertex_colors, fmt_fps, morph_weights_bytes, pack_section, route_primitives_to_host,
+    compact_skin_and_clip, copy_blend, copy_texcoords, copy_vertex_colors, effective_section_opacity, fmt_fps, morph_weights_bytes, pack_section, route_primitives_to_host,
     section_layout, write_atomic, HostProfile, LayoutEntry, PoseEntry, MOD_NAME,
 };
 use crate::embedded;
@@ -616,6 +616,23 @@ pub(crate) fn add_partners_ext(
         let mut layouts: HashMap<usize, Vec<LayoutEntry>> = HashMap::new();
         for &p in &prims {
             layouts.insert(p.section, section_layout(sk, p)?);
+            if let Some(op) = effective_section_opacity(p) {
+                let op_s = fmt_fps(op as f64);
+                decl.push(format!(
+                    "[CustomShader_WaiAlpha_P{n}_Sec{pid}]\n\
+blend = ADD BLEND_FACTOR INV_BLEND_FACTOR\n\
+blend_factor[0] = {op_s}\n\
+blend_factor[1] = {op_s}\n\
+blend_factor[2] = {op_s}\n\
+blend_factor[3] = 1\n\
+depth_write_mask = ZERO\n\
+depth_stencil_state_merge = true\n\
+drawindexed = {}, {}, 0\n\n",
+                    p.index_count,
+                    p.first_index,
+                    pid = p.section
+                ));
+            }
         }
 
         let (r0, f0, u0, y0) = if alternate {
@@ -807,10 +824,15 @@ vb6 = null
             pname = partner.name
         ));
 
-        if attached_partner == Some(n) && !alternate {
-            let mut host_track_lines = vec![
-                format!("    if $pose_actor == 0 && $spawn_enabled == 1 && $p{n}_on == 1"),
-            ];
+        if !alternate && attached_partner.is_some() {
+            let is_primary_att = attached_partner == Some(n);
+            let guard = if is_primary_att {
+                format!("    if $pose_actor == 0 && $spawn_enabled == 1 && $p{n}_on == 1")
+            } else {
+                let att = attached_partner.unwrap();
+                format!("    if $pose_actor == 0 && $spawn_enabled == 1 && $p{att}_on == 0 && $p{n}_on == 1 && w3 < 5000")
+            };
+            let mut host_track_lines = vec![guard];
             if partner.mode == PartnerMode::Spawn {
                 host_track_lines.push(format!("        if $spawn_sel == 0 || $spawn_sel == {n}"));
                 host_track_lines.push(format!("            x3 = 0 - ($p{n}_right + $spawn_nudge_right)"));
@@ -918,10 +940,14 @@ vb6 = null
                 }
                 block.push(format!("    $pose_actor = {n}"));
                 block.push("    run = CommandList_ApplyBodyPose".to_string());
-                block.push(format!(
-                    "    drawindexed = {}, {}, 0",
-                    p.index_count, p.first_index
-                ));
+                if effective_section_opacity(p).is_some() {
+                    block.push(format!("    run = CustomShader_WaiAlpha_P{n}_Sec{pid}"));
+                } else {
+                    block.push(format!(
+                        "    drawindexed = {}, {}, 0",
+                        p.index_count, p.first_index
+                    ));
+                }
                 block.push("    run = CommandList_RestoreBodyCBs".to_string());
                 block.push("    $pose_actor = 0".to_string());
             }

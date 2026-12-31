@@ -34,6 +34,8 @@ pub struct SectionDef {
     pub material: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blend_mode: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
     pub first_index: usize,
     pub index_count: usize,
     #[serde(default)]
@@ -122,6 +124,10 @@ pub struct Skeleton {
     pub colliders: Vec<ColliderDef>,
     pub spring_exclude: HashSet<String>,
     pub anchor_slots: HashMap<usize, usize>,
+    pub hair_strength: f64,
+    pub cloth_strength: f64,
+    pub keep_back_hair_behind: bool,
+    pub extra_world_capsules: Vec<Vec<([f64; 3], [f64; 3], f64)>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -312,6 +318,10 @@ impl Skeleton {
             colliders: Vec::new(),
             spring_exclude: HashSet::new(),
             anchor_slots: HashMap::new(),
+            hair_strength: 1.0,
+            cloth_strength: 1.0,
+            keep_back_hair_behind: true,
+            extra_world_capsules: Vec::new(),
         };
 
         if !sk.custom_mesh {
@@ -511,6 +521,7 @@ impl Skeleton {
             self.apply_bone_rot_offsets(&mut local, off);
         }
         apply_twist_bones(self, &mut local, &keyed);
+        apply_corrective_knee_bones(self, &mut local, &keyed);
         local
     }
 
@@ -590,22 +601,43 @@ const TWIST_RULES: &[TwistRule] = &[
     },
 ];
 
+fn find_bone_flexible(skeleton: &Skeleton, name: &str) -> Option<usize> {
+    if let Some(&idx) = skeleton.index.get(name) {
+        return Some(idx);
+    }
+    let norm: String = name
+        .chars()
+        .filter(|c| *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect();
+    skeleton.names.iter().position(|cand| {
+        cand.chars()
+            .filter(|c| *c != '_')
+            .flat_map(char::to_lowercase)
+            .eq(norm.chars())
+    })
+}
+
 fn apply_twist_bones(skeleton: &Skeleton, local: &mut [Vec<Mat4>], keyed: &HashSet<&str>) {
     let frames = local.len();
     for rule in TWIST_RULES {
         for side in ["L", "R"] {
             let driver = rule.driver.replace("{s}", side);
             let other = rule.other.replace("{s}", side);
-            let (&Some(&d), &Some(&o)) =
-                (&skeleton.index.get(&driver), &skeleton.index.get(&other))
-            else {
+            let (Some(d), Some(o)) = (
+                find_bone_flexible(skeleton, &driver),
+                find_bone_flexible(skeleton, &other),
+            ) else {
                 continue;
             };
-            let chain: Vec<(String, f64)> = rule
+            let chain: Vec<(usize, f64)> = rule
                 .chain
                 .iter()
-                .map(|(tpl, frac)| (tpl.replace("{s}", side), *frac))
-                .filter(|(n, _)| skeleton.index.contains_key(n) && !keyed.contains(n.as_str()))
+                .filter_map(|(tpl, frac)| {
+                    let wanted = tpl.replace("{s}", side);
+                    let idx = find_bone_flexible(skeleton, &wanted)?;
+                    (!keyed.contains(skeleton.names[idx].as_str())).then_some((idx, *frac))
+                })
                 .collect();
             if chain.is_empty() {
                 continue;
@@ -645,14 +677,30 @@ fn apply_twist_bones(skeleton: &Skeleton, local: &mut [Vec<Mat4>], keyed: &HashS
             let mut applied: HashMap<usize, Vec<f64>> = HashMap::new();
             applied.insert(segment, vec![0.0; frames]);
 
-            for (name, fraction) in chain {
-                let j = skeleton.index[&name];
+            for (j, fraction) in chain {
                 let parent = skeleton.parents[j];
                 if parent < 0 {
                     continue;
                 }
                 let p_idx = parent as usize;
-                let Some(parent_applied) = applied.get(&p_idx).cloned() else {
+                let mut cur_p = p_idx;
+                let parent_applied = loop {
+                    if let Some(pa) = applied.get(&cur_p) {
+                        break Some(pa.clone());
+                    }
+                    let gp = skeleton.parents[cur_p];
+                    if gp < 0 {
+                        break None;
+                    }
+                    // Walk through unkeyed zero-offset sub-pivots (e.g. Bip001_L_Calf -> Bip001LCalf)
+                    if keyed.contains(skeleton.names[cur_p].as_str())
+                        || crate::math::vec3_norm(mat4_trans(&skeleton.local_bind[cur_p])) > 0.5
+                    {
+                        break None;
+                    }
+                    cur_p = gp as usize;
+                };
+                let Some(parent_applied) = parent_applied else {
                     continue;
                 };
                 let p_bind_rot_t = mat3_transpose(&mat4_rot(&skeleton.bind[p_idx]));
@@ -670,6 +718,84 @@ fn apply_twist_bones(skeleton: &Skeleton, local: &mut [Vec<Mat4>], keyed: &HashS
                     local[f][j] = mat4_from_rt(&final_r, trans);
                 }
                 applied.insert(j, want);
+            }
+        }
+    }
+}
+
+/// Drive Wuthering Waves UE4 corrective knee helper bones (`Bip001_{L,R}_Knee_{F,B}`) at half
+/// the calf flexion angle so deep 90°–130° knee bends preserve patella roundness and avoid
+/// LBS inward collapse.
+fn apply_corrective_knee_bones(
+    skeleton: &Skeleton,
+    local: &mut [Vec<Mat4>],
+    keyed: &HashSet<&str>,
+) {
+    let frames = local.len();
+    for side in ["L", "R"] {
+        let Some(thigh_i) = find_bone_flexible(skeleton, &format!("Bip001{side}Thigh")) else {
+            continue;
+        };
+        let Some(calf_i) = find_bone_flexible(skeleton, &format!("Bip001{side}Calf")) else {
+            continue;
+        };
+        let helpers: Vec<usize> = [
+            format!("Bip001_{side}_Knee_F"),
+            format!("Bip001_{side}_Knee_B"),
+        ]
+        .into_iter()
+        .filter_map(|n| find_bone_flexible(skeleton, &n))
+        .filter(|&idx| !keyed.contains(skeleton.names[idx].as_str()))
+        .collect();
+        if helpers.is_empty() {
+            continue;
+        }
+
+        let lc0 = mat4_rot(&skeleton.local_bind[calf_i]);
+        let lc0_t = mat3_transpose(&lc0);
+
+        for kj in helpers {
+            let p = skeleton.parents[kj];
+            if p < 0 {
+                continue;
+            }
+            let p_idx = p as usize;
+            let lb_k = mat4_rot(&skeleton.local_bind[kj]);
+            // Walk through zero-offset intermediate parent if needed (e.g. Bip001_L_Calf -> Bip001LCalf)
+            let is_calf_child = p_idx == calf_i
+                || (skeleton.parents[p_idx] == calf_i as i32
+                    && !keyed.contains(skeleton.names[p_idx].as_str()));
+            let is_thigh_child = p_idx == thigh_i;
+            if !is_calf_child && !is_thigh_child {
+                continue;
+            }
+
+            for f in 0..frames {
+                let lc = mat4_rot(&local[f][calf_i]);
+                let r_rel = if is_calf_child {
+                    // Counter-rotate halfway from current Calf back toward bind Calf (Thigh space)
+                    mat3_mul(&mat3_transpose(&lc), &lc0)
+                } else {
+                    // Rotate halfway from bind Calf toward current Calf in Thigh space
+                    let rel_c = mat3_mul(&lc0_t, &lc);
+                    mat3_mul(&lc0, &mat3_mul(&rel_c, &lc0_t))
+                };
+                let mut q = mat3_to_quat(&r_rel);
+                if q[3] < 0.0 {
+                    q = [-q[0], -q[1], -q[2], -q[3]];
+                }
+                // Exact half-angle quaternion: normalize(q + identity)
+                let qw = q[3] + 1.0;
+                let qn = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + qw * qw).sqrt();
+                let q_half = if qn > 1e-9 {
+                    [q[0] / qn, q[1] / qn, q[2] / qn, qw / qn]
+                } else {
+                    [0.0, 0.0, 0.0, 1.0]
+                };
+                let r_half = quat_to_mat3(q_half);
+                let final_r = mat3_mul(&r_half, &lb_k);
+                let trans = mat4_trans(&local[f][kj]);
+                local[f][kj] = mat4_from_rt(&final_r, trans);
             }
         }
     }
