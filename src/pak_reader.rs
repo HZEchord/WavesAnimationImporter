@@ -9,7 +9,7 @@ use crate::fmodel_char::{
     DXGI_BC7_UNORM_SRGB, MAX_TEXTURE_SIZE,
 };
 use crate::math::{mat4_mul, MAT4_IDENTITY};
-use crate::skeleton::{BoneJson, SectionDef};
+use crate::skeleton::{alias_face_mask_textures, BoneJson, SectionDef};
 use anyhow::{anyhow, bail, Context, Result};
 use bcn_decode::{decode_rgba8_to_vec, Format as BcnFormat};
 use flate2::read::ZlibDecoder;
@@ -3691,6 +3691,7 @@ pub fn import_character_from_store(
             }
             role_dds.insert(role, dds);
         }
+        alias_face_mask_textures(kind, &mut role_dds);
         sections_meta.push(SectionDef {
             section: sections_meta.len(),
             kind: kind.to_string(),

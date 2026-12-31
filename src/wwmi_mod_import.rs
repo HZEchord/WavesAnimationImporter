@@ -652,6 +652,13 @@ fn classify_dds_probe(
     "diffuse"
 }
 
+/// A face mask that is also named for other parts, and does not look like the base face mask,
+/// is a leftover shared picture. Face_ID and Face_FTM edits stay close to the base picture.
+fn shared_face_mask_is_unrelated(distance: f32, comps: Option<&[i32]>, face_comp: i32) -> bool {
+    const FACE_MASK_EDIT_LIMIT: f32 = 8.0;
+    distance > FACE_MASK_EDIT_LIMIT && comps.is_some_and(|list| list.iter().any(|&c| c != face_comp))
+}
+
 fn dds_component_indices(stem: &str) -> Option<Vec<i32>> {
     let re = Regex::new(r"(?i)(?:components?|part|(?:^|[\s_\-])c=)[\s_\-]*(\d+(?:[_\-]+\d+)*)").unwrap();
     let caps = re.captures(stem)?;
@@ -5283,6 +5290,78 @@ pub fn import_wwmi_mod(
             }
         }
 
+        // Elimination can park a shared body or effect mask on the face. Keep a face-only edit,
+        // and fall back to the base Face_ID or Face_FTM when the shared picture is unrelated.
+        if kind == "face" {
+            if let (Some(face_comp), Some(bs)) = (this_comp, base_sec.as_ref()) {
+                let base_mask = bs
+                    .get("textures")
+                    .and_then(|v| v.as_object())
+                    .and_then(|tmap| {
+                        ["type_mask", "id_mask"].into_iter().find_map(|role| {
+                            tmap.get(role).and_then(|v| v.as_str()).map(|name| (role, name))
+                        })
+                    });
+                if let Some((_, base_name)) = base_mask {
+                    let base_path = base_mesh_tex_dir.join(base_name);
+                    if base_path.is_file() {
+                        let base_thumb = decoded_rgba_cache
+                            .entry(base_path.clone())
+                            .or_insert_with(|| {
+                                decode_dds_rgba8(&base_path).map(|d| (d.width, d.height, d.rgba))
+                            })
+                            .clone()
+                            .and_then(|(w, h, rgba)| Thumb::new(&rgba, w as usize, h as usize));
+                        if let Some(base_thumb) = base_thumb {
+                            for role in ["type_mask", "id_mask"] {
+                                let Some(cur_name) = role_dds.get(role).cloned() else {
+                                    continue;
+                                };
+                                if cur_name == base_name {
+                                    continue;
+                                }
+                                let cur_src = copied_dds
+                                    .borrow()
+                                    .iter()
+                                    .find_map(|(src, dst)| (dst == &cur_name).then(|| src.clone()))
+                                    .unwrap_or_else(|| tex_dir.join(&cur_name));
+                                let comps = dds_component_indices(
+                                    cur_src.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+                                );
+                                let cur_thumb = decoded_rgba_cache
+                                    .entry(cur_src.clone())
+                                    .or_insert_with(|| {
+                                        decode_dds_rgba8(&cur_src).map(|d| (d.width, d.height, d.rgba))
+                                    })
+                                    .clone()
+                                    .and_then(|(w, h, rgba)| {
+                                        Thumb::new(&rgba, w as usize, h as usize)
+                                    });
+                                let Some(cur_thumb) = cur_thumb else {
+                                    continue;
+                                };
+                                let distance = cur_thumb.distance(&base_thumb);
+                                if shared_face_mask_is_unrelated(
+                                    distance,
+                                    comps.as_deref(),
+                                    face_comp,
+                                ) {
+                                    let staged = stage_dds(&base_path)?;
+                                    crate::diag::info(
+                                        "WWMI_MOD",
+                                        &format!(
+                                            "part {face_comp} {role}: {cur_name} -> {staged} (unrelated shared face mask, distance {distance:.1})"
+                                        ),
+                                    );
+                                    role_dds.insert(role.to_string(), staged);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Determine genuine translucency (`opacity`) from `[CustomShader*]` blend state or
         // UV-sampled coverage alpha. Native WuWa shading alpha (~102) is not coverage.
         let base_mat_low = base_sec
@@ -5371,11 +5450,7 @@ pub fn import_wwmi_mod(
         }
 
         // Faces have either an _ID or an _FTM texture, both for the same slot of the material.
-        if kind == "face" && !role_dds.contains_key("type_mask") {
-            if let Some(id) = role_dds.get("id_mask").cloned() {
-                role_dds.insert("type_mask".to_string(), id);
-            }
-        }
+        crate::skeleton::alias_face_mask_textures(kind, &mut role_dds);
 
         let blend_mode = if section_opacity.is_some() {
             2
@@ -6405,6 +6480,23 @@ fn repair_imported_rig_weights(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_unrelated_picture_does_not_stay_on_the_face_mask() {
+        assert!(shared_face_mask_is_unrelated(
+            79.6,
+            Some(&[0, 2, 3, 4, 8]),
+            2
+        ));
+        assert!(shared_face_mask_is_unrelated(
+            165.0,
+            Some(&[0, 1, 2, 3, 4, 5, 6]),
+            2
+        ));
+        assert!(!shared_face_mask_is_unrelated(0.33, Some(&[2]), 2));
+        assert!(!shared_face_mask_is_unrelated(12.0, Some(&[2]), 2));
+        assert!(!shared_face_mask_is_unrelated(4.0, Some(&[0, 2, 3]), 2));
+    }
 
     #[test]
     fn parses_modern_wwmi_ini_conditions_and_dds_component_indices() {
