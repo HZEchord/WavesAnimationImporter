@@ -1252,6 +1252,251 @@ pub struct VgMerge {
     pub vg_count: usize,
 }
 
+/// Variables that `[Present]` recomputes from the runtime clock, such as a frame index.
+/// Those values are not outfit switches: the game overwrites them every frame.
+fn present_clock_vars_from_ini(text: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let re_time = Regex::new(r"(?i)\btime\b").unwrap();
+    let re_var = Regex::new(r"\$[A-Za-z0-9_]+").unwrap();
+    let mut in_present = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            in_present = line[1..line.len() - 1].trim().eq_ignore_ascii_case("present");
+            continue;
+        }
+        if !in_present || line.starts_with(';') || !re_time.is_match(line) {
+            continue;
+        }
+        let Some((lhs, rhs)) = line.split_once('=') else {
+            continue;
+        };
+        let lhs = lhs
+            .trim()
+            .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+            .trim()
+            .to_ascii_lowercase();
+        if lhs.starts_with('$') {
+            out.insert(lhs);
+        }
+        for m in re_var.find_iter(rhs) {
+            out.insert(m.as_str().to_ascii_lowercase());
+        }
+    }
+    out
+}
+
+fn clock_vars_from_sections(sections_raw: &[(PathBuf, String, Vec<String>)]) -> HashSet<String> {
+    let mut text = String::new();
+    for (_, name, lines) in sections_raw {
+        if name.eq_ignore_ascii_case("present") {
+            text.push_str("[Present]\n");
+            for ln in lines {
+                text.push_str(ln);
+                text.push('\n');
+            }
+        }
+    }
+    present_clock_vars_from_ini(&text)
+}
+
+fn condition_mentions_clock(expr: &str, clock_vars: &HashSet<String>) -> bool {
+    let low = expr.to_ascii_lowercase();
+    clock_vars.iter().any(|v| low.contains(v))
+}
+
+/// `drawindexed` calls written in one override, including branches the current switches skip
+/// and command lists those branches run.
+fn scan_section_draw_calls(
+    section_name: &str,
+    lines: &[String],
+    re_draw_comment: &Regex,
+    clock_vars: &HashSet<String>,
+    section_map: &HashMap<String, Vec<String>>,
+    visiting: &mut HashSet<String>,
+    parent_clock: bool,
+    depth: usize,
+) -> Vec<(WwmiDrawCall, bool)> {
+    let mut match_first_index = -1i64;
+    let mut mesh_label = String::new();
+    let mut cond_clock: Vec<bool> = Vec::new();
+    let mut out = Vec::new();
+    if depth > 16 {
+        return out;
+    }
+    for ln in lines {
+        let low = ln.to_ascii_lowercase();
+        if ln.starts_with(';') {
+            if let Some(caps) = re_draw_comment.captures(ln) {
+                mesh_label = caps[1].trim().to_string();
+            }
+            continue;
+        }
+        if low.starts_with("if ") {
+            cond_clock.push(condition_mentions_clock(&ln[3..], clock_vars));
+            continue;
+        }
+        if low.starts_with("elif ") || low.starts_with("else if ") {
+            let expr = if low.starts_with("elif ") { &ln[5..] } else { &ln[8..] };
+            if let Some(last) = cond_clock.last_mut() {
+                *last = condition_mentions_clock(expr, clock_vars);
+            }
+            continue;
+        }
+        if low == "else" {
+            if let Some(last) = cond_clock.last_mut() {
+                *last = false;
+            }
+            continue;
+        }
+        if low == "endif" {
+            cond_clock.pop();
+            continue;
+        }
+        let Some((k, v)) = ln.split_once('=') else {
+            continue;
+        };
+        let kl = k.trim().to_ascii_lowercase();
+        if kl == "match_first_index" {
+            if let Ok(mfi) = v.trim().parse::<i64>() {
+                match_first_index = mfi;
+            }
+            continue;
+        }
+        if kl == "run" {
+            let target = v.trim().to_ascii_lowercase();
+            if visiting.insert(target.clone()) {
+                if let Some(sub_lines) = section_map.get(&target) {
+                    out.extend(scan_section_draw_calls(
+                        section_name,
+                        sub_lines,
+                        re_draw_comment,
+                        clock_vars,
+                        section_map,
+                        visiting,
+                        parent_clock || cond_clock.iter().any(|&c| c),
+                        depth + 1,
+                    ));
+                }
+                visiting.remove(&target);
+            }
+            continue;
+        }
+        if kl != "drawindexed" {
+            continue;
+        }
+        let parts: Vec<&str> = v.split(',').map(|p| p.trim()).collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let (Ok(index_count), Ok(first_index), Ok(base_vertex)) = (
+            parts[0].parse::<usize>(),
+            parts[1].parse::<usize>(),
+            parts[2].parse::<usize>(),
+        ) else {
+            continue;
+        };
+        if index_count == 0 {
+            continue;
+        }
+        out.push((
+            WwmiDrawCall {
+                index_count,
+                first_index,
+                base_vertex,
+                match_first_index,
+                mesh_label: if mesh_label.is_empty() {
+                    section_name.to_string()
+                } else {
+                    mesh_label.clone()
+                },
+                section_name: section_name.to_string(),
+                blend_remap_id: None,
+                custom_mesh_scale: 1.0,
+                opacity: None,
+                textures: BTreeMap::new(),
+            },
+            parent_clock || cond_clock.iter().any(|&c| c),
+        ));
+        mesh_label.clear();
+    }
+    out
+}
+
+/// Vertex-animation mods often draw a 3-index placeholder while `$animation` is 0, then the
+/// real mesh on later frames. If a part only kept those placeholders, take its first real draw.
+fn restore_placeholder_component_draws(
+    sections_raw: &[(PathBuf, String, Vec<String>)],
+    draws: &mut Vec<WwmiDrawCall>,
+    re_draw_comment: &Regex,
+) {
+    let mut active: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, d) in draws.iter().enumerate() {
+        active
+            .entry(d.section_name.to_ascii_lowercase())
+            .or_default()
+            .push(i);
+    }
+    let clock_vars = clock_vars_from_sections(sections_raw);
+    if clock_vars.is_empty() {
+        return;
+    }
+    let mut section_map: HashMap<String, Vec<String>> = HashMap::new();
+    for (_, sname, lines) in sections_raw {
+        section_map.insert(sname.to_ascii_lowercase(), lines.clone());
+    }
+    let mut replacements = Vec::new();
+    let mut stub_sections = HashSet::new();
+    for (_, sname, lines) in sections_raw {
+        if !sname.to_ascii_lowercase().starts_with("textureoverride") {
+            continue;
+        }
+        let key = sname.to_ascii_lowercase();
+        let Some(idxs) = active.get(&key) else {
+            continue;
+        };
+        if idxs.iter().any(|&i| draws[i].index_count > 3) {
+            continue;
+        }
+        let mut visiting = HashSet::from([key.clone()]);
+        let Some(mut full) = scan_section_draw_calls(
+            sname,
+            lines,
+            re_draw_comment,
+            &clock_vars,
+            &section_map,
+            &mut visiting,
+            false,
+            0,
+        )
+        .into_iter()
+        .find(|(d, clock_gated)| *clock_gated && d.index_count > 3)
+        .map(|(d, _)| d)
+        else {
+            continue;
+        };
+        if let Some(&i) = idxs.first() {
+            full.match_first_index = draws[i].match_first_index;
+            full.custom_mesh_scale = draws[i].custom_mesh_scale;
+            full.blend_remap_id = draws[i].blend_remap_id;
+            full.opacity = draws[i].opacity;
+            full.textures = draws[i].textures.clone();
+            if full.mesh_label.is_empty() {
+                full.mesh_label = draws[i].mesh_label.clone();
+            }
+        }
+        replacements.push(full);
+        stub_sections.insert(key);
+    }
+    if stub_sections.is_empty() {
+        return;
+    }
+    draws.retain(|d| {
+        !(stub_sections.contains(&d.section_name.to_ascii_lowercase()) && d.index_count <= 3)
+    });
+    draws.extend(replacements);
+}
+
 fn is_internal_wwmi_var(name_low: &str) -> bool {
     matches!(
         name_low,
@@ -1325,6 +1570,7 @@ fn parse_toggles_from_ini_text(raw_text: &str, out: &mut Vec<ToggleEntry>) {
     let mut const_vars: Vec<(String, f64, bool)> = Vec::new();
     let mut key_cycles: HashMap<String, Vec<f64>> = HashMap::new();
     let mut present_derived: HashSet<String> = HashSet::new();
+    let clock_vars = present_clock_vars_from_ini(raw_text);
     let mut shapekey_vars: HashSet<String> = HashSet::new();
     let mut cond_states: HashMap<String, Vec<f64>> = HashMap::new();
     let mut section_kind = 0u8; // 1 = constants, 2 = key*, 3 = present
@@ -1396,6 +1642,7 @@ fn parse_toggles_from_ini_text(raw_text: &str, out: &mut Vec<ToggleEntry>) {
         let low = name.to_ascii_lowercase();
         if is_internal_wwmi_var(&low)
             || shapekey_vars.contains(&low)
+            || clock_vars.contains(&low)
             || (present_derived.contains(&low) && !key_cycles.contains_key(&low))
         {
             continue;
@@ -1786,6 +2033,14 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
     for (name, default) in globals {
         let low = name.to_lowercase();
         if is_internal_wwmi_var(&low) || default.fract() != 0.0 {
+            continue;
+        }
+        if inis.iter().any(|ini| {
+            fs::read(ini)
+                .ok()
+                .map(|raw| present_clock_vars_from_ini(&String::from_utf8_lossy(&raw)).contains(&low))
+                .unwrap_or(false)
+        }) {
             continue;
         }
         let switch = switches.iter().find(|t| t.name.to_lowercase() == low);
@@ -2677,6 +2932,7 @@ pub fn parse_wwmi_mod_folder(
     // WWMI Mods start disabled at init until RegisterMod runs in-game; simulate active runtime state.
     constants.insert("$mod_enabled".to_string(), 1.0);
     constants.insert("$object_detected".to_string(), 1.0);
+    constants.insert("time".to_string(), 0.0);
     constants.insert("$state_id".to_string(), 1.0);
     constants.insert("$enable_ib_callbacks".to_string(), 1.0);
     constants.insert("vs-cb4".to_string(), bone_cb_filter);
@@ -3180,6 +3436,8 @@ pub fn parse_wwmi_mod_folder(
             }
         }
     }
+
+    restore_placeholder_component_draws(&sections_raw, &mut draws, &re_draw_comment);
 
     if draws.is_empty() {
         bail!("在此 WWMI Mod 的 .ini 內找不到任何有效的 drawindexed 繪製區段");
@@ -7294,5 +7552,146 @@ drawindexed = 3, 3, 0
             .sum();
         assert!(w_twist_knee < 1.0, "expected ThighTwist removed from knee, got {w_twist_knee}");
         assert!(w_kneef > 150.0, "expected Knee_F volume weight on patella, got {w_kneef}");
+    }
+
+    #[test]
+    fn placeholder_animation_draws_keep_the_body_mesh() {
+        let tmp = std::env::temp_dir().join(format!("wai_wwmi_anim_placeholder_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let meshes = tmp.join("Meshes");
+        fs::create_dir_all(&meshes).unwrap();
+
+        fs::write(meshes.join("Position.buf"), vec![0u8; 9 * 12]).unwrap();
+        fs::write(meshes.join("Blend.buf"), vec![0u8; 9 * 8]).unwrap();
+        fs::write(meshes.join("Vector.buf"), vec![0u8; 9 * 8]).unwrap();
+        fs::write(meshes.join("TexCoord.buf"), vec![0u8; 9 * 8]).unwrap();
+        fs::write(meshes.join("Index.buf"), vec![0u8; 9 * 2]).unwrap();
+
+        let ini = r#"
+[Constants]
+global $fps = 30
+global $frameStart = 1
+global $frameEnd = 61
+global $animation = 0
+global $mod_enabled = 0
+global persist $dress = 1
+
+[Present]
+$animation = (time * $fps % ($frameEnd - $frameStart + 1) + $frameStart) // 1
+
+[ResourcePositionBuffer]
+type = Buffer
+stride = 12
+filename = Meshes\Position.buf
+
+[ResourceBlendBuffer]
+type = Buffer
+stride = 8
+filename = Meshes\Blend.buf
+
+[ResourceVectorBuffer]
+type = Buffer
+stride = 8
+filename = Meshes\Vector.buf
+
+[ResourceTexCoordBuffer]
+type = Buffer
+stride = 8
+filename = Meshes\TexCoord.buf
+
+[ResourceIndexBuffer]
+type = Buffer
+format = DXGI_FORMAT_R16_UINT
+filename = Meshes\Index.buf
+
+[TextureOverrideComponent1]
+hash = 11111111
+match_first_index = 0
+if $mod_enabled
+    ; Draw Component 1
+    drawindexed = 6, 0, 0
+endif
+
+[TextureOverrideComponent2]
+hash = 11111111
+match_first_index = 6
+if $mod_enabled
+    ; Draw Component 2
+    drawindexed = 3, 6, 0
+    if $animation == 1
+        ; Draw Component 2 rest
+        drawindexed = 6, 9, 0
+    elif $animation == 2
+        ; Draw Component 2 next
+        drawindexed = 6, 15, 0
+    endif
+endif
+
+[TextureOverrideComponent3]
+hash = 11111111
+match_first_index = 12
+if $mod_enabled
+    if $dress == 1
+        ; Draw Component 3 clothes
+        drawindexed = 6, 21, 0
+    endif
+endif
+"#;
+        fs::write(tmp.join("mod.ini"), ini).unwrap();
+
+        let parsed = parse_wwmi_mod_folder(&tmp, None).expect("animation placeholder ini should parse");
+        let body: Vec<_> = parsed
+            .draws
+            .iter()
+            .filter(|d| d.section_name.eq_ignore_ascii_case("TextureOverrideComponent2"))
+            .collect();
+        assert!(
+            body.iter().any(|d| d.index_count == 6),
+            "body should keep a real animation frame, got {:?}",
+            body.iter().map(|d| d.index_count).collect::<Vec<_>>()
+        );
+        assert!(
+            parsed.draws.iter().any(|d| d.section_name.eq_ignore_ascii_case("TextureOverrideComponent1")
+                && d.index_count == 6),
+            "unrelated parts stay drawn"
+        );
+        assert!(
+            parsed.draws.iter().any(|d| d.section_name.eq_ignore_ascii_case("TextureOverrideComponent3")
+                && d.index_count == 6),
+            "outfit draws stay on the default switch"
+        );
+
+        let parked = HashMap::from([("$frameStart".to_string(), 0.0)]);
+        let parked_parsed =
+            parse_wwmi_mod_folder(&tmp, Some(&parked)).expect("parked animation frame should still parse");
+        assert!(
+            parked_parsed.draws.iter().any(|d| {
+                d.section_name.eq_ignore_ascii_case("TextureOverrideComponent2") && d.index_count == 6
+            }),
+            "a parked clock value must not collapse the body to a 3-index stub"
+        );
+
+        let opts = mod_options(&tmp).expect("options");
+        assert!(
+            !opts.options.iter().any(|o| o.name.eq_ignore_ascii_case("$frameStart")
+                || o.name.eq_ignore_ascii_case("$animation")
+                || o.name.eq_ignore_ascii_case("$fps")
+                || o.name.eq_ignore_ascii_case("$frameEnd")),
+            "clock variables are not outfit toggles: {:?}",
+            opts.options.iter().map(|o| o.name.as_str()).collect::<Vec<_>>()
+        );
+        assert!(opts.options.iter().any(|o| o.name.eq_ignore_ascii_case("$dress")));
+
+        let hidden = HashMap::from([("$dress".to_string(), 0.0)]);
+        let hidden_parsed = parse_wwmi_mod_folder(&tmp, Some(&hidden)).expect("dress off");
+        assert!(
+            !hidden_parsed
+                .draws
+                .iter()
+                .any(|d| d.section_name.eq_ignore_ascii_case("TextureOverrideComponent3")),
+            "turning an outfit switch off must not pull a skipped part back in"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
