@@ -579,8 +579,7 @@ fn leftover_default_translucent_opacity(op: f32) -> bool {
 
 fn section_wants_translucent_pass(sec: &SectionDef) -> bool {
     sec.blend_mode == Some(2)
-        || (sec.kind == "alpha"
-            && crate::fmodel_char::classify_primitive(&sec.material, 0) == "alpha")
+        || sec.kind == "alpha"
         || sec.opacity.is_some_and(leftover_default_translucent_opacity)
 }
 
@@ -627,7 +626,10 @@ pub(crate) fn section_pass(sec: &SectionDef, mesh_dir: Option<&Path>) -> Section
         }
     }
     if let Some(op) = sec.opacity {
-        if leftover_default_translucent_opacity(op) || section_wants_translucent_pass(sec) {
+        if leftover_default_translucent_opacity(op)
+            || crate::fmodel_char::opacity_matches_native_wuwa_shading(op)
+            || section_wants_translucent_pass(sec)
+        {
             return SectionPass::Glass;
         }
         if op < 0.94 {
@@ -642,6 +644,22 @@ pub(crate) fn section_pass(sec: &SectionDef, mesh_dir: Option<&Path>) -> Section
 
 pub(crate) fn section_draws_late(sec: &SectionDef, mesh_dir: Option<&Path>) -> bool {
     !matches!(section_pass(sec, mesh_dir), SectionPass::Opaque)
+}
+
+pub(crate) fn push_glass_or_opaque_draw(
+    body_lines: &mut Vec<String>,
+    indent: &str,
+    shader_name: &str,
+    index_count: usize,
+    first_index: usize,
+) {
+    body_lines.push(format!("{indent}if $wai_glass == 1"));
+    body_lines.push(format!("{indent}    run = {shader_name}"));
+    body_lines.push(format!("{indent}else"));
+    body_lines.push(format!(
+        "{indent}    drawindexed = {index_count}, {first_index}, 0"
+    ));
+    body_lines.push(format!("{indent}endif"));
 }
 
 pub(crate) fn glass_shader_block(
@@ -778,7 +796,7 @@ fn mod_ini_head(
 ; TARGET_VB0 = {target_vb0}
 ; 本檔由 WuWaAnimationImporter 產生，請勿手改；重新烘焙會整份覆寫。
 ; 動畫：{clip_name}　幀數：{frames}　fps：{fps_str}
-; F7 = 開關動畫／角色替換　F5 = 從頭播放　Alt+數字鍵盤 1–9 = 動作槽位　Alt+PgDn/PgUp = 下一個／上一個槽位　Alt+↑/↓ = 加減速
+; F7 = 開關動畫／角色替換　F5 = 從頭播放　Alt+數字鍵盤 1–9 = 動作槽位　Alt+PgDn/PgUp = 下一個／上一個槽位　Alt+↑/↓ = 加減速　Ctrl+Alt+G = 水晶玻璃／不透明
 ; ==============================================================================
 
 namespace = {mod_name}
@@ -787,6 +805,7 @@ namespace = {mod_name}
 global $body_anim_enabled = 1
 global $hide_host = 0
 global $host_vis = 0
+global persist $wai_glass = 1
 global $blend_weight = 1.0
 global $override_count = 0
 global $anim_frames = {frames}
@@ -884,6 +903,11 @@ Key = CTRL ALT VK_INSERT
 type = cycle
 $host_vis = 0, 1, 2, 3
 run = CommandList_SyncHideHost
+
+[KeyToggleWaiGlass]
+Key = CTRL ALT G
+type = cycle
+$wai_glass = 0, 1
 
 [CommandList_SyncHideHost]
 if $host_vis == 3
@@ -1671,7 +1695,13 @@ endif\n\n",
                                 prim.index_count,
                                 prim.first_index,
                             ));
-                            body_lines.push(format!("            run = CustomShader_WaiGlass_Sec{pid}"));
+                            push_glass_or_opaque_draw(
+                                &mut body_lines,
+                                "            ",
+                                &format!("CustomShader_WaiGlass_Sec{pid}"),
+                                prim.index_count,
+                                prim.first_index,
+                            );
                         }
                         SectionPass::Factor(op) => {
                             ini_parts.push(factor_shader_block(
@@ -1699,7 +1729,13 @@ endif\n\n",
                                 prim.index_count,
                                 prim.first_index,
                             ));
-                            body_lines.push(format!("        run = CustomShader_WaiGlass_Sec{pid}"));
+                            push_glass_or_opaque_draw(
+                                &mut body_lines,
+                                "        ",
+                                &format!("CustomShader_WaiGlass_Sec{pid}"),
+                                prim.index_count,
+                                prim.first_index,
+                            );
                         }
                         SectionPass::Factor(op) => {
                             ini_parts.push(factor_shader_block(
@@ -2560,10 +2596,23 @@ mod marker_tests {
         assert_eq!(section_pass(&crystal, Some(&tmp)), SectionPass::Glass);
         assert!(matches!(section_pass(&veil, Some(&tmp)), SectionPass::Factor(_)));
         assert_eq!(section_pass(&authored, Some(&tmp)), SectionPass::Factor(0.4));
+        let already_imported = SectionDef {
+            opacity: Some(102.0 / 255.0),
+            blend_mode: Some(1),
+            material: "MI_CrystalDown".into(),
+            ..crystal.clone()
+        };
+        assert_eq!(section_pass(&already_imported, Some(&tmp)), SectionPass::Glass);
         let glass = glass_shader_block("CustomShader_WaiGlass_Sec0", "ResourceDiff", 3, 0);
         assert!(glass.contains("blend = ADD SRC_ALPHA INV_SRC_ALPHA"), "{glass}");
         assert!(glass.contains("ps = Shaders/WaiGlass.hlsl"), "{glass}");
         assert!(!glass.contains("BLEND_FACTOR"), "{glass}");
+        let mut toggle = Vec::new();
+        push_glass_or_opaque_draw(&mut toggle, "", "CustomShader_WaiGlass_Sec0", 3, 0);
+        let toggle = toggle.join("\n");
+        assert!(toggle.contains("if $wai_glass == 1"), "{toggle}");
+        assert!(toggle.contains("run = CustomShader_WaiGlass_Sec0"), "{toggle}");
+        assert!(toggle.contains("drawindexed = 3, 0, 0"), "{toggle}");
         let _ = fs::remove_dir_all(&tmp);
     }
 

@@ -1,5 +1,5 @@
 use crate::bake::{
-    compact_skin_and_clip, copy_blend, copy_texcoords, copy_vertex_colors, factor_shader_block, fmt_fps, glass_shader_block, morph_weights_bytes, pack_section, route_primitives_to_host,
+    compact_skin_and_clip, copy_blend, copy_texcoords, copy_vertex_colors, factor_shader_block, fmt_fps, glass_shader_block, morph_weights_bytes, pack_section, push_glass_or_opaque_draw, route_primitives_to_host,
     section_layout, section_pass, write_atomic, HostProfile, LayoutEntry, PoseEntry, SectionPass, MOD_NAME,
 };
 use crate::embedded;
@@ -940,7 +940,13 @@ vb6 = null
                 block.push("    run = CommandList_ApplyBodyPose".to_string());
                 match section_pass(p, Some(mesh_dir)) {
                     SectionPass::Glass => {
-                        block.push(format!("    run = CustomShader_WaiGlass_P{n}_Sec{pid}"));
+                        push_glass_or_opaque_draw(
+                            &mut block,
+                            "    ",
+                            &format!("CustomShader_WaiGlass_P{n}_Sec{pid}"),
+                            p.index_count,
+                            p.first_index,
+                        );
                     }
                     SectionPass::Factor(_) => {
                         block.push(format!("    run = CustomShader_WaiAlpha_P{n}_Sec{pid}"));

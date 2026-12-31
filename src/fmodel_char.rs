@@ -322,18 +322,10 @@ pub fn neutralize_false_native_section_opacity(sections: &mut [crate::skeleton::
         if !diffuse_uses_native_wuwa_shading_alpha(&dec.rgba) {
             continue;
         }
+        // Native shading alpha is not 40% coverage. Clear the false opacity, but keep
+        // translucent blend/kind so an already imported character can still bake glass
+        // without a reimport.
         sec.opacity = None;
-        if sec.blend_mode == Some(2) {
-            sec.blend_mode = Some(0);
-        }
-        if sec.kind == "alpha" {
-            let kind = classify_primitive(&sec.material, 0);
-            sec.kind = if kind == "alpha" {
-                "cloth".to_string()
-            } else {
-                kind.to_string()
-            };
-        }
     }
 }
 
@@ -2208,7 +2200,8 @@ mod native_shading_alpha_tests {
         let _ = fs::remove_dir_all(&tmp);
 
         assert_eq!(inferred.opacity, None);
-        assert_eq!(inferred.kind, "cloth");
+        assert_eq!(inferred.kind, "alpha");
+        assert_eq!(inferred.blend_mode, Some(2));
         assert_eq!(authored.opacity, Some(0.4));
         assert_eq!(authored.kind, "alpha");
     }
