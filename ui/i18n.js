@@ -21,6 +21,13 @@ I18N_TABLES.push(String.raw`
 下半身¦Lower¦下半身
 隱藏¦Hidden¦非表示
 顯示生成¦Show Spawned¦召喚を表示
+靠近時不透明¦Solid up close¦接近時も不透明
+鏡頭拉近時，角色不會變成網點或淡出。切換後回遊戲按 F10，沒有變化就重開遊戲。遊戲故意讓角色淡出的地方也會受影響。¦Characters no longer turn into dots or fade out when the camera is close. After switching, press F10 in the game; restart the game if nothing changes. Scenes where the game fades a character on purpose are affected too.¦カメラが近づいてもキャラが網点になったり消えたりしません。切り替えたらゲームで F10 を押し、変わらなければゲームを再起動してください。ゲームが意図的にキャラを消す場面にも影響します。
+「靠近時不透明」已開啟，回遊戲按 F10。沒有變化就重開遊戲。¦"Solid up close" is on. Press F10 in the game, or restart the game if nothing changes.¦「接近時も不透明」をオンにしました。ゲームで F10 を押し、変わらなければ再起動してください。
+「靠近時不透明」已關閉，回遊戲按 F10。沒有變化就重開遊戲。¦"Solid up close" is off. Press F10 in the game, or restart the game if nothing changes.¦「接近時も不透明」をオフにしました。ゲームで F10 を押し、変わらなければ再起動してください。
+開關「靠近時不透明」（要先在播放頁勾選）¦Toggle "Solid up close" (tick it on the Play page first)¦「接近時も不透明」の切り替え（先に再生ページでチェック）
+無法寫入 {0}¦Could not write {0}¦{0} に書き込めません
+無法移除 {0}¦Could not remove {0}¦{0} を削除できません
 表情¦Expression¦表情設定
 生成角色¦Spawned¦召喚キャラ
 音樂¦Music¦音楽

@@ -79,7 +79,7 @@ fn default_mode() -> String {
     "spawn".to_string()
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PairCalibration {
     #[serde(default)]
     pub right: f64,
@@ -93,7 +93,7 @@ pub struct PairCalibration {
     pub contact_offset: [f64; 3],
     #[serde(default)]
     pub attach_offset: [f64; 3],
-    #[serde(default)]
+    #[serde(default = "default_attach_mode")]
     pub attach_mode: String,
     #[serde(default)]
     pub breast_partner_hands: bool,
@@ -107,6 +107,26 @@ pub struct PairCalibration {
     pub foot_mode: String,
     #[serde(default)]
     pub foot_sole_rot: [f64; 3],
+}
+
+impl Default for PairCalibration {
+    fn default() -> Self {
+        Self {
+            right: 0.0,
+            forward: default_forward(),
+            up: 0.0,
+            yaw: default_yaw(),
+            contact_offset: [0.0; 3],
+            attach_offset: [0.0; 3],
+            attach_mode: default_attach_mode(),
+            breast_partner_hands: false,
+            breast_host_hands: false,
+            palm_anchor_pct: default_palm_anchor_pct(),
+            hand_breast_offset: [0.0; 3],
+            foot_mode: default_foot_mode(),
+            foot_sole_rot: [0.0; 3],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -3534,7 +3554,12 @@ impl Library {
             lib.ensure_builtin_idle_clip(cid, sk)
         };
 
-        let h_clip = load_tok(self, &eff_host, &host_sk, host_motion, false)?;
+        let mut h_clip = load_tok(self, &eff_host, &host_sk, host_motion, false)?;
+        // Strip any previously baked phallus auto-aim tracks so alignment measures pure body pose.
+        h_clip.tracks.remove("Bip001DihBase");
+        h_clip.tracks.remove("Bip001DihShaft");
+        h_clip.tracks.remove("__wai_dih_tgt");
+        h_clip.tracks.remove("__wai_dih_base");
         let p_clip = load_tok(self, partner_id, &part_sk, partner_motion, in_place)?;
 
         let raw_pair = self
@@ -3549,84 +3574,74 @@ impl Library {
         let h_world = host_sk.fk(&h_loc);
         let p_world = part_sk.fk(&p_loc);
         let total = h_world.len().max(p_world.len()).max(1);
-        let sample_step = (total / 24).max(1);
-
-        let h_pelvis = host_sk
-            .index
-            .get("Bip001Pelvis")
-            .copied()
-            .unwrap_or(0);
-        let p_pelvis = part_sk
-            .index
-            .get("Bip001Pelvis")
-            .copied()
-            .unwrap_or(0);
-        let p_head = part_sk
-            .index
-            .get("Bip001Head")
-            .or_else(|| part_sk.index.get("Bip001Neck"))
-            .copied()
-            .unwrap_or(p_pelvis);
-        let p_chest = part_sk
-            .index
-            .get("Bip001Spine2")
-            .or_else(|| part_sk.index.get("Bip001Spine1"))
-            .copied()
-            .unwrap_or(p_pelvis);
-        let p_lf = part_sk.index.get("Bip001LFoot").copied().unwrap_or(p_pelvis);
-        let p_rf = part_sk.index.get("Bip001RFoot").copied().unwrap_or(p_pelvis);
-        let p_lh = part_sk.index.get("Bip001LHand").copied().unwrap_or(p_pelvis);
-        let p_rh = part_sk.index.get("Bip001RHand").copied().unwrap_or(p_pelvis);
-        let p_lcla = part_sk
-            .index
-            .get("Bip001LUpperArm")
-            .or_else(|| part_sk.index.get("Bip001LClavicle"))
-            .copied()
-            .unwrap_or(p_chest);
+        let sample_step = (total / 28).max(1);
 
         let yaw = if raw_pair.is_some() {
             0.0
         } else {
             cur_yaw
         };
-        let yaw_rad = yaw.to_radians();
-        let (sy, cy) = yaw_rad.sin_cos();
-        let rot_xy = |pt: [f64; 3]| -> [f64; 3] {
-            [pt[0] * cy - pt[1] * sy, pt[0] * sy + pt[1] * cy, pt[2]]
-        };
 
-        // Determine target mode (auto-detects pose when target == "auto")
-        let chosen_mode = if target.is_empty() || target == "auto" {
+        let align_ctx = crate::interaction::PoseAlignContext::new(&host_sk, &part_sk);
+        let is_auto_req = target.is_empty() || target.eq_ignore_ascii_case("auto");
+
+        // Determine anatomical alignment target using rotated 3D phallus & mesh-detected partner
+        // anchors (while preserving `attach_mode = "auto"` whenever `target` is `"auto"`).
+        let chosen_mode = if is_auto_req {
             let base_r = raw_pair.as_ref().map(|p| p.right).unwrap_or(0.0);
-            let base_f = raw_pair.as_ref().map(|p| p.forward).unwrap_or(32.0);
+            let base_f = raw_pair.as_ref().map(|p| p.forward).unwrap_or(0.0);
+            let probe_pmat = crate::group_bake::placement_matrix(base_r, base_f, 0.0, yaw);
+            let dist_xy = |a: [f64; 3], b: [f64; 3]| -> f64 {
+                ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + 0.35 * (a[2] - b[2]).powi(2)).sqrt()
+            };
             let mut sum_d_pelvis = 0.0f64;
-            let mut sum_d_head = 0.0f64;
+            let mut sum_d_mouth = 0.0f64;
             let mut sum_d_chest = 0.0f64;
             let mut sum_d_foot = 0.0f64;
             for f in (0..total).step_by(sample_step) {
-                let hw = &h_world[f.min(h_world.len() - 1)];
-                let pw = &p_world[f.min(p_world.len() - 1)];
-                let hp = crate::math::mat4_trans(&hw[h_pelvis]);
-                let groin = [hp[0], hp[1] + 8.0, hp[2] - 3.0];
-                let to_w = |idx: usize, z_off: f64| -> [f64; 3] {
-                    let r = rot_xy(crate::math::mat4_trans(&pw[idx]));
-                    [r[0] + base_r, r[1] + base_f, r[2] + z_off]
-                };
-                let dist = |a: [f64; 3], b: [f64; 3]| -> f64 {
-                    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
-                };
-                sum_d_pelvis += dist(groin, to_w(p_pelvis, -5.0));
-                sum_d_head += dist(groin, to_w(p_head, 5.0));
-                sum_d_chest += dist(groin, to_w(p_chest, 4.0));
-                let df_l = dist(groin, to_w(p_lf, 0.0));
-                let df_r = dist(groin, to_w(p_rf, 0.0));
-                sum_d_foot += df_l.min(df_r);
+                let hf = (f * (h_world.len() - 1)) / (total.max(2) - 1).max(1);
+                let pf = (f * (p_world.len() - 1)) / (total.max(2) - 1).max(1);
+                let (b_pt, _t_pt, entry_pt) =
+                    align_ctx.host_phallus_points(&host_sk, &h_world[hf]);
+                let pelv_pt = align_ctx.partner_anchor_point(
+                    &part_sk,
+                    &p_world[pf],
+                    &probe_pmat,
+                    "pelvis",
+                    b_pt,
+                );
+                let mouth_pt = align_ctx.partner_anchor_point(
+                    &part_sk,
+                    &p_world[pf],
+                    &probe_pmat,
+                    "mouth",
+                    b_pt,
+                );
+                let chest_pt = align_ctx.partner_anchor_point(
+                    &part_sk,
+                    &p_world[pf],
+                    &probe_pmat,
+                    "chest",
+                    b_pt,
+                );
+                let foot_pt = align_ctx.partner_anchor_point(
+                    &part_sk,
+                    &p_world[pf],
+                    &probe_pmat,
+                    "foot",
+                    b_pt,
+                );
+                sum_d_pelvis += dist_xy(entry_pt, pelv_pt);
+                sum_d_mouth += dist_xy(entry_pt, mouth_pt);
+                sum_d_chest += dist_xy(entry_pt, chest_pt);
+                sum_d_foot += dist_xy(entry_pt, foot_pt);
             }
+            let n_samp = ((total + sample_step - 1) / sample_step).max(1) as f64;
             let mut cands = [
-                ("pelvis", sum_d_pelvis),
-                ("mouth", sum_d_head + 4.0),
-                ("chest", sum_d_chest + 6.0),
-                ("foot", sum_d_foot + 10.0),
+                ("pelvis", sum_d_pelvis / n_samp),
+                ("mouth", sum_d_mouth / n_samp + 4.5),
+                ("chest", sum_d_chest / n_samp + 6.5),
+                ("foot", sum_d_foot / n_samp + 14.0),
             ];
             cands.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
             cands[0].0.to_string()
@@ -3634,44 +3649,42 @@ impl Library {
             target.to_string()
         };
 
-        // Compute median anatomical delta across sampled frames so host groin meets partner anchor cleanly
-        let mut dx_list = Vec::new();
-        let mut dy_list = Vec::new();
-        let mut dz_list = Vec::new();
+        // Compute median 3D anatomical delta across sampled frames using rotated bone transforms
+        // so supine/cowgirl/doggy/standing vulva orifice aligns coaxially with the phallus shaft.
+        // Note: `placement_matrix(right, forward, up, yaw)` translates world X by `-right`,
+        // world Y by `+forward`, and world Z by `+up`, so `rot_a + [-right, +forward, +up] == host_goal`
+        // gives `right = rot_a[0] - host_goal[0]`.
+        let zero_yaw_pmat = crate::group_bake::placement_matrix(0.0, 0.0, 0.0, yaw);
+        let mut right_list = Vec::new();
+        let mut fwd_list = Vec::new();
+        let mut up_list = Vec::new();
         for f in (0..total).step_by(sample_step) {
-            let hw = &h_world[f.min(h_world.len() - 1)];
-            let pw = &p_world[f.min(p_world.len() - 1)];
-            let hp = crate::math::mat4_trans(&hw[h_pelvis]);
-            let groin = [hp[0], hp[1] + 8.5, hp[2] - 2.5];
-            let anchor_local = match chosen_mode.as_str() {
-                "mouth" => {
-                    let h = crate::math::mat4_trans(&pw[p_head]);
-                    [h[0], h[1] + 9.0, h[2] + 4.5]
-                }
-                "chest" | "chest_mouth" => {
-                    let c = crate::math::mat4_trans(&pw[p_chest]);
-                    [c[0], c[1] + 10.5, c[2] + 3.5]
-                }
-                "foot" => {
-                    let lf = crate::math::mat4_trans(&pw[p_lf]);
-                    let rf = crate::math::mat4_trans(&pw[p_rf]);
-                    [(lf[0] + rf[0]) * 0.5, (lf[1] + rf[1]) * 0.5, (lf[2] + rf[2]) * 0.5]
-                }
-                "armpit" => {
-                    let a = crate::math::mat4_trans(&pw[p_lcla]);
-                    [a[0], a[1] + 3.0, a[2] - 4.0]
-                }
-                "left_hand" => crate::math::mat4_trans(&pw[p_lh]),
-                "right_hand" => crate::math::mat4_trans(&pw[p_rh]),
-                _ => {
-                    let p = crate::math::mat4_trans(&pw[p_pelvis]);
-                    [p[0], p[1] + 2.5, p[2] - 5.5]
-                }
+            let hf = (f * (h_world.len() - 1)) / (total.max(2) - 1).max(1);
+            let pf = (f * (p_world.len() - 1)) / (total.max(2) - 1).max(1);
+            let (b_pt, t_pt, entry_pt) = align_ctx.host_phallus_points(&host_sk, &h_world[hf]);
+            let host_goal = match chosen_mode.as_str() {
+                "mouth" => [
+                    b_pt[0] + 0.55 * (t_pt[0] - b_pt[0]),
+                    b_pt[1] + 0.55 * (t_pt[1] - b_pt[1]),
+                    b_pt[2] + 0.55 * (t_pt[2] - b_pt[2]),
+                ],
+                "chest" | "chest_mouth" | "foot" | "armpit" | "left_hand" | "right_hand" => [
+                    b_pt[0] + 0.45 * (t_pt[0] - b_pt[0]),
+                    b_pt[1] + 0.45 * (t_pt[1] - b_pt[1]),
+                    b_pt[2] + 0.45 * (t_pt[2] - b_pt[2]),
+                ],
+                _ => entry_pt,
             };
-            let rot_a = rot_xy(anchor_local);
-            dx_list.push(groin[0] - rot_a[0]);
-            dy_list.push(groin[1] - rot_a[1]);
-            dz_list.push(groin[2] - rot_a[2]);
+            let rot_a = align_ctx.partner_anchor_point(
+                &part_sk,
+                &p_world[pf],
+                &zero_yaw_pmat,
+                &chosen_mode,
+                b_pt,
+            );
+            right_list.push(rot_a[0] - host_goal[0]);
+            fwd_list.push(host_goal[1] - rot_a[1]);
+            up_list.push(host_goal[2] - rot_a[2]);
         }
         let median = |mut v: Vec<f64>| -> f64 {
             if v.is_empty() {
@@ -3680,23 +3693,20 @@ impl Library {
             v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
             v[v.len() / 2]
         };
-        let med_dx = median(dx_list);
-        let med_dy = median(dy_list);
-        let med_dz = median(dz_list);
+        let med_right = median(right_list);
+        let med_fwd = median(fwd_list);
+        let med_up = median(up_list);
 
-        let (final_right, final_forward, final_up) = if let Some(rp) = raw_pair {
-            // Raw paired motions already share an authored XY stage origin; adapt cross-character height Z!
-            (
-                (rp.right * 10.0).round() / 10.0,
-                (rp.forward * 10.0).round() / 10.0,
-                (med_dz.clamp(-120.0, 120.0) * 10.0).round() / 10.0,
-            )
+        let (final_right, final_forward, final_up) = (
+            (med_right.clamp(-200.0, 200.0) * 10.0).round() / 10.0,
+            (med_fwd.clamp(-200.0, 200.0) * 10.0).round() / 10.0,
+            (med_up.clamp(-120.0, 120.0) * 10.0).round() / 10.0,
+        );
+
+        let out_attach_mode = if is_auto_req {
+            "auto".to_string()
         } else {
-            (
-                (med_dx.clamp(-200.0, 200.0) * 10.0).round() / 10.0,
-                (med_dy.clamp(-200.0, 200.0) * 10.0).round() / 10.0,
-                (med_dz.clamp(-120.0, 120.0) * 10.0).round() / 10.0,
-            )
+            chosen_mode.clone()
         };
 
         Ok(serde_json::json!({
@@ -3704,7 +3714,8 @@ impl Library {
             "forward": final_forward,
             "up": final_up,
             "yaw": yaw,
-            "attach_mode": chosen_mode,
+            "attach_mode": out_attach_mode,
+            "detected_target": chosen_mode,
             "from_raw_pair": raw_pair.is_some(),
         }))
     }

@@ -9,6 +9,7 @@ use crate::interaction::{
     import_voice_pack_zip, list_audio_assets, ClimaxStatus, InteractionAudioEngine,
 };
 use crate::library::{Library, PairCalibration, PartnerConfigEntry};
+use crate::no_dither;
 use crate::paired::INTERACTION_PRESETS;
 use crate::preview::{build_preview_payload, PreviewRequest};
 use crate::wwmi_loader;
@@ -610,6 +611,7 @@ pub fn build_state_json(lib: &Library, bgm: &BgmStatus, climax: &ClimaxStatus) -
         "bgm_status": bgm,
         "climax_status": climax,
         "wwmi_status": wwmi_status,
+        "no_dither": no_dither::is_installed(&lib.settings.wwmi_mods_dir),
         "game_dir": lib.resolved_game_dir().map(|p| p.to_string_lossy().into_owned()),
         "keys_status": lib.keys_status(),
         "log_path": diag::log_path().to_string_lossy(),
@@ -1069,6 +1071,7 @@ fn handle_api(
                     st.lib.settings.xxmi_root.clone(),
                 )
             };
+            no_dither::refresh(&mods_dir);
             let msg = wwmi_loader::launch_game_with_wwmi(&mods_dir, &xxmi_root)?;
             Ok(serde_json::json!({ "message": msg }))
         }
@@ -1317,6 +1320,7 @@ fn handle_api(
             let host_id = apply_stage_draft(&mut st.lib, &body, true, proxy)?;
             st.key_sync.set_no_numpad(st.lib.settings.no_numpad_mode);
             let (sum, deployed) = st.lib.apply_character(Some(&host_id))?;
+            no_dither::refresh(&st.lib.settings.wwmi_mods_dir);
             st.sync_sfx();
             st.sfx.set_playback(true, false, true);
             let res = serde_json::json!({
@@ -1718,6 +1722,18 @@ fn handle_api(
             let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
             let n = st.lib.remove_from_game(str_opt("char_id").as_deref())?;
             Ok(serde_json::json!({ "removed": n }))
+        }
+        "set-no-dither" => {
+            let on = body.get("on").and_then(|v| v.as_bool()).context("on required")?;
+            let mods_dir = {
+                let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                st.lib.ensure_mods_dir()?;
+                st.lib.settings.wwmi_mods_dir.clone()
+            };
+            no_dither::set_installed(Path::new(&mods_dir), on)?;
+            // Keeps the switch in the other window the same.
+            push_event(proxy, serde_json::json!({ "type": "no-dither", "on": on }));
+            Ok(serde_json::json!({ "on": on }))
         }
         "set-settings" => {
             let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;

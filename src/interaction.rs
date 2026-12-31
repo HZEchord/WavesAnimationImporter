@@ -335,18 +335,169 @@ fn partner_mouth_entrance(
 
 /// Detects the anatomical pelvic/vaginal canal orifice in `Bip001Pelvis`-local bind space and
 /// returns `(pelvis_local_orifice_cm, hip_scale_s)` across all female body scales (`FemaleS`..`FemaleXL`).
-/// Shifts `1.15 * s` inward (`-p_bfwd`) from the outer anterior labia surface so the internal canal
-/// enters through the true central vaginal opening rather than hugging the outer mons pubis skin.
+/// Directly shares the exact 3D vestibule center `[x_c, y_orifice, z_orifice]` with `V_Spread`
+/// vulva parting and One-Click Pose Auto-Align so shaft entry and parted opening coincide 1:1.
 fn detect_pelvis_local_in_hips(
     sk: &Skeleton,
     pelvis_idx: usize,
-    p_bfwd: Vec3,
+    _p_bfwd: Vec3,
 ) -> Option<(Vec3, f64)> {
     let md = sk.mesh_dir.as_ref()?;
-    let (bind_outer, s) = crate::face_morph::detect_female_vulva_bind_center(sk, md)?;
-    let bind_orifice = vec3_sub(bind_outer, vec3_scale(p_bfwd, 1.15 * s));
+    let (bind_orifice, s) = crate::face_morph::detect_female_vulva_orifice_bind(sk, md)?;
     let inv_pelvis = mat4_inv_affine(&sk.bind[pelvis_idx]);
     Some((mat4_transform_point(&inv_pelvis, bind_orifice), s))
+}
+
+/// Evaluates rotated 3D alignment points in world space (`cm`) for One-Click Pose Auto-Align:
+/// returns `(host_phallus_entry_pt, host_phallus_base_pt, partner_target_anchor_pt)` at a given
+/// frame using the exact rotated `Bip001DihBase..DihTip` (or virtual shaft) and mesh-detected
+/// 3D vulva / lip / cleavage / foot / armpit / palm anchors.
+pub struct PoseAlignContext {
+    h_bfwd: Vec3,
+    h_bup: Vec3,
+    p_bfwd: Vec3,
+    p_bup: Vec3,
+    h_pelvis_i: usize,
+    p_pelvis_i: usize,
+    p_head_i: usize,
+    p_neck_i: Option<usize>,
+    dih_base_i: Option<usize>,
+    dih_tip_i: Option<usize>,
+    lip_local_head: Option<Vec3>,
+    pelvis_local_hips: Option<(Vec3, f64)>,
+    breast_roots: (Option<usize>, Option<usize>),
+}
+
+impl PoseAlignContext {
+    pub fn new(host_sk: &Skeleton, partner_sk: &Skeleton) -> Self {
+        let (h_bfwd, h_bup) = skeleton_basis_vectors(host_sk);
+        let (p_bfwd, p_bup) = skeleton_basis_vectors(partner_sk);
+        let h_pelvis_i = host_sk.index.get("Bip001Pelvis").copied().unwrap_or(0);
+        let p_pelvis_i = partner_sk.index.get("Bip001Pelvis").copied().unwrap_or(0);
+        let p_head_i = partner_sk
+            .index
+            .get("Bip001Head")
+            .copied()
+            .unwrap_or(p_pelvis_i);
+        let p_neck_i = partner_sk.index.get("Bip001Neck").copied();
+        Self {
+            h_bfwd,
+            h_bup,
+            p_bfwd,
+            p_bup,
+            h_pelvis_i,
+            p_pelvis_i,
+            p_head_i,
+            p_neck_i,
+            dih_base_i: host_sk.index.get("Bip001DihBase").copied(),
+            dih_tip_i: host_sk.index.get("Bip001DihTip").copied(),
+            lip_local_head: detect_lip_local_in_head(partner_sk, p_head_i),
+            pelvis_local_hips: detect_pelvis_local_in_hips(partner_sk, p_pelvis_i, p_bfwd),
+            breast_roots: find_partner_breast_roots(partner_sk),
+        }
+    }
+
+    /// Returns `(phallus_base, phallus_tip, phallus_pelvic_entry)` in host world space (`cm`).
+    pub fn host_phallus_points(&self, host_sk: &Skeleton, h_frame: &[Mat4]) -> (Vec3, Vec3, Vec3) {
+        let (b, t) = if let (Some(bi), Some(ti)) = (self.dih_base_i, self.dih_tip_i) {
+            (mat4_trans(&h_frame[bi]), mat4_trans(&h_frame[ti]))
+        } else {
+            let (hp_pos, hp_fwd, hp_up) = bone_frame_from_mats(
+                &host_sk.bind[self.h_pelvis_i],
+                &h_frame[self.h_pelvis_i],
+                self.h_bfwd,
+                self.h_bup,
+            );
+            let r_pelv = mat3_mul(
+                &mat4_rot(&h_frame[self.h_pelvis_i]),
+                &mat3_transpose(&mat4_rot(&host_sk.bind[self.h_pelvis_i])),
+            );
+            let virtual_shaft =
+                vec3_add(vec3_scale(self.h_bfwd, 17.8), vec3_scale(self.h_bup, 3.0));
+            let base = vec3_sub(vec3_add(hp_pos, vec3_scale(hp_fwd, 2.5)), vec3_scale(hp_up, 9.5));
+            let tip = vec3_add(base, mat3_mul_vec3(&r_pelv, virtual_shaft));
+            (base, tip)
+        };
+        // At median pelvic thrust, the vaginal orifice sits ~42% from shaft base toward tip
+        // so the shaft enters coaxially (~58% depth) with natural exterior base clearance.
+        let entry = vec3_add(b, vec3_scale(vec3_sub(t, b), 0.42));
+        (b, t, entry)
+    }
+
+    /// Returns the partner's rotated 3D anatomical target point under placement `pmat`.
+    pub fn partner_anchor_point(
+        &self,
+        partner_sk: &Skeleton,
+        p_frame: &[Mat4],
+        pmat: &Mat4,
+        mode: &str,
+        probe_base: Vec3,
+    ) -> Vec3 {
+        let zero = [0.0; 3];
+        match mode {
+            "mouth" => {
+                partner_mouth_entrance(
+                    partner_sk,
+                    p_frame,
+                    pmat,
+                    self.p_head_i,
+                    self.p_neck_i,
+                    self.p_bfwd,
+                    self.p_bup,
+                    self.lip_local_head,
+                    zero,
+                )
+                .center
+            }
+            "chest" | "chest_mouth" => {
+                partner_cleavage_anchor(
+                    partner_sk,
+                    p_frame,
+                    pmat,
+                    self.p_bfwd,
+                    self.p_bup,
+                    self.breast_roots,
+                    zero,
+                )
+                .0
+            }
+            "foot" => partner_foot_anchor(partner_sk, p_frame, pmat, probe_base, "auto", zero, zero)
+                .map(|x| x.0)
+                .unwrap_or_else(|| mat4_trans(&mat4_mul(pmat, &p_frame[self.p_pelvis_i]))),
+            "armpit" => {
+                partner_armpit_anchor(
+                    partner_sk,
+                    p_frame,
+                    pmat,
+                    probe_base,
+                    self.p_bfwd,
+                    self.p_bup,
+                    zero,
+                )
+                .map(|x| x.0)
+                .unwrap_or_else(|| mat4_trans(&mat4_mul(pmat, &p_frame[self.p_pelvis_i])))
+            }
+            "left_hand" => partner_palm_anchor(partner_sk, p_frame, pmat, true, zero)
+                .map(|x| x.0)
+                .unwrap_or_else(|| mat4_trans(&mat4_mul(pmat, &p_frame[self.p_pelvis_i]))),
+            "right_hand" => partner_palm_anchor(partner_sk, p_frame, pmat, false, zero)
+                .map(|x| x.0)
+                .unwrap_or_else(|| mat4_trans(&mat4_mul(pmat, &p_frame[self.p_pelvis_i]))),
+            _ => {
+                partner_pelvic_anchor(
+                    partner_sk,
+                    p_frame,
+                    pmat,
+                    self.p_pelvis_i,
+                    self.p_bfwd,
+                    self.p_bup,
+                    self.pelvis_local_hips,
+                    zero,
+                )
+                .0
+            }
+        }
+    }
 }
 
 /// Solves for the internal virtual canal aim target `E + s * C` while constraining the perpendicular

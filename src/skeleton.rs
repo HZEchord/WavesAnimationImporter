@@ -355,6 +355,10 @@ impl Skeleton {
             .filter(|c| sk.index.contains_key(&c.bone))
             .collect();
 
+        if sk.custom_mesh {
+            align_shifted_lower_leg_bind_bones(&mut sk);
+        }
+
         Ok(sk)
     }
 
@@ -801,6 +805,154 @@ fn apply_corrective_knee_bones(
     }
 }
 
+/// Auto-centers shifted lower-leg bind bones (`Bip001{L,R}Calf`, `Knee_{F,B}`, `CalfTwist`,
+/// `Foot` and foot descendants) onto the actual sculpted mesh centerline when a custom WWMI mod
+/// (such as shortened/resculpted body mods) sits `>= 1.5 cm` off the scaled base skeleton in Y.
+/// Leaves properly centered models (`< 1.5 cm`) 100% untouched and keeps bind-pose skinning exact.
+fn align_shifted_lower_leg_bind_bones(sk: &mut Skeleton) {
+    let Some(ref mesh_dir) = sk.mesh_dir else {
+        return;
+    };
+    let Ok(pos_raw) = fs::read(mesh_dir.join("Position.buf")) else {
+        return;
+    };
+    let Ok(idx_raw) = fs::read(mesh_dir.join("Index.buf")) else {
+        return;
+    };
+    let nv = pos_raw.len() / 12;
+    if nv == 0 || idx_raw.len() < 12 {
+        return;
+    }
+
+    // Gather vertices belonging to non-hair/non-face body/leg sections.
+    let mut use_v = vec![false; nv];
+    let total_idx = idx_raw.len() / 4;
+    for sec in &sk.sections {
+        if matches!(
+            sec.kind.as_str(),
+            "hair" | "bangs" | "face" | "eye" | "star" | "fur" | "hidden"
+        ) {
+            continue;
+        }
+        let end = (sec.first_index + sec.index_count).min(total_idx);
+        for k in sec.first_index.min(end)..end {
+            let vi = u32::from_le_bytes(idx_raw[k * 4..k * 4 + 4].try_into().unwrap()) as usize;
+            if vi < nv {
+                use_v[vi] = true;
+            }
+        }
+    }
+
+    let read_pt = |vi: usize| -> [f64; 3] {
+        let o = vi * 12;
+        [
+            f32::from_le_bytes(pos_raw[o..o + 4].try_into().unwrap()) as f64,
+            f32::from_le_bytes(pos_raw[o + 4..o + 8].try_into().unwrap()) as f64,
+            f32::from_le_bytes(pos_raw[o + 8..o + 12].try_into().unwrap()) as f64,
+        ]
+    };
+
+    let mut shifts: HashMap<usize, f64> = HashMap::new();
+
+    for side in ["L", "R"] {
+        let (Some(&calf_i), Some(&foot_i)) = (
+            sk.index.get(&format!("Bip001{side}Calf")),
+            sk.index.get(&format!("Bip001{side}Foot")),
+        ) else {
+            continue;
+        };
+        let kp = mat4_trans(&sk.bind[calf_i]);
+        let fp = mat4_trans(&sk.bind[foot_i]);
+
+        let sample_y_mid = |bx: f64, bz: f64| -> Option<f64> {
+            let mut ymin = f64::INFINITY;
+            let mut ymax = f64::NEG_INFINITY;
+            let mut cnt = 0usize;
+            for (vi, &ok) in use_v.iter().enumerate() {
+                if !ok {
+                    continue;
+                }
+                let p = read_pt(vi);
+                if (p[2] - bz).abs() < 2.0 && (p[0] - bx).abs() < 6.0 {
+                    ymin = ymin.min(p[1]);
+                    ymax = ymax.max(p[1]);
+                    cnt += 1;
+                }
+            }
+            if cnt >= 6 {
+                Some(0.5 * (ymin + ymax))
+            } else {
+                None
+            }
+        };
+
+        let (Some(ky_mesh), Some(fy_mesh)) =
+            (sample_y_mid(kp[0], kp[2]), sample_y_mid(fp[0], fp[2]))
+        else {
+            continue;
+        };
+        let dy_knee = (ky_mesh - kp[1]).clamp(-6.0, 6.0);
+        let dy_foot = (fy_mesh - fp[1]).clamp(-6.0, 6.0);
+        if dy_knee.abs() < 1.5 || dy_foot.abs() < 1.8 || (dy_knee * dy_foot) <= 0.0 {
+            continue;
+        }
+
+        // Shift knee/calf pivot bones by `dy_knee`, mid-calf twist by average, foot & descendants by `dy_foot`.
+        shifts.insert(calf_i, dy_knee);
+        for nm in [
+            format!("Bip001_{side}_Calf"),
+            format!("Bip001_{side}_Knee_F"),
+            format!("Bip001_{side}_Knee_B"),
+        ] {
+            if let Some(&bi) = sk.index.get(&nm) {
+                shifts.insert(bi, dy_knee);
+            }
+        }
+        if let Some(&tw_i) = sk.index.get(&format!("Bip001_{side}_CalfTwist")) {
+            shifts.insert(tw_i, 0.5 * (dy_knee + dy_foot));
+        }
+        shifts.insert(foot_i, dy_foot);
+        // Propagate `dy_foot` to every descendant of `Bip001{side}Foot` (toes, heels, etc.).
+        for bi in 0..sk.names.len() {
+            if bi == foot_i {
+                continue;
+            }
+            let mut cur = sk.parents[bi];
+            while cur >= 0 {
+                if cur as usize == foot_i {
+                    shifts.insert(bi, dy_foot);
+                    break;
+                }
+                cur = sk.parents[cur as usize];
+            }
+        }
+    }
+
+    if shifts.is_empty() {
+        return;
+    }
+
+    for (&bi, &dy) in &shifts {
+        sk.bind[bi][1][3] += dy;
+    }
+    let n = sk.bind.len();
+    for i in 0..n {
+        sk.inv_bind[i] = mat4_inv_affine(&sk.bind[i]);
+    }
+    for i in 0..n {
+        let p = sk.parents[i];
+        sk.local_bind[i] = if p < 0 {
+            sk.bind[i]
+        } else {
+            mat4_mul(&sk.inv_bind[p as usize], &sk.bind[i])
+        };
+    }
+    crate::diag::info(
+        "RIG",
+        &format!("auto-centered {} shifted lower-leg bind bone(s) onto mesh centerline", shifts.len()),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -841,6 +993,98 @@ mod tests {
             assert!(vec3_dot(kept, right) > 0.9999, "{bone} does not turn about the right axis");
             let angle = ((turn[0][0] + turn[1][1] + turn[2][2] - 1.0) / 2.0).acos().to_degrees();
             assert!((angle - 30.0).abs() < 0.1, "{bone} turned {angle}");
+        }
+    }
+
+    #[test]
+    fn shifted_lower_leg_mesh_auto_aligns_calf_and_foot_bind_bones() {
+        let mut sk = Skeleton::load_builtin("yangyang").unwrap();
+        sk.custom_mesh = true;
+        let calf_i = sk.index["Bip001LCalf"];
+        let foot_i = sk.index["Bip001LFoot"];
+        let kp = mat4_trans(&sk.bind[calf_i]);
+        let fp = mat4_trans(&sk.bind[foot_i]);
+
+        // Build synthetic mesh rings at knee and ankle shifted -3.2 cm in Y (like short_aemeath)
+        let shift_y = -3.2_f64;
+        let mut positions: Vec<[f32; 3]> = Vec::new();
+        for &(bx, by, bz) in &[(kp[0], kp[1] + shift_y, kp[2]), (fp[0], fp[1] + shift_y, fp[2])] {
+            for k in 0..8 {
+                let ang = (k as f64) * std::f64::consts::TAU / 8.0;
+                positions.push([
+                    (bx + 2.0 * ang.cos()) as f32,
+                    (by + 2.0 * ang.sin()) as f32,
+                    bz as f32,
+                ]);
+            }
+        }
+        let indices: Vec<u32> = (0..positions.len() as u32)
+            .flat_map(|i| [i, (i + 1) % positions.len() as u32, (i + 2) % positions.len() as u32])
+            .collect();
+        sk.sections = vec![SectionDef {
+            section: 0,
+            kind: "down".to_string(),
+            auto_kind: None,
+            material: "nude".to_string(),
+            blend_mode: None,
+            opacity: None,
+            first_index: 0,
+            index_count: indices.len(),
+            vertex_count: positions.len(),
+            ue4_base_index: None,
+            ue4_bone_map: Vec::new(),
+            local_to_skeleton: BTreeMap::new(),
+            textures: HashMap::new(),
+        }];
+
+        let tmp = std::env::temp_dir().join(format!("wai_calf_align_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let pos_bytes: Vec<u8> = positions
+            .iter()
+            .flat_map(|p| p.iter().flat_map(|c| c.to_le_bytes()))
+            .collect();
+        let idx_bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        fs::write(tmp.join("Position.buf"), &pos_bytes).unwrap();
+        fs::write(tmp.join("Index.buf"), &idx_bytes).unwrap();
+
+        sk.mesh_dir = Some(tmp.clone());
+        align_shifted_lower_leg_bind_bones(&mut sk);
+        let _ = fs::remove_dir_all(&tmp);
+
+        assert!(
+            (sk.bind[calf_i][1][3] - (kp[1] + shift_y)).abs() < 0.05,
+            "expected Bip001LCalf Y centered to {}, got {}",
+            kp[1] + shift_y,
+            sk.bind[calf_i][1][3]
+        );
+        assert!(
+            (sk.bind[foot_i][1][3] - (fp[1] + shift_y)).abs() < 0.05,
+            "expected Bip001LFoot Y centered to {}, got {}",
+            fp[1] + shift_y,
+            sk.bind[foot_i][1][3]
+        );
+        // Identity clip must still produce exact identity skin matrices!
+        let clip = Clip {
+            format: FORMAT_NAME.to_string(),
+            version: 1,
+            name: "bind".to_string(),
+            fps: 30.0,
+            loop_anim: false,
+            frame_count: 1,
+            tracks: HashMap::new(),
+            morphs: HashMap::new(),
+            gaze_yaw: None,
+            gentle_smile: 0.0,
+        };
+        let skin = sk.skin_matrices(&clip, false);
+        for &bi in &[calf_i, foot_i] {
+            for r in 0..4 {
+                for c in 0..4 {
+                    let want = if r == c { 1.0 } else { 0.0 };
+                    assert!((skin[0][bi][r][c] - want).abs() < 1e-9);
+                }
+            }
         }
     }
 }

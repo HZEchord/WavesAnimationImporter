@@ -1977,12 +1977,235 @@ fn bind_leg_ends_to_feet(
     changed
 }
 
+#[inline]
+fn smoothstep_thigh(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Surgically tapers overly long `Bip001Pelvis` weight tails along the upper femur cylinder
+/// (`t` in `-0.02..0.48`, tight radius `<= 0.34 * femur_len`) so deep hip flexion eliminates the
+/// anterior inguinal LBS collapse notch and posterior gluteal-fold spike without altering the
+/// buttock contour, central vulva/perineum, mid/lower thigh, or original `Thigh/ThighTwist` ratios.
+fn taper_upper_thigh_pelvis_tail(
+    blend: &mut [u8],
+    stride: usize,
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    skeleton: &Skeleton,
+) -> usize {
+    if !skeleton.custom_mesh || !matches!(stride, 8 | 16) || positions.is_empty() {
+        return 0;
+    }
+    let Some(&pelv_g) = skeleton.index.get("Bip001Pelvis") else {
+        return 0;
+    };
+    let half = stride / 2;
+    let nv = positions.len().min(blend.len() / stride);
+
+    // Detect bind-pose forward Y sign (+1 or -1) from Foot -> Toe0.
+    let fwd_y_sign = if let (Some(&ft), Some(&to)) = (
+        skeleton.index.get("Bip001LFoot"),
+        skeleton.index.get("Bip001LToe0"),
+    ) {
+        if skeleton.bind[to][1][3] >= skeleton.bind[ft][1][3] {
+            1.0_f64
+        } else {
+            -1.0_f64
+        }
+    } else {
+        1.0_f64
+    };
+
+    let mut changed = 0usize;
+    let mut seen_sec_v = vec![false; nv];
+
+    for sec in &skeleton.sections {
+        if matches!(
+            sec.kind.as_str(),
+            "hair" | "bangs" | "face" | "eye" | "star" | "fur" | "hidden"
+        ) {
+            continue;
+        }
+        let end = (sec.first_index + sec.index_count).min(indices.len());
+        if sec.first_index >= end {
+            continue;
+        }
+        let l2s: HashMap<u8, usize> = sec
+            .local_to_skeleton
+            .iter()
+            .filter_map(|(k, &v)| Some((k.parse::<u8>().ok()?, v)))
+            .collect();
+        if !l2s.values().any(|&g| g == pelv_g) {
+            continue;
+        }
+
+        let mut sec_verts: Vec<usize> = Vec::new();
+        for &raw_vi in &indices[sec.first_index..end] {
+            let vi = raw_vi as usize;
+            if vi < nv && !seen_sec_v[vi] {
+                seen_sec_v[vi] = true;
+                sec_verts.push(vi);
+            }
+        }
+        for &vi in &sec_verts {
+            seen_sec_v[vi] = false;
+        }
+
+        for (side, sign) in [("L", 1.0_f64), ("R", -1.0_f64)] {
+            let (Some(&th_g), Some(&ca_g)) = (
+                skeleton.index.get(&format!("Bip001{side}Thigh")),
+                skeleton.index.get(&format!("Bip001{side}Calf")),
+            ) else {
+                continue;
+            };
+            let mut thigh_fam: HashSet<usize> = HashSet::from([th_g]);
+            for suffix in ["ThighTwist", "ThighTwist1", "ThighTwist2"] {
+                if let Some(&g) = skeleton.index.get(&format!("Bip001{side}{suffix}")) {
+                    thigh_fam.insert(g);
+                }
+            }
+            if !l2s.values().any(|g| thigh_fam.contains(g)) {
+                continue;
+            }
+
+            let hip_p = [
+                skeleton.bind[th_g][0][3],
+                skeleton.bind[th_g][1][3],
+                skeleton.bind[th_g][2][3],
+            ];
+            let knee_p = [
+                skeleton.bind[ca_g][0][3],
+                skeleton.bind[ca_g][1][3],
+                skeleton.bind[ca_g][2][3],
+            ];
+            let seg = [
+                knee_p[0] - hip_p[0],
+                knee_p[1] - hip_p[1],
+                knee_p[2] - hip_p[2],
+            ];
+            let seg_l2 = seg[0] * seg[0] + seg[1] * seg[1] + seg[2] * seg[2];
+            if seg_l2 < 64.0 {
+                continue;
+            }
+            let seg_len = seg_l2.sqrt();
+            let hip_x = hip_p[0].abs().max(4.0);
+
+            for &vi in &sec_verts {
+                let p = [
+                    positions[vi][0] as f64,
+                    positions[vi][1] as f64,
+                    positions[vi][2] as f64,
+                ];
+                let sx = p[0] * sign;
+                if sx < 0.42 * hip_x {
+                    continue;
+                }
+                let rel = [p[0] - hip_p[0], p[1] - hip_p[1], p[2] - hip_p[2]];
+                let t = (rel[0] * seg[0] + rel[1] * seg[1] + rel[2] * seg[2]) / seg_l2;
+                if !(-0.02..=0.48).contains(&t) {
+                    continue;
+                }
+                let proj = [
+                    rel[0] - t * seg[0],
+                    rel[1] - t * seg[1],
+                    rel[2] - t * seg[2],
+                ];
+                let rad = (proj[0] * proj[0] + proj[1] * proj[1] + proj[2] * proj[2]).sqrt();
+                if rad > 0.34 * seg_len {
+                    continue;
+                }
+                let ant_off = (p[1] - (hip_p[1] + t * seg[1])) * fwd_y_sign;
+                if ant_off < -0.26 * seg_len {
+                    continue;
+                }
+
+                let bo = vi * stride;
+                let mut w_pelv = 0.0_f64;
+                let mut w_th = 0.0_f64;
+                let mut w_tot = 0.0_f64;
+                for k in 0..half {
+                    let wt = blend[bo + half + k] as f64;
+                    if wt <= 0.0 {
+                        continue;
+                    }
+                    w_tot += wt;
+                    if let Some(&g) = l2s.get(&blend[bo + k]) {
+                        if g == pelv_g {
+                            w_pelv += wt;
+                        } else if thigh_fam.contains(&g) {
+                            w_th += wt;
+                        }
+                    }
+                }
+                if w_pelv <= 0.0 || w_th <= 0.0 || (w_pelv + w_th) < 0.90 * w_tot {
+                    continue;
+                }
+
+                let lat_f = smoothstep_thigh(0.42 * hip_x, 0.72 * hip_x, sx);
+                let ant_blend = smoothstep_thigh(-1.5, 1.5, ant_off);
+                let t_start = 0.14 * (1.0 - ant_blend);
+                let t_end = 0.28 * (1.0 - ant_blend) + 0.14 * ant_blend;
+                let ax_f = smoothstep_thigh(t_start, t_end, t);
+                let cap_pelv = (w_pelv + w_th) * (1.0 - lat_f * ax_f);
+                if cap_pelv >= w_pelv - 0.5 {
+                    continue;
+                }
+
+                let new_pelv = cap_pelv;
+                let scale_th = ((w_pelv + w_th) - new_pelv) / w_th;
+                let mut new_w = [0.0_f64; 8];
+                let mut new_l = [0u8; 8];
+                let mut sum_w = 0.0_f64;
+                for k in 0..half {
+                    let loc = blend[bo + k];
+                    let wt = blend[bo + half + k] as f64;
+                    if wt <= 0.0 {
+                        continue;
+                    }
+                    let fw = match l2s.get(&loc) {
+                        Some(&g) if g == pelv_g => new_pelv * (wt / w_pelv),
+                        Some(&g) if thigh_fam.contains(&g) => wt * scale_th,
+                        _ => wt,
+                    };
+                    new_l[k] = loc;
+                    new_w[k] = fw;
+                    sum_w += fw;
+                }
+                if sum_w <= 1e-6 {
+                    continue;
+                }
+                let mut q_w = [0i32; 8];
+                let mut q_sum = 0i32;
+                let mut max_slot = 0usize;
+                for k in 0..half {
+                    let qv = ((new_w[k] / sum_w) * 255.0).round() as i32;
+                    q_w[k] = qv;
+                    q_sum += qv;
+                    if qv > q_w[max_slot] {
+                        max_slot = k;
+                    }
+                }
+                q_w[max_slot] += 255 - q_sum;
+                for k in 0..half {
+                    let fw = q_w[k].clamp(0, 255) as u8;
+                    blend[bo + k] = if fw > 0 { new_l[k] } else { 0 };
+                    blend[bo + half + k] = fw;
+                }
+                changed += 1;
+            }
+        }
+    }
+    changed
+}
+
 /// Copies the bone weights into the stage.
 pub(crate) fn copy_blend(skeleton: &Skeleton, mesh_dir: &Path, src: &str, dst: &Path) -> Result<()> {
     let mut blend = fs::read(mesh_dir.join(src))?;
     let colors = fs::read(mesh_dir.join("Color.buf"))?;
     let added = |v: usize| colors.get(v * 4..v * 4 + 3).is_some_and(|c| c == UNPAINTED);
-    if (0..colors.len() / 4).any(added) {
+    let need_geom = skeleton.custom_mesh || (0..colors.len() / 4).any(added);
+    if need_geom {
         let floats = |name: &str| -> Result<Vec<[u8; 4]>> {
             Ok(fs::read(mesh_dir.join(name))?.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect())
         };
@@ -1993,9 +2216,18 @@ pub(crate) fn copy_blend(skeleton: &Skeleton, mesh_dir: &Path, src: &str, dst: &
         let indices: Vec<u32> = floats("Index.buf")?.into_iter().map(u32::from_le_bytes).collect();
         let stride = blend.len() / positions.len().max(1);
         if matches!(stride, 8 | 16) {
-            let n = bind_leg_ends_to_feet(&mut blend, stride, &positions, &indices, &added, skeleton);
-            if n > 0 {
-                crate::diag::info("STAGE", &format!("bound {n} leg vertices to the feet"));
+            if (0..colors.len() / 4).any(added) {
+                let n = bind_leg_ends_to_feet(&mut blend, stride, &positions, &indices, &added, skeleton);
+                if n > 0 {
+                    crate::diag::info("STAGE", &format!("bound {n} leg vertices to the feet"));
+                }
+            }
+            let nt = taper_upper_thigh_pelvis_tail(&mut blend, stride, &positions, &indices, skeleton);
+            if nt > 0 {
+                crate::diag::info(
+                    "STAGE",
+                    &format!("smoothed upper-thigh pelvis crease on {nt} vertices"),
+                );
             }
         }
     }
@@ -2193,5 +2425,68 @@ mod marker_tests {
 
         assert_eq!(slices.get(&0), Some(&(6, 3)), "only the 2nd triangle (3 indices) belongs to phallus");
         assert_eq!(merged_idx.len(), (6 + 3) * 4);
+    }
+
+    #[test]
+    fn upper_thigh_pelvis_tail_taper_spares_buttock_vulva_and_mid_thigh() {
+        let mut sk = Skeleton::load_builtin("yangyang").unwrap();
+        sk.custom_mesh = true;
+        let pelv_i = sk.index["Bip001Pelvis"];
+        let lth_i = sk.index["Bip001LThigh"];
+        let ltw_i = sk.index["Bip001LThighTwist"];
+        let lca_i = sk.index["Bip001LCalf"];
+
+        let hip = [
+            sk.bind[lth_i][0][3] as f32,
+            sk.bind[lth_i][1][3] as f32,
+            sk.bind[lth_i][2][3] as f32,
+        ];
+        let seg_z = (sk.bind[lth_i][2][3] - sk.bind[lca_i][2][3]) as f32;
+        let fwd_sign = if sk.bind[sk.index["Bip001LToe0"]][1][3] >= sk.bind[sk.index["Bip001LFoot"]][1][3] {
+            1.0_f32
+        } else {
+            -1.0_f32
+        };
+
+        // v0: anterior upper-thigh crease (t=0.12, ant_off=+3cm) -> Pelvis should drop strongly
+        // v1: posterior buttock (t=0.10, ant_off=-10cm) -> untouched
+        // v2: medial vulva/crotch (x=0.1*hip_x) -> untouched
+        // v3: mid-thigh (t=0.55) -> untouched
+        let positions = [
+            [hip[0] * 1.0, hip[1] + 3.0 * fwd_sign, hip[2] - 0.12 * seg_z],
+            [hip[0] * 1.0, hip[1] - 10.0 * fwd_sign, hip[2] - 0.10 * seg_z],
+            [hip[0] * 0.1, hip[1] + 1.0 * fwd_sign, hip[2] - 0.15 * seg_z],
+            [hip[0] * 1.0, hip[1] + 2.0 * fwd_sign, hip[2] - 0.55 * seg_z],
+        ];
+        sk.sections = vec![SectionDef {
+            section: 0,
+            kind: "down".to_string(),
+            auto_kind: None,
+            material: "nude".to_string(),
+            blend_mode: None,
+            opacity: None,
+            first_index: 0,
+            index_count: 6,
+            vertex_count: 4,
+            ue4_base_index: None,
+            ue4_bone_map: Vec::new(),
+            local_to_skeleton: BTreeMap::from([
+                ("0".to_string(), pelv_i),
+                ("1".to_string(), ltw_i),
+            ]),
+            textures: HashMap::new(),
+        }];
+
+        let mut blend = Vec::new();
+        for _ in 0..4 {
+            blend.extend_from_slice(&[0, 1, 0, 0, 150, 105, 0, 0]);
+        }
+        let indices = [0u32, 1, 2, 1, 2, 3];
+        let changed = taper_upper_thigh_pelvis_tail(&mut blend, 8, &positions, &indices, &sk);
+        assert_eq!(changed, 1, "only anterior upper-thigh vertex v0 should be tapered");
+        assert!(blend[4] < 60, "v0 Pelvis weight should drop well below 60, got {}", blend[4]);
+        assert_eq!(blend[8 + 4], 150, "buttock v1 must stay untouched");
+        assert_eq!(blend[16 + 4], 150, "medial vulva v2 must stay untouched");
+        assert_eq!(blend[24 + 4], 150, "mid-thigh v3 must stay untouched");
     }
 }

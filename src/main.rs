@@ -17,6 +17,7 @@ mod library;
 mod live_bridge;
 mod math;
 mod mod_scan;
+mod no_dither;
 mod pair_align;
 mod paired;
 mod pak_reader;
@@ -1299,6 +1300,20 @@ fn cmd_library_cmd(args: &[String]) -> Result<()> {
                 json_args.get("in_place").and_then(|v| v.as_bool()).unwrap_or(false),
             )?
             .map(|p| serde_json::json!({ "right": p.right, "forward": p.forward }))),
+        "auto-align-pose" => {
+            let in_place = json_args.get("in_place").and_then(|v| v.as_bool()).unwrap_or(false);
+            let cur_yaw = json_args.get("yaw").and_then(|v| v.as_f64()).unwrap_or(180.0);
+            let target = str_arg("target").unwrap_or_else(|| "auto".to_string());
+            lib.auto_align_pose_target(
+                &str_arg("host_id").context("host_id required")?,
+                &str_arg("host_motion").context("host_motion required")?,
+                &str_arg("partner_id").context("partner_id required")?,
+                &str_arg("partner_motion").context("partner_motion required")?,
+                &target,
+                cur_yaw,
+                in_place,
+            )?
+        }
         "update-spawn-config" => {
             let (p, _) = lib.update_spawn_config_live(str_arg("char_id").as_deref())?;
             serde_json::json!({"path": p.to_string_lossy()})

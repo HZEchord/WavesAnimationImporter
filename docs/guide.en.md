@@ -166,6 +166,7 @@ Press F10 in the game again every time you apply the stage.
 | Alt + ↑ / ↓ | Faster or slower |
 | Alt + Home / End | With several spawned characters: show just one of them, or all |
 | Alt + Numpad 0 | Open the in-game overlay. Ctrl + Alt + 0 also works |
+| Ctrl + Alt + T | Turn "Solid up close" on or off. Tick it on the Play page first |
 
 ---
 

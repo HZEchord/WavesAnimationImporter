@@ -273,7 +273,7 @@
     transition: width 0.14s linear;
   }
 
-  .quick-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 11px; padding: 8px 12px; }
+  .quick-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 8px; padding: 8px 12px; }
   .quick-item { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .quick-item > .muted { white-space: nowrap; }
   .more { position: relative; }
@@ -527,7 +527,7 @@
       <div class="card quick-bar" id="quickBar">
         <div class="quick-item">
           <span class="muted">&#x1F4BE; 已存舞台</span>
-          <select id="pairSelect" style="width:165px"></select>
+          <select id="pairSelect" style="width:125px"></select>
           <button id="btnLoadPair">載入並套用</button>
           <button id="btnSavePair">＋ 儲存目前舞台</button>
         </div>
@@ -544,6 +544,7 @@
         <label class="chk"><input type="checkbox" id="chkSpawnEnabled" checked /> 顯示生成角色</label>
         <label class="chk"><input type="checkbox" id="quickChestPhys" checked /> 胸部物理</label>
         <label class="chk"><input type="checkbox" id="quickHairPhys" checked /> 衣物／頭髮物理</label>
+        <label class="chk" title="鏡頭拉近時，角色不會變成網點或淡出。切換後回遊戲按 F10，沒有變化就重開遊戲。遊戲故意讓角色淡出的地方也會受影響。"><input type="checkbox" id="chkNoDither" /> 靠近時不透明</label>
         <div class="quick-item">
           <details class="more" id="bgmMore">
             <summary><span id="quickBgm" class="one-line" style="display:inline-block;max-width:120px;vertical-align:bottom">&#x1F3B5; 音樂</span> &#x25BE;</summary>
@@ -876,7 +877,7 @@
               <span class="muted field">吸附模式</span>
               <select id="selAttachMode" class="grow" title="正面接觸時自動計算張嘴與高潮累積">
                 <option value="off">吸附：關閉</option>
-                <option value="auto">吸附：自動判定</option>
+                <option value="auto" selected>吸附：自動判定</option>
                 <option value="pelvis">吸附：骨盆接觸</option>
                 <option value="mouth">吸附：口部接觸（純口交）</option>
                 <option value="chest">吸附：胸部吸附（乳交）</option>
@@ -1201,6 +1202,7 @@
     <div class="row">
       <span class="muted" style="width:62px">生成角色</span>
       <select id="ovPartnerChar" class="grow"></select>
+      <label class="chk" title="鏡頭拉近時，角色不會變成網點或淡出。切換後回遊戲按 F10，沒有變化就重開遊戲。遊戲故意讓角色淡出的地方也會受影響。"><input type="checkbox" id="ovNoDither" /> 靠近時不透明</label>
     </div>
     <div class="row-wrap" id="ovPartnerPills"></div>
     <div class="row">
@@ -1345,6 +1347,7 @@ window.__WAI_PUSH = (ev) => {
   }
   if (ev.type === 'state') refreshState();
   if (ev.type === 'language') { if (APP?.settings) APP.settings.language = ev.language; applyI18n(ev.language); }
+  if (ev.type === 'no-dither') { if (APP) APP.no_dither = ev.on; syncNoDither(); }
   if (ev.type === 'bgm') updateBgmUi(ev.bgm);
   if (ev.type === 'climax') updateClimaxUi(ev.climax);
 };
@@ -1679,7 +1682,14 @@ function syncInterUi() {
 
 function recallPairCalibration(hostId, partnerId) {
   const cal = APP?.settings?.pair_calibrations?.[`${hostId}->${partnerId}`];
-  if (!cal) return false;
+  const selAttach = document.getElementById('selAttachMode');
+  if (!cal) {
+    if (selAttach) {
+      selAttach.value = APP?.settings?.attach_mode || 'auto';
+      updateAttachContextVisibility();
+    }
+    return false;
+  }
   const p = DRAFT_PARTNERS[ACTIVE_P_IDX];
   if (p && p.character === partnerId) {
     p.right = cal.right ?? p.right;
@@ -1699,8 +1709,8 @@ function recallPairCalibration(hostId, partnerId) {
       document.getElementById(vId).textContent = v.toFixed(1);
     }
   }
-  if (cal.attach_mode) {
-    document.getElementById('selAttachMode').value = cal.attach_mode;
+  if (selAttach) {
+    selAttach.value = cal.attach_mode || 'auto';
     updateAttachContextVisibility();
   }
   if (typeof cal.breast_partner_hands === 'boolean') document.getElementById('chkBreastPartnerHands').checked = cal.breast_partner_hands;
@@ -2015,6 +2025,7 @@ function renderPartnerControls() {
   document.getElementById('quickChestPhys').checked = s.chest_physics !== false;
   document.getElementById('quickHairPhys').checked = s.hair_physics !== false;
   document.getElementById('chkNoNumpad').checked = !!s.no_numpad_mode;
+  syncNoDither();
   DRAFT_EXPR = {
     expr_preset: s.expr_preset ?? 0,
     expr_blend: s.expr_blend ?? 0.0,
@@ -2344,7 +2355,7 @@ function buildStageSavePayload() {
     expr_brow: DRAFT_EXPR.expr_brow ?? 0.0,
     expr_gaze: DRAFT_EXPR.expr_gaze ?? 0.0,
     eye_follow_mode: document.getElementById('selEyeFollow')?.value || 'host_face',
-    attach_mode: document.getElementById('selAttachMode')?.value || 'off',
+    attach_mode: document.getElementById('selAttachMode')?.value || 'auto',
     attach_offset: [
       Number(document.getElementById('slAttachX')?.value) || 0,
       Number(document.getElementById('slAttachY')?.value) || 0,
@@ -2438,7 +2449,7 @@ async function openPreview3D(req, opts = {}) {
   logLine('正在計算 3D 骨架與網格輪廓預覽…');
   const fullReq = { ...req };
   if (fullReq.stage) {
-    fullReq.attach_mode = document.getElementById('selAttachMode')?.value || APP?.settings?.attach_mode || 'off';
+    fullReq.attach_mode = document.getElementById('selAttachMode')?.value || APP?.settings?.attach_mode || 'auto';
     fullReq.attach_offset = [
       Number(document.getElementById('slAttachX')?.value || 0),
       Number(document.getElementById('slAttachY')?.value || 0),
@@ -3407,12 +3418,28 @@ function skippedUpdateVersion() {
   try { return localStorage.getItem(SKIP_UPDATE_KEY) || ''; } catch (e) { return ''; }
 }
 
+function syncNoDither() {
+  for (const id of ['chkNoDither', 'ovNoDither']) document.getElementById(id).checked = !!APP?.no_dither;
+}
+
+async function setNoDither(e) {
+  const on = e.target.checked;
+  try {
+    await POST('set-no-dither', { on });
+    if (APP) APP.no_dither = on;
+    const msg = on ? '「靠近時不透明」已開啟，回遊戲按 F10。沒有變化就重開遊戲。' : '「靠近時不透明」已關閉，回遊戲按 F10。沒有變化就重開遊戲。';
+    if (IS_OVERLAY) document.getElementById('ovStatus').textContent = tr(msg); else logLine(msg);
+  } catch (err) { alert(err.message); }
+  syncNoDither();
+}
+
 function showAllKeys() {
   const rows = [
     ['F10', '重新載入'], ['Alt + Insert', '顯示/收起生成角色'], ['F7', '切換主控動作或外觀'], ['F5', '動作從頭播放'],
     ['Alt + Num1–9', '切換動作槽位'], ['Ctrl + Alt + 1–9', '切換動作槽位（無小鍵盤模式）'],
     ['Alt + ↑ / ↓', '動作加快或放慢'], ['Alt + ← / →', '切換生成角色'],
     ['Ctrl + Alt + Insert', '切換主控的顯示方式'], ['Ctrl + Alt + M', '切換表情預設'], ['Alt + Num0 / Ctrl + Alt + 0', '遊戲懸浮面板'],
+    ['Ctrl + Alt + T', '開關「靠近時不透明」（要先在播放頁勾選）'],
   ];
   showModal('全部快捷鍵', `<table>${rows.map(([k, t]) => `<tr><td style="width:46%"><b translate="no">${k}</b></td><td>${t}</td></tr>`).join('')}</table>`,
     [{ label: '關閉', cls: 'primary', onClick: closeModal }]);
@@ -3468,14 +3495,13 @@ async function runOneClickAutoPoseAlign(targetOverride) {
   p.forward = res.forward;
   p.up = res.up;
   p.yaw = res.yaw;
-  if (res.attach_mode) {
-    document.getElementById('selAttachMode').value = res.attach_mode;
-    updateAttachContextVisibility();
-  }
+  const nextAttachMode = (!target || target === 'auto') ? 'auto' : (res.attach_mode || 'auto');
+  document.getElementById('selAttachMode').value = nextAttachMode;
+  updateAttachContextVisibility();
   renderPartnerControls();
   drawRadar();
   autoLive();
-  logLine(`已完成一鍵體位自動對齊（吸附：${res.attach_mode}，前 ${res.forward} / 右 ${res.right} / 高 ${res.up}）`);
+  logLine(`已完成一鍵體位自動對齊（判定部位：${res.detected_target || nextAttachMode}，吸附：${nextAttachMode}，前 ${res.forward} / 右 ${res.right} / 高 ${res.up}）`);
 }
 
 const shortName = n => String(n).replace(/\s*\[[^\]]*\]\s*$/, '') || String(n);
@@ -3495,6 +3521,7 @@ function renderPartnerPills() {
     b.textContent = filled ? `#${i + 1} ${APP.characters.find(x => x.id === id)?.name || id}${star}` : `＋ 生成角色 #${i + 1}`;
     b.onclick = () => {
       ACTIVE_P_IDX = i;
+      if (filled && id) recallPairCalibration(APP.settings.character, id);
       renderPartnerControls(); drawRadar(); alignPair(false);
       if (!filled) document.getElementById('partnerChar').focus();
     };
@@ -3695,6 +3722,8 @@ function wireMainEvents() {
     };
   });
 
+  document.getElementById('chkNoDither').onchange = setNoDither;
+
   // Quick physics toggles on Play tab
   document.getElementById('quickChestPhys').onchange = async (e) => {
     document.getElementById('setChestPhys').checked = e.target.checked;
@@ -3860,6 +3889,8 @@ function wireMainEvents() {
     document.getElementById('chkBreastPartnerHands').checked = false;
     document.getElementById('chkBreastHostHands').checked = false;
     document.getElementById('selFootMode').value = 'auto';
+    document.getElementById('selAttachMode').value = 'auto';
+    updateAttachContextVisibility();
     pushLiveExpr();
   };
 
@@ -4391,6 +4422,7 @@ function renderOverlay() {
   if (pairs.some(p => p.id === chosen)) ovPair.value = chosen;
   document.getElementById('ovPairRow').classList.toggle('hidden', !pairs.length);
   document.getElementById('ovSpawnEn').checked = s.spawn_enabled !== false;
+  syncNoDither();
   const hm = document.getElementById('ovHostMotion');
   fillMotionSelect(hm, s.character, true);
   if ([...hm.options].some(o => o.value === DRAFT_HOST_MOTION)) hm.value = DRAFT_HOST_MOTION;
@@ -4496,6 +4528,7 @@ function wireOverlayEvents() {
   document.getElementById('ovCloseBtn').onclick = () => POST('overlay-hide');
   document.getElementById('ovHostVis').onchange = scheduleOverlayLiveWrite;
   document.getElementById('ovSpawnEn').onchange = scheduleOverlayLiveWrite;
+  document.getElementById('ovNoDither').onchange = setNoDither;
   document.getElementById('ovExprPreset').onchange = (e) => {
     const pr = EXPR_PRESETS.find(x => x.id === Number(e.target.value)) || EXPR_PRESETS[0];
     Object.assign(APP.settings, { expr_preset: pr.id, expr_blend: pr.blend, expr_smile: pr.smile, expr_eye: pr.eye, expr_mouth: pr.mouth, expr_brow: pr.brow, expr_gaze: pr.gaze });

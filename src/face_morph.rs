@@ -287,9 +287,31 @@ pub fn is_female_skeleton_for_pelvic_morph(sk: &Skeleton) -> bool {
         && sk.index.contains_key("Bip001RThigh")
 }
 
-/// Scale-invariant anatomical vulva/pelvic entrance detector in bind space (`cm`), returning
-/// `(bind_entrance_cm, hip_scale_s)` across all female body heights (`FemaleS`..`FemaleXL`).
-pub fn detect_female_vulva_bind_center(sk: &Skeleton, mesh_dir: &Path) -> Option<(Vec3, f64)> {
+#[inline]
+fn quantile_sorted(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let pos = (q.clamp(0.0, 1.0) * ((sorted.len() - 1) as f64)).round() as usize;
+    sorted[pos.min(sorted.len() - 1)]
+}
+
+#[inline]
+fn quantile_unsorted(vals: &mut [f64], q: f64) -> f64 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    quantile_sorted(vals, q)
+}
+
+struct PelvicMeshAnalysis {
+    orifice_bind: Vec3,
+    hip_scale: f64,
+    body_vert_ok: Vec<bool>,
+}
+
+fn analyze_female_pelvic_mesh(sk: &Skeleton, mesh_dir: &Path) -> Option<PelvicMeshAnalysis> {
     let &pelvis_idx = sk.index.get("Bip001Pelvis")?;
     let pos_raw = fs::read(mesh_dir.join("Position.buf")).ok()?;
     let total_v = pos_raw.len() / 12;
@@ -313,31 +335,387 @@ pub fn detect_female_vulva_bind_center(sk: &Skeleton, mesh_dir: &Path) -> Option
     };
     let s = (hw / 14.0).clamp(0.65, 1.80);
 
-    let mut zs = Vec::new();
-    let mut ys = Vec::new();
-    for v in 0..total_v {
-        let o = v * 12;
-        let px = f32::from_le_bytes(pos_raw[o..o + 4].try_into().unwrap()) as f64;
-        let py = f32::from_le_bytes(pos_raw[o + 4..o + 8].try_into().unwrap()) as f64;
-        let pz = f32::from_le_bytes(pos_raw[o + 8..o + 12].try_into().unwrap()) as f64;
-        if (px - hips[0]).abs() <= 0.95 * s
-            && (py - hips[1]) >= -2.8 * s
-            && (py - hips[1]) <= 3.5 * s
-            && (pz - hips[2]) >= -9.6 * s
-            && (pz - hips[2]) <= -2.0 * s
-        {
-            zs.push(pz);
-            ys.push(py);
+    let read_pt = |vi: usize| -> Vec3 {
+        let o = vi * 12;
+        [
+            f32::from_le_bytes(pos_raw[o..o + 4].try_into().unwrap()) as f64,
+            f32::from_le_bytes(pos_raw[o + 4..o + 8].try_into().unwrap()) as f64,
+            f32::from_le_bytes(pos_raw[o + 8..o + 12].try_into().unwrap()) as f64,
+        ]
+    };
+
+    let idx_u32: Option<Vec<u32>> = fs::read(mesh_dir.join("Index.buf")).ok().map(|raw| {
+        raw.chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect()
+    });
+    let blend_info = fs::read(mesh_dir.join("Blend16.buf"))
+        .map(|b| (b, 16usize))
+        .or_else(|_| fs::read(mesh_dir.join("Blend8.buf")).map(|b| (b, 8usize)))
+        .ok();
+
+    let core_bones: HashSet<usize> = (0..sk.names.len())
+        .filter(|&bi| is_core_pelvic_body_bone(sk, bi))
+        .collect();
+
+    let mut body_vert_ok = vec![false; total_v];
+    let mut ok_count = 0usize;
+    if let Some(ref idx_buf) = idx_u32 {
+        for sec in &sk.sections {
+            if matches!(
+                sec.kind.as_str(),
+                "hair" | "bangs" | "face" | "eye" | "star" | "fur" | "hidden"
+            ) {
+                continue;
+            }
+            let l2s: HashMap<u8, usize> = sec
+                .local_to_skeleton
+                .iter()
+                .filter_map(|(k, &v)| Some((k.parse::<u8>().ok()?, v)))
+                .collect();
+            let end = (sec.first_index + sec.index_count).min(idx_buf.len());
+            for &raw_vi in &idx_buf[sec.first_index.min(end)..end] {
+                let vi = raw_vi as usize;
+                if vi >= total_v || body_vert_ok[vi] {
+                    continue;
+                }
+                let is_ok = if let Some((ref blend_buf, stride)) = blend_info {
+                    let half = stride / 2;
+                    let bo = vi * stride;
+                    if bo + stride <= blend_buf.len() {
+                        let mut core_w = 0u32;
+                        let mut tot_w = 0u32;
+                        for k in 0..half {
+                            let wt = blend_buf[bo + half + k] as u32;
+                            if wt > 0 {
+                                tot_w += wt;
+                                let loc = blend_buf[bo + k];
+                                if l2s.get(&loc).is_some_and(|g| core_bones.contains(g)) {
+                                    core_w += wt;
+                                }
+                            }
+                        }
+                        tot_w > 0 && core_w * 100 >= tot_w * 55
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                };
+                if is_ok {
+                    body_vert_ok[vi] = true;
+                    ok_count += 1;
+                }
+            }
         }
     }
-    if zs.len() < 12 {
+    if ok_count < 24 {
+        body_vert_ok.fill(true);
+    }
+
+    // 1. Central sagittal crotch arch bottom Z via spatial Y-bins (immune to high-density internal pouches).
+    let mut c_arch: Vec<Vec3> = Vec::new();
+    for &x_lim in &[0.80 * s, 1.50 * s] {
+        c_arch.clear();
+        for (vi, &is_ok) in body_vert_ok.iter().enumerate() {
+            if !is_ok {
+                continue;
+            }
+            let p = read_pt(vi);
+            if (p[0] - hips[0]).abs() <= x_lim
+                && p[1] >= hips[1] - 5.5 * s
+                && p[1] <= hips[1] + 5.2 * s
+                && p[2] >= hips[2] - 10.2 * s
+                && p[2] <= hips[2] - 1.2 * s
+            {
+                c_arch.push(p);
+            }
+        }
+        if c_arch.len() >= 8 {
+            break;
+        }
+    }
+    if c_arch.len() < 8 {
         return None;
     }
-    zs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let z_ent = zs[(zs.len() * 20) / 100];
-    let y_ant = ys[(ys.len() * 72) / 100];
-    Some(([hips[0], y_ant + 0.95 * s, z_ent + 0.45 * s], s))
+
+    let sample_bin_z_floor = |pts: &[Vec3]| -> f64 {
+        let y0 = hips[1] - 5.0 * s;
+        let y1 = hips[1] + 4.8 * s;
+        let n_bins = 15usize;
+        let step = (y1 - y0) / (n_bins as f64);
+        let mut lows = Vec::new();
+        for b in 0..n_bins {
+            let lo = y0 + (b as f64) * step;
+            let hi = lo + step;
+            let mut bin_zs: Vec<f64> = pts
+                .iter()
+                .filter(|p| p[1] >= lo && p[1] < hi)
+                .map(|p| p[2])
+                .collect();
+            if bin_zs.len() >= 2 {
+                lows.push(quantile_unsorted(&mut bin_zs, 0.18));
+            }
+        }
+        if !lows.is_empty() {
+            quantile_unsorted(&mut lows, 0.20)
+        } else {
+            let mut all_z: Vec<f64> = pts.iter().map(|p| p[2]).collect();
+            quantile_unsorted(&mut all_z, 0.12)
+        }
+    };
+    let mut z_bot = sample_bin_z_floor(&c_arch);
+
+    // 2. Iteratively recentered lateral symmetry plane `x_c` so slightly off-center custom nude
+    //    meshes (e.g. +1.5 mm lateral shift) split left/right labia cleanly along the true slit.
+    let mut x_c = hips[0];
+    for win_mult in [2.40, 1.55, 1.10] {
+        let mut xs: Vec<f64> = Vec::new();
+        for (vi, &is_ok) in body_vert_ok.iter().enumerate() {
+            if !is_ok {
+                continue;
+            }
+            let p = read_pt(vi);
+            if (p[0] - x_c).abs() <= win_mult * s
+                && p[1] >= hips[1] - 4.8 * s
+                && p[1] <= hips[1] + 4.8 * s
+                && p[2] >= z_bot - 0.5 * s
+                && p[2] <= z_bot + 2.4 * s
+            {
+                xs.push(p[0]);
+            }
+        }
+        if xs.len() >= 10 {
+            xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let mut mids = [
+                0.5 * (quantile_sorted(&xs, 0.10) + quantile_sorted(&xs, 0.90)),
+                0.5 * (quantile_sorted(&xs, 0.20) + quantile_sorted(&xs, 0.80)),
+                0.5 * (quantile_sorted(&xs, 0.30) + quantile_sorted(&xs, 0.70)),
+                quantile_sorted(&xs, 0.50),
+            ];
+            x_c = quantile_unsorted(&mut mids, 0.50).clamp(hips[0] - 0.45 * s, hips[0] + 0.45 * s);
+        }
+    }
+
+    // Refine `z_bot` in the narrow sagittal plane `|x - x_c| <= 0.52 * s` (avoiding thigh garters).
+    let c_narrow: Vec<Vec3> = (0..total_v)
+        .filter(|&vi| body_vert_ok[vi])
+        .map(read_pt)
+        .filter(|p| {
+            (p[0] - x_c).abs() <= 0.52 * s
+                && p[1] >= hips[1] - 5.2 * s
+                && p[1] <= hips[1] + 5.2 * s
+                && p[2] >= hips[2] - 10.2 * s
+                && p[2] <= hips[2] - 1.2 * s
+        })
+        .collect();
+    if c_narrow.len() >= 12 {
+        z_bot = sample_bin_z_floor(&c_narrow);
+    }
+
+    // 3. Spatial Z-slice pelvic anterior-posterior body hull `[y_back, y_front]`.
+    let mut hull_backs = Vec::new();
+    let mut hull_fronts = Vec::new();
+    let z0 = z_bot + 1.2 * s;
+    let z1 = z_bot + 5.6 * s;
+    let z_step = (z1 - z0) / 8.0;
+    for k in 0..8 {
+        let zlo = z0 + (k as f64) * z_step;
+        let zhi = zlo + z_step;
+        let mut slice_ys: Vec<f64> = Vec::new();
+        for (vi, &is_ok) in body_vert_ok.iter().enumerate() {
+            if !is_ok {
+                continue;
+            }
+            let p = read_pt(vi);
+            if (p[0] - x_c).abs() <= 3.0 * s
+                && p[2] >= zlo
+                && p[2] < zhi
+                && p[1] >= hips[1] - 12.5 * s
+                && p[1] <= hips[1] + 10.5 * s
+            {
+                slice_ys.push(p[1]);
+            }
+        }
+        if slice_ys.len() >= 8 {
+            slice_ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            hull_backs.push(quantile_sorted(&slice_ys, 0.04));
+            hull_fronts.push(quantile_sorted(&slice_ys, 0.96));
+        }
+    }
+    let mut y_orifice = if !hull_backs.is_empty() {
+        let yb = quantile_unsorted(&mut hull_backs, 0.50);
+        let yf = quantile_unsorted(&mut hull_fronts, 0.50);
+        yb + 0.65 * (yf - yb)
+    } else {
+        hips[1]
+    };
+
+    // 4. Direct split-labia inner-island lock when present (e.g. Tedom/standard sculpted labia minora),
+    //    falling back to sagittal slit refinement for unified 3D vaginal canal meshes.
+    if let Some(ref idx_buf) = idx_u32 {
+        let mut in_groin = vec![false; total_v];
+        for (vi, &is_ok) in body_vert_ok.iter().enumerate() {
+            if !is_ok {
+                continue;
+            }
+            let p = read_pt(vi);
+            if (p[0] - x_c).abs() <= 3.2 * s
+                && p[1] >= hips[1] - 7.5 * s
+                && p[1] <= hips[1] + 6.5 * s
+                && p[2] >= z_bot - 1.0 * s
+                && p[2] <= z_bot + 5.5 * s
+            {
+                in_groin[vi] = true;
+            }
+        }
+        let mut uf: Vec<u32> = (0..total_v as u32).collect();
+        let find_uf = |uf: &mut [u32], mut a: u32| -> u32 {
+            let mut r = a;
+            while uf[r as usize] != r {
+                r = uf[r as usize];
+            }
+            while uf[a as usize] != r {
+                let nxt = uf[a as usize];
+                uf[a as usize] = r;
+                a = nxt;
+            }
+            r
+        };
+        for sec in &sk.sections {
+            if matches!(
+                sec.kind.as_str(),
+                "hair" | "bangs" | "face" | "eye" | "star" | "fur" | "hidden"
+            ) {
+                continue;
+            }
+            let end = (sec.first_index + sec.index_count).min(idx_buf.len());
+            for tri in idx_buf[sec.first_index.min(end)..end].chunks_exact(3) {
+                let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                if i0 >= total_v || i1 >= total_v || i2 >= total_v {
+                    continue;
+                }
+                if in_groin[i0] || in_groin[i1] || in_groin[i2] {
+                    let r0 = find_uf(&mut uf, tri[0]);
+                    let r1 = find_uf(&mut uf, tri[1]);
+                    if r0 != r1 {
+                        uf[r0 as usize] = r1;
+                    }
+                    let r1b = find_uf(&mut uf, r1);
+                    let r2 = find_uf(&mut uf, tri[2]);
+                    if r1b != r2 {
+                        uf[r1b as usize] = r2;
+                    }
+                }
+            }
+        }
+        let mut isl_map: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (vi, &ig) in in_groin.iter().enumerate() {
+            if ig {
+                let r = find_uf(&mut uf, vi as u32);
+                isl_map.entry(r).or_default().push(vi);
+            }
+        }
+        let mut inner_ys: Vec<f64> = Vec::new();
+        let mut inner_zs: Vec<f64> = Vec::new();
+        let mut has_l = false;
+        let mut has_r = false;
+        for vs in isl_map.values() {
+            if !(16..=1500).contains(&vs.len()) {
+                continue;
+            }
+            let mut rmin = f64::INFINITY;
+            let mut rmax = f64::NEG_INFINITY;
+            let mut rsum = 0.0_f64;
+            let mut ymin = f64::INFINITY;
+            let mut ymax = f64::NEG_INFINITY;
+            let mut zs_i = Vec::with_capacity(vs.len());
+            for &vi in vs {
+                let p = read_pt(vi);
+                let rx = (p[0] - x_c) / s;
+                rmin = rmin.min(rx);
+                rmax = rmax.max(rx);
+                rsum += rx;
+                ymin = ymin.min(p[1]);
+                ymax = ymax.max(p[1]);
+                zs_i.push(p[2]);
+            }
+            let rmean = rsum / (vs.len() as f64);
+            if rmin >= -0.32 && rmean > 0.035 && (0.12..=1.35).contains(&rmax) {
+                has_r = true;
+                inner_ys.push(ymin);
+                inner_ys.push(ymax);
+                inner_zs.push(quantile_unsorted(&mut zs_i, 0.25));
+            } else if rmax <= 0.32 && rmean < -0.035 && (-1.35..=-0.12).contains(&rmin) {
+                has_l = true;
+                inner_ys.push(ymin);
+                inner_ys.push(ymax);
+                inner_zs.push(quantile_unsorted(&mut zs_i, 0.25));
+            }
+        }
+        if has_l && has_r && inner_ys.len() >= 4 {
+            let y_lo = inner_ys.iter().copied().fold(f64::INFINITY, f64::min);
+            let y_hi = inner_ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            // Center directly inside the anatomical vaginal vestibule (slightly anterior/upward of
+            // the posterior fourchette so supine and upright penetration enter dead-center).
+            y_orifice = 0.5 * (y_lo + y_hi) + 0.14 * s;
+            let z_med = quantile_unsorted(&mut inner_zs, 0.50);
+            let z_orifice = z_med + 0.28 * s;
+            return Some(PelvicMeshAnalysis {
+                orifice_bind: [x_c, y_orifice, z_orifice],
+                hip_scale: s,
+                body_vert_ok,
+            });
+        }
+    }
+
+    let mut z_orifice = z_bot + 0.52 * s;
+    {
+        let mut slit_ys = Vec::new();
+        let mut slit_zs = Vec::new();
+        for (vi, &is_ok) in body_vert_ok.iter().enumerate() {
+            if !is_ok {
+                continue;
+            }
+            let p = read_pt(vi);
+            if (p[0] - x_c).abs() <= 0.65 * s
+                && p[1] >= y_orifice - 2.2 * s
+                && p[1] <= y_orifice + 2.2 * s
+                && p[2] >= z_bot - 0.4 * s
+                && p[2] <= z_bot + 2.2 * s
+            {
+                slit_ys.push(p[1]);
+                slit_zs.push(p[2]);
+            }
+        }
+        if slit_ys.len() >= 36 {
+            slit_ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let y_slit_mid = 0.5 * (quantile_sorted(&slit_ys, 0.20) + quantile_sorted(&slit_ys, 0.80));
+            y_orifice = 0.40 * y_orifice + 0.60 * y_slit_mid + 0.14 * s;
+            z_orifice = quantile_unsorted(&mut slit_zs, 0.26) + 0.30 * s;
+        }
+    }
+
+    Some(PelvicMeshAnalysis {
+        orifice_bind: [x_c, y_orifice, z_orifice],
+        hip_scale: s,
+        body_vert_ok,
+    })
+}
+
+/// Detects the exact 3D vaginal vestibule/canal orifice `[x_c, y_orifice, z_orifice]` in bind
+/// space (`cm`) and `hip_scale_s` across all female body heights and custom WWMI nude bases.
+pub fn detect_female_vulva_orifice_bind(sk: &Skeleton, mesh_dir: &Path) -> Option<(Vec3, f64)> {
+    let res = analyze_female_pelvic_mesh(sk, mesh_dir)?;
+    Some((res.orifice_bind, res.hip_scale))
+}
+
+/// Scale-invariant anatomical anterior vulva reference in bind space (`cm`), returning
+/// `([x_c, y_orifice + 1.15 * s, z_orifice], hip_scale_s)` across all female body heights.
+#[allow(dead_code)]
+pub fn detect_female_vulva_bind_center(sk: &Skeleton, mesh_dir: &Path) -> Option<(Vec3, f64)> {
+    let (orif, s) = detect_female_vulva_orifice_bind(sk, mesh_dir)?;
+    Some(([orif[0], orif[1] + 1.15 * s, orif[2]], s))
 }
 
 fn is_core_pelvic_body_bone(sk: &Skeleton, bi: usize) -> bool {
@@ -411,47 +789,128 @@ pub fn write_augmented_morph_buffers(
     }
 
     if is_female_skeleton_for_pelvic_morph(sk) {
-        if let Some((ent, s)) = detect_female_vulva_bind_center(sk, mesh_dir) {
+        if let Some(analysis) = analyze_female_pelvic_mesh(sk, mesh_dir) {
+            let orif = analysis.orifice_bind;
+            let s = analysis.hip_scale;
+            let body_vert_ok = analysis.body_vert_ok;
             if let (Ok(pos_raw), Ok(idx_raw)) = (
                 fs::read(mesh_dir.join("Position.buf")),
                 fs::read(mesh_dir.join("Index.buf")),
             ) {
                 let total_v = pos_raw.len() / 12;
-                let blend_info = fs::read(mesh_dir.join("Blend16.buf"))
-                    .map(|b| (b, 16usize))
-                    .or_else(|_| fs::read(mesh_dir.join("Blend8.buf")).map(|b| (b, 8usize)))
-                    .ok();
-
-                let core_bones: HashSet<usize> = (0..sk.names.len())
-                    .filter(|&bi| is_core_pelvic_body_bone(sk, bi))
-                    .collect();
-
-                // Weld triangle centroid accumulation by 0.05 mm quantized 3D position so UV-split
-                // seams (including the inner roof of sculpted 3D vaginal pouches and island borders)
-                // always receive identical continuous displacement and never rip open into holes.
-                let pos_key = |vi: usize| -> (i32, i32, i32) {
+                let read_pt = |vi: usize| -> Vec3 {
                     let o = vi * 12;
-                    let px = f32::from_le_bytes(pos_raw[o..o + 4].try_into().unwrap()) as f64;
-                    let py = f32::from_le_bytes(pos_raw[o + 4..o + 8].try_into().unwrap()) as f64;
-                    let pz = f32::from_le_bytes(pos_raw[o + 8..o + 12].try_into().unwrap()) as f64;
-                    (
-                        (px * 200.0).round() as i32,
-                        (py * 200.0).round() as i32,
-                        (pz * 200.0).round() as i32,
-                    )
+                    [
+                        f32::from_le_bytes(pos_raw[o..o + 4].try_into().unwrap()) as f64,
+                        f32::from_le_bytes(pos_raw[o + 4..o + 8].try_into().unwrap()) as f64,
+                        f32::from_le_bytes(pos_raw[o + 8..o + 12].try_into().unwrap()) as f64,
+                    ]
                 };
-                let mut pos_cx_sum: HashMap<(i32, i32, i32), (f64, u32)> = HashMap::new();
-                let mut body_vert_ok = vec![false; total_v];
 
                 let idx_u32: Vec<u32> = idx_raw
                     .chunks_exact(4)
                     .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
                     .collect();
 
-                let read_px = |vi: usize| -> f64 {
-                    let o = vi * 12;
-                    f32::from_le_bytes(pos_raw[o..o + 4].try_into().unwrap()) as f64
+                // Classify connected UV/mesh islands inside the pelvic groin box so one-sided
+                // sculpted labia lips whose closed inner edges tuck ~0.3 mm across `orif[0]`
+                // still peel 100% outward to their own anatomical side (`-1` left, `+1` right),
+                // while 3D-welded roof/commissure seam vertices shared by both sides cancel to `0`.
+                let mut in_groin = vec![false; total_v];
+                for vi in 0..total_v.min(body_vert_ok.len()) {
+                    if !body_vert_ok[vi] {
+                        continue;
+                    }
+                    let p = read_pt(vi);
+                    if (p[0] - orif[0]).abs() <= 3.3 * s
+                        && (p[1] - orif[1]).abs() <= 6.8 * s
+                        && (p[2] - orif[2]) >= -2.5 * s
+                        && (p[2] - orif[2]) <= 5.5 * s
+                    {
+                        in_groin[vi] = true;
+                    }
+                }
+                let mut uf: Vec<u32> = (0..total_v as u32).collect();
+                let find_uf = |uf: &mut [u32], mut a: u32| -> u32 {
+                    let mut r = a;
+                    while uf[r as usize] != r {
+                        r = uf[r as usize];
+                    }
+                    while uf[a as usize] != r {
+                        let nxt = uf[a as usize];
+                        uf[a as usize] = r;
+                        a = nxt;
+                    }
+                    r
                 };
+                for sec in &sk.sections {
+                    if matches!(
+                        sec.kind.as_str(),
+                        "hair" | "bangs" | "face" | "eye" | "star" | "fur" | "hidden"
+                    ) {
+                        continue;
+                    }
+                    let end = (sec.first_index + sec.index_count).min(idx_u32.len());
+                    for tri in idx_u32[sec.first_index.min(end)..end].chunks_exact(3) {
+                        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                        if i0 >= total_v || i1 >= total_v || i2 >= total_v {
+                            continue;
+                        }
+                        if in_groin[i0] || in_groin[i1] || in_groin[i2] {
+                            let r0 = find_uf(&mut uf, tri[0]);
+                            let r1 = find_uf(&mut uf, tri[1]);
+                            if r0 != r1 {
+                                uf[r0 as usize] = r1;
+                            }
+                            let r1b = find_uf(&mut uf, r1);
+                            let r2 = find_uf(&mut uf, tri[2]);
+                            if r1b != r2 {
+                                uf[r1b as usize] = r2;
+                            }
+                        }
+                    }
+                }
+                // Accumulate `(rmin, rmax, rsum, cnt)` per groin island root
+                let mut isl_bounds: HashMap<u32, (f64, f64, f64, usize)> = HashMap::new();
+                for (vi, &ig) in in_groin.iter().enumerate() {
+                    if !ig {
+                        continue;
+                    }
+                    let r = find_uf(&mut uf, vi as u32);
+                    let rx = (read_pt(vi)[0] - orif[0]) / s;
+                    let e = isl_bounds
+                        .entry(r)
+                        .or_insert((f64::INFINITY, f64::NEG_INFINITY, 0.0, 0));
+                    e.0 = e.0.min(rx);
+                    e.1 = e.1.max(rx);
+                    e.2 += rx;
+                    e.3 += 1;
+                }
+                let mut isl_side: HashMap<u32, i8> = HashMap::new();
+                for (&r, &(rmin, rmax, rsum, cnt)) in &isl_bounds {
+                    let rmean = rsum / (cnt.max(1) as f64);
+                    let side = if rmin >= -0.34 && rmean > 0.035 && rmax > 0.12 {
+                        1i8
+                    } else if rmax <= 0.34 && rmean < -0.035 && rmin < -0.12 {
+                        -1i8
+                    } else {
+                        0i8
+                    };
+                    isl_side.insert(r, side);
+                }
+
+                // Weld lateral bias by 0.05 mm quantized 3D position so UV seams stay water-tight
+                // while distinct left/right labia islands part symmetrically across their full span.
+                let pos_key = |p: Vec3| -> (i32, i32, i32) {
+                    (
+                        (p[0] * 200.0).round() as i32,
+                        (p[1] * 200.0).round() as i32,
+                        (p[2] * 200.0).round() as i32,
+                    )
+                };
+                // `(neg_sum, neg_cnt, pos_sum, pos_cnt, zero_sum, zero_cnt)` per welded 3D point
+                let mut pos_eff_map: HashMap<(i32, i32, i32), (f64, u32, f64, u32, f64, u32)> =
+                    HashMap::new();
 
                 for sec in &sk.sections {
                     if matches!(
@@ -460,89 +919,79 @@ pub fn write_augmented_morph_buffers(
                     ) {
                         continue;
                     }
-                    let l2s: HashMap<u8, usize> = sec
-                        .local_to_skeleton
-                        .iter()
-                        .filter_map(|(k, &v)| Some((k.parse::<u8>().ok()?, v)))
-                        .collect();
-
                     let end = (sec.first_index + sec.index_count).min(idx_u32.len());
-                    let slice = &idx_u32[sec.first_index.min(end)..end];
-                    for tri in slice.chunks_exact(3) {
+                    for tri in idx_u32[sec.first_index.min(end)..end].chunks_exact(3) {
                         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
                         if i0 >= total_v || i1 >= total_v || i2 >= total_v {
                             continue;
                         }
-                        let cx = (read_px(i0) + read_px(i1) + read_px(i2)) / 3.0;
-                        for &vi in &[i0, i1, i2] {
-                            let entry = pos_cx_sum.entry(pos_key(vi)).or_insert((0.0, 0));
-                            entry.0 += cx;
-                            entry.1 += 1;
-                            if !body_vert_ok[vi] {
-                                if let Some((ref blend_buf, stride)) = blend_info {
-                                    let half = stride / 2;
-                                    let bo = vi * stride;
-                                    if bo + stride <= blend_buf.len() {
-                                        let mut core_w = 0u32;
-                                        let mut tot_w = 0u32;
-                                        for k in 0..half {
-                                            let wt = blend_buf[bo + half + k] as u32;
-                                            if wt > 0 {
-                                                tot_w += wt;
-                                                let loc = blend_buf[bo + k];
-                                                if l2s
-                                                    .get(&loc)
-                                                    .is_some_and(|g| core_bones.contains(g))
-                                                {
-                                                    core_w += wt;
-                                                }
-                                            }
-                                        }
-                                        if tot_w > 0 && core_w * 100 >= tot_w * 55 {
-                                            body_vert_ok[vi] = true;
-                                        }
-                                    }
-                                } else {
-                                    body_vert_ok[vi] = true;
-                                }
+                        if !(in_groin[i0] || in_groin[i1] || in_groin[i2]) {
+                            continue;
+                        }
+                        let (p0, p1, p2) = (read_pt(i0), read_pt(i1), read_pt(i2));
+                        let tri_rx = (((p0[0] + p1[0] + p2[0]) / 3.0) - orif[0]) / s;
+                        let r = find_uf(&mut uf, tri[0]);
+                        let side = isl_side.get(&r).copied().unwrap_or(0);
+                        let tri_eff = if side > 0 {
+                            tri_rx.max(0.14)
+                        } else if side < 0 {
+                            tri_rx.min(-0.14)
+                        } else {
+                            tri_rx
+                        };
+                        for p in [p0, p1, p2] {
+                            let entry = pos_eff_map
+                                .entry(pos_key(p))
+                                .or_insert((0.0, 0, 0.0, 0, 0.0, 0));
+                            if side < 0 {
+                                entry.0 += tri_eff;
+                                entry.1 += 1;
+                            } else if side > 0 {
+                                entry.2 += tri_eff;
+                                entry.3 += 1;
+                            } else {
+                                entry.4 += tri_eff;
+                                entry.5 += 1;
                             }
                         }
                     }
                 }
 
-                for vi in 0..total_v {
-                    if !body_vert_ok[vi] {
+                for vi in 0..total_v.min(body_vert_ok.len()) {
+                    if !body_vert_ok[vi] || !in_groin[vi] {
                         continue;
                     }
-                    let Some(&(cx_sum, cx_cnt)) = pos_cx_sum.get(&pos_key(vi)).filter(|x| x.1 > 0)
+                    let p = read_pt(vi);
+                    let Some(&(neg_sum, neg_cnt, pos_sum, pos_cnt, zero_sum, zero_cnt)) =
+                        pos_eff_map
+                            .get(&pos_key(p))
+                            .filter(|x| (x.1 + x.3 + x.5) > 0)
                     else {
                         continue;
                     };
-                    let o = vi * 12;
-                    let px = f32::from_le_bytes(pos_raw[o..o + 4].try_into().unwrap()) as f64;
-                    let py = f32::from_le_bytes(pos_raw[o + 4..o + 8].try_into().unwrap()) as f64;
-                    let pz = f32::from_le_bytes(pos_raw[o + 8..o + 12].try_into().unwrap()) as f64;
 
-                    let rx = (px - ent[0]) / s;
-                    let ry = (py - ent[1]) / s;
-                    let rz = (pz - ent[2]) / s;
+                    let rx = (p[0] - orif[0]) / s;
+                    let ry_o = (p[1] - orif[1]) / s;
+                    let rz_o = (p[2] - orif[2]) / s;
 
-                    // Separable water-tight fusiform (`()`) opening:
-                    // 1. Longitudinal stiffness `env_long`: pinned rigid (`0.0` with zero slope) at
-                    //    both the anterior clitoris (`ry >= -0.22`) and posterior fourchette
-                    //    (`ry <= -2.68`), peaking softly only across the middle vaginal orifice
-                    //    (`ry = -1.45`) via bell curve `(1 - ty^2)^2` so ends never stretch into flat bars.
-                    let ty = (ry + 1.45) / 1.23;
+                    // Full-slit plateau fusiform (`()`) opening across both inner & outer labia:
+                    // 1. Longitudinal envelope `(1 - |ty|^3)^2` spans the complete vaginal vestibule
+                    //    and labia minora/majora (`ry_o` in `[-2.25, +2.35]`) with a wide central
+                    //    plateau (no triangular middle pinch) while pinning smoothly to `0.0` at
+                    //    the anterior clitoral hood (`+2.35`) and posterior fourchette (`-2.25`,
+                    //    well ahead of the anus).
+                    let ty = if ry_o < 0.0 { ry_o / 2.25 } else { ry_o / 2.35 };
                     if ty.abs() >= 1.0 {
                         continue;
                     }
-                    let env_long = (1.0 - ty * ty).powi(2);
+                    let t_abs = ty.abs();
+                    let env_long = (1.0 - t_abs * t_abs * t_abs).powi(2);
 
-                    // 2. Transverse cross-section `env_cross`: smooth plateau `(1 - u^1.5)^2` across
-                    //    inner/outer labia (`|rx| <= 2.60`, `rz` centered at `-0.55`) without bulging thighs.
-                    let dz_c = rz + 0.55;
-                    let rz_norm = if dz_c < 0.0 { dz_c / 2.80 } else { dz_c / 2.90 };
-                    let rx_norm = rx / 2.60;
+                    // 2. Transverse cross-section `(1 - u^1.5)^2` covers lower labia majora,
+                    //    inner labia minora, and sculpted 3D vaginal canal walls (`rz_o` in `[-2.0, +4.5]`).
+                    let dz_c = rz_o - 0.65;
+                    let rz_norm = if dz_c < 0.0 { dz_c / 2.65 } else { dz_c / 3.85 };
+                    let rx_norm = rx / 2.80;
                     let u_cross = rx_norm * rx_norm + rz_norm * rz_norm;
                     if u_cross >= 1.0 {
                         continue;
@@ -550,13 +999,27 @@ pub fn write_augmented_morph_buffers(
                     let env_cross = (1.0 - u_cross * u_cross.sqrt()).powi(2);
                     let env = env_long * env_cross;
 
-                    let avg_cx = ((cx_sum / cx_cnt as f64) - ent[0]) / s;
-                    let eff_x = 0.50 * rx + 0.50 * avg_cx;
-                    let lat_dir = eff_x / (eff_x * eff_x + 0.10 * 0.10).sqrt();
+                    let eff_x = if pos_cnt > 0 && neg_cnt == 0 && zero_cnt == 0 {
+                        let avg_eff = pos_sum / (pos_cnt as f64);
+                        (0.35 * rx + 0.65 * avg_eff).max(0.10)
+                    } else if neg_cnt > 0 && pos_cnt == 0 && zero_cnt == 0 {
+                        let avg_eff = neg_sum / (neg_cnt as f64);
+                        (0.35 * rx + 0.65 * avg_eff).min(-0.10)
+                    } else if neg_cnt > 0 && pos_cnt > 0 {
+                        // Welded left/right UV seam (commissure or inner roof): pin lateral
+                        // direction strictly to true 3D `rx` so asymmetric quad diagonals (`//`)
+                        // never pull a midline seam vertex sideways.
+                        0.25 * rx
+                    } else {
+                        let tot = (neg_cnt + pos_cnt + zero_cnt) as f64;
+                        let avg_eff = (neg_sum + pos_sum + zero_sum) / tot;
+                        0.50 * rx + 0.50 * avg_eff
+                    };
+                    let lat_dir = eff_x / (eff_x * eff_x + 0.025 * 0.025).sqrt();
 
-                    let dx = (1.65 * s * env * lat_dir) as f32;
-                    let dy = 0.0_f32;
-                    let dz = (0.52 * s * env * (1.0 - 0.52 * lat_dir.abs())) as f32;
+                    let dx = (1.72 * s * env * lat_dir) as f32;
+                    let dy = (0.10 * s * env * (ry_o / 1.85).clamp(-1.0, 1.0)) as f32;
+                    let dz = (0.50 * s * env * (1.0 - 0.48 * lat_dir.abs())) as f32;
 
                     if (dx * dx + dy * dy + dz * dz) < 1e-6 {
                         continue;
@@ -715,5 +1178,186 @@ mod tests {
         sk.names.push("Bip001DihBase".to_string());
         sk.index.insert("Bip001DihBase".to_string(), idx);
         assert!(!is_female_skeleton_for_pelvic_morph(&sk));
+    }
+
+    #[test]
+    fn split_labia_shifted_mesh_parts_symmetrically_without_wrong_way_pull() {
+        use crate::skeleton::SectionDef;
+        use std::collections::BTreeMap;
+
+        let mut sk = Skeleton::load_builtin("yangyang").unwrap();
+        sk.custom_mesh = true;
+        let pelv_i = sk.index["Bip001Pelvis"];
+        let lth_i = sk.index["Bip001LThigh"];
+        let rth_i = sk.index["Bip001RThigh"];
+        let hip_z = sk.bind[lth_i][2][3] as f32;
+        let x_shift = 0.16_f32; // +1.6 mm lateral mesh asymmetry (like aimisi_mod)
+
+        // Build a synthetic split-labia pelvic mesh:
+        // - Left lip island (vertices on -X side with inner free edge overlapping +0.04 cm past x_shift)
+        // - Right lip island (vertices on +X side with inner free edge overlapping -0.04 cm past x_shift)
+        // - Shared welded commissure vertices at front/back where left & right coincide in 3D
+        let mut positions: Vec<[f32; 3]> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        let mut left_lip_verts: Vec<usize> = Vec::new();
+        let mut right_lip_verts: Vec<usize> = Vec::new();
+        let mut welded_seam_verts: Vec<usize> = Vec::new();
+
+        let ny = 9usize;
+        let y0 = -1.5_f32;
+        let y1 = 1.3_f32;
+        let z_floor = hip_z - 4.2;
+
+        // Left lip strip (2 columns: outer x_shift - 0.85, inner free edge x_shift + 0.035)
+        let left_base = positions.len();
+        for iy in 0..ny {
+            let fy = iy as f32 / (ny - 1) as f32;
+            let y = y0 + (y1 - y0) * fy;
+            positions.push([x_shift - 0.85, y, z_floor + 0.25]);
+            let vi_in = positions.len();
+            let x_in = if iy == 0 || iy == ny - 1 {
+                x_shift // shared commissure coordinate
+            } else {
+                x_shift + 0.035 // slightly overlaps midline!
+            };
+            positions.push([x_in, y, z_floor]);
+            if iy == 0 || iy == ny - 1 {
+                welded_seam_verts.push(vi_in);
+            } else {
+                left_lip_verts.push(vi_in);
+            }
+        }
+        for iy in 0..(ny - 1) {
+            let a = (left_base + iy * 2) as u32;
+            let b = a + 1;
+            let c = a + 2;
+            let d = a + 3;
+            indices.extend_from_slice(&[a, b, c, b, d, c]);
+        }
+
+        // Right lip strip (2 columns: inner free edge x_shift - 0.035, outer x_shift + 0.85)
+        let right_base = positions.len();
+        for iy in 0..ny {
+            let fy = iy as f32 / (ny - 1) as f32;
+            let y = y0 + (y1 - y0) * fy;
+            let vi_in = positions.len();
+            let x_in = if iy == 0 || iy == ny - 1 {
+                x_shift // shared commissure coordinate (UV-split duplicate vertex at identical 3D pos)
+            } else {
+                x_shift - 0.035 // slightly overlaps midline!
+            };
+            positions.push([x_in, y, z_floor]);
+            if iy == 0 || iy == ny - 1 {
+                welded_seam_verts.push(vi_in);
+            } else {
+                right_lip_verts.push(vi_in);
+            }
+            positions.push([x_shift + 0.85, y, z_floor + 0.25]);
+        }
+        for iy in 0..(ny - 1) {
+            let a = (right_base + iy * 2) as u32;
+            let b = a + 1;
+            let c = a + 2;
+            let d = a + 3;
+            indices.extend_from_slice(&[a, b, c, b, d, c]);
+        }
+
+        // Surrounding pelvic bowl vertices for realistic bounding distribution
+        let bowl_base = positions.len();
+        for ix in -4_i32..=4 {
+            for iy in -4_i32..=4 {
+                if ix == 0 {
+                    continue;
+                }
+                let x = x_shift + ix as f32 * 1.1;
+                let y = -0.4 + iy as f32 * 1.2;
+                let z = z_floor + 0.6 + (ix.abs() as f32) * 0.45;
+                positions.push([x, y, z]);
+            }
+        }
+        for k in bowl_base..positions.len().saturating_sub(2) {
+            indices.extend_from_slice(&[k as u32, (k + 1) as u32, (k + 2) as u32]);
+        }
+
+        let v_count = positions.len();
+        sk.sections = vec![SectionDef {
+            section: 0,
+            kind: "body".to_string(),
+            auto_kind: None,
+            material: "transparentbody".to_string(),
+            blend_mode: None,
+            opacity: None,
+            first_index: 0,
+            index_count: indices.len(),
+            vertex_count: v_count,
+            ue4_base_index: None,
+            ue4_bone_map: Vec::new(),
+            local_to_skeleton: BTreeMap::from([
+                ("0".to_string(), pelv_i),
+                ("1".to_string(), lth_i),
+                ("2".to_string(), rth_i),
+            ]),
+            textures: std::collections::HashMap::new(),
+        }];
+
+        let tmp = std::env::temp_dir().join(format!("wai_vulva_morph_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        sk.mesh_dir = Some(tmp.clone());
+
+        let mut pos_raw = Vec::with_capacity(v_count * 12);
+        let mut blend_raw = Vec::with_capacity(v_count * 8);
+        for p in &positions {
+            for c in p {
+                pos_raw.extend_from_slice(&c.to_le_bytes());
+            }
+            blend_raw.extend_from_slice(&[0, 0, 0, 0, 255, 0, 0, 0]);
+        }
+        let mut idx_raw = Vec::with_capacity(indices.len() * 4);
+        for idx in &indices {
+            idx_raw.extend_from_slice(&idx.to_le_bytes());
+        }
+        fs::write(tmp.join("Position.buf"), &pos_raw).unwrap();
+        fs::write(tmp.join("Blend8.buf"), &blend_raw).unwrap();
+        fs::write(tmp.join("Index.buf"), &idx_raw).unwrap();
+
+        let (orifice, _) = detect_female_vulva_orifice_bind(&sk, &tmp).expect("orifice detected");
+        assert!(
+            (orifice[0] - x_shift as f64).abs() < 0.05,
+            "expected detected X center near {x_shift}, got {}",
+            orifice[0]
+        );
+
+        let out_idx = tmp.join("OutIndices.buf");
+        let out_del = tmp.join("OutDeltas.buf");
+        let m_count = write_augmented_morph_buffers(&sk, &tmp, &out_idx, &out_del).unwrap();
+        assert!(m_count > 0);
+
+        let idx_bytes = fs::read(&out_idx).unwrap();
+        let del_bytes = fs::read(&out_del).unwrap();
+        let _ = fs::remove_dir_all(&tmp);
+
+        let mut dx_by_v: std::collections::HashMap<usize, f32> = std::collections::HashMap::new();
+        for i in 0..m_count {
+            let vi = u32::from_le_bytes(idx_bytes[i * 4..i * 4 + 4].try_into().unwrap()) as usize;
+            let base = i * NUM_CHANNELS * 16 + 12;
+            let dx = f32::from_le_bytes(del_bytes[base..base + 4].try_into().unwrap());
+            dx_by_v.insert(vi, dx);
+        }
+
+        // Every overlapping left inner-lip vertex must pull strictly to -X, and every right inner-lip vertex strictly to +X!
+        for vi in &left_lip_verts {
+            let dx = dx_by_v.get(vi).copied().unwrap_or(0.0);
+            assert!(dx < -0.15, "left inner lip vertex {vi} pulled wrong way or too weakly: dx={dx}");
+        }
+        for vi in &right_lip_verts {
+            let dx = dx_by_v.get(vi).copied().unwrap_or(0.0);
+            assert!(dx > 0.15, "right inner lip vertex {vi} pulled wrong way or too weakly: dx={dx}");
+        }
+        // Welded shared 3D commissure vertices must have zero lateral tear
+        for vi in &welded_seam_verts {
+            let dx = dx_by_v.get(vi).copied().unwrap_or(0.0);
+            assert!(dx.abs() < 1e-4, "welded commissure vertex {vi} tore laterally: dx={dx}");
+        }
     }
 }
