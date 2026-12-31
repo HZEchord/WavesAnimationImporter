@@ -651,22 +651,6 @@ fn classify_dds_probe(
     "diffuse"
 }
 
-pub fn classify_dds_role(
-    dds_path: &Path,
-    res_name: &str,
-    comp_kind: &str,
-    slot_hint: &str,
-) -> &'static str {
-    let stem_low = dds_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let tag = format!("{} {stem_low}", res_name.to_ascii_lowercase());
-    let probe = probe_dds(dds_path);
-    classify_dds_probe(probe.as_ref(), &tag, comp_kind, slot_hint)
-}
-
 fn dds_component_indices(stem: &str) -> Option<Vec<i32>> {
     let re = Regex::new(r"(?i)(?:components?|part|(?:^|[\s_\-])c=)[\s_\-]*(\d+(?:[_\-]+\d+)*)").unwrap();
     let caps = re.captures(stem)?;

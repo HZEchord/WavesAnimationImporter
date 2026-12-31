@@ -5,8 +5,8 @@ use crate::deps::{app_root_dir, find_game, game_root_of};
 use crate::face_morph::{inspect_character_active_morphs, shared_emotion_presets};
 use crate::fbx::{load_fbx_motion, load_fbx_motions};
 use crate::fmodel_char::{
-    discover_fmodel_exports, import_fmodel_glb, switch_character_host, BundleSummary,
-    CharacterEntry, CharactersFile, PART_KINDS,
+    import_fmodel_glb, switch_character_host, BundleSummary, CharacterEntry, CharactersFile,
+    PART_KINDS,
 };
 use crate::gltf_anim::load_gltf_motions;
 use crate::group_bake::{
@@ -1066,10 +1066,6 @@ impl Library {
         self.settings.hair_physics || self.settings.chest_physics
     }
 
-    pub fn live_stage_options(&self) -> LiveStageOptions {
-        self.live_stage_options_with_contact(&self.settings.character, None)
-    }
-
     pub fn live_stage_options_with_contact(
         &self,
         char_id: &str,
@@ -1482,26 +1478,6 @@ impl Library {
         })
     }
 
-    pub fn import_wwmi_mod_character(
-        &mut self,
-        source_path: &Path,
-        base_character: Option<&str>,
-        char_id: Option<&str>,
-        display_name: Option<&str>,
-        host_id: Option<&str>,
-        progress: &dyn Fn(&str),
-    ) -> Result<BundleSummary> {
-        self.import_wwmi_mod_character_with_vars(
-            source_path,
-            base_character,
-            char_id,
-            display_name,
-            host_id,
-            None,
-            progress,
-        )
-    }
-
     pub fn import_wwmi_mod_character_with_vars(
         &mut self,
         source_path: &Path,
@@ -1549,16 +1525,6 @@ impl Library {
         )?;
         self.reload_characters();
         Ok(s)
-    }
-
-    pub fn discover_fmodel_characters(&self) -> Vec<serde_json::Value> {
-        if self.settings.fmodel_exports_dir.is_empty() {
-            return Vec::new();
-        }
-        discover_fmodel_exports(
-            Path::new(&self.settings.fmodel_exports_dir),
-            &self.characters,
-        )
     }
 
     pub fn set_character_host(&mut self, char_id: &str, new_host_id: &str) -> Result<CharacterEntry> {
@@ -1738,23 +1704,6 @@ impl Library {
         self.trim_of(clip_id)
     }
 
-    pub fn bone_overrides_for(&self, sig: &str) -> BTreeMap<String, String> {
-        self.settings
-            .bone_overrides
-            .get(sig)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    pub fn set_bone_overrides(&mut self, sig: &str, ov: BTreeMap<String, String>) -> Result<()> {
-        if ov.is_empty() {
-            self.settings.bone_overrides.remove(sig);
-        } else {
-            self.settings.bone_overrides.insert(sig.to_string(), ov);
-        }
-        self.save()
-    }
-
     pub fn motion_dirs(&self) -> Vec<PathBuf> {
         let mut dirs = Vec::new();
         let mut add = |p: PathBuf| {
@@ -1862,22 +1811,6 @@ impl Library {
         }
         out.sort();
         out
-    }
-
-    pub fn source_signature(src_path: &Path) -> Result<String> {
-        let ext = src_path
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
-        let mut names = match ext.as_str() {
-            "vmd" => VmdMotion::load(src_path)?.tracks.keys().cloned().collect(),
-            "fbx" => load_fbx_motion(src_path)?.names,
-            _ => Vec::new(),
-        };
-        names.sort();
-        names.dedup();
-        Ok(short_id_hex(&names.join("|")))
     }
 
     fn unique_name(&self, desired: &str, skip_id: Option<&str>, char_id: &str) -> String {
@@ -3719,24 +3652,6 @@ impl Library {
             "from_raw_pair": raw_pair.is_some(),
         }))
     }
-}
-
-pub fn measure_motion_leg_scale(
-    motion_path: &Path,
-    sk: &Skeleton,
-    overrides: Option<&HashMap<String, String>>,
-) -> Result<f64> {
-    let ext = motion_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    let src = match ext.as_str() {
-        "vmd" => VmdMotion::load(motion_path)?.sample()?,
-        "fbx" => load_fbx_motion(motion_path)?,
-        _ => bail!("不支援的動作檔格式：{}", motion_path.display()),
-    };
-    leg_height_scale(&src, sk, overrides)
 }
 
 /// 清理來自外部檔案的顯示用文字：去掉控制字元與 HTML 特殊字元，並限制長度。

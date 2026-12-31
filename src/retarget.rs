@@ -184,7 +184,7 @@ pub fn alias_table() -> Vec<(String, Vec<String>)> {
         }
     }
 
-    let mut by_key: HashMap<String, usize> = table
+    let by_key: HashMap<String, usize> = table
         .iter()
         .enumerate()
         .map(|(idx, (k, _))| (k.clone(), idx))
@@ -242,7 +242,6 @@ pub fn alias_table() -> Vec<(String, Vec<String>)> {
             }
         }
     }
-    let _ = &mut by_key;
     table
 }
 

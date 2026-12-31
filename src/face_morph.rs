@@ -710,14 +710,6 @@ pub fn detect_female_vulva_orifice_bind(sk: &Skeleton, mesh_dir: &Path) -> Optio
     Some((res.orifice_bind, res.hip_scale))
 }
 
-/// Scale-invariant anatomical anterior vulva reference in bind space (`cm`), returning
-/// `([x_c, y_orifice + 1.15 * s, z_orifice], hip_scale_s)` across all female body heights.
-#[allow(dead_code)]
-pub fn detect_female_vulva_bind_center(sk: &Skeleton, mesh_dir: &Path) -> Option<(Vec3, f64)> {
-    let (orif, s) = detect_female_vulva_orifice_bind(sk, mesh_dir)?;
-    Some(([orif[0], orif[1] + 1.15 * s, orif[2]], s))
-}
-
 fn is_core_pelvic_body_bone(sk: &Skeleton, bi: usize) -> bool {
     let Some(name) = sk.names.get(bi) else {
         return false;

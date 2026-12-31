@@ -399,8 +399,7 @@ impl Skeleton {
     }
 
     pub fn load_any(spec: &str) -> Result<Self> {
-        if let Some(sk) = embedded::builtin_skeleton_jsons(spec)? {
-            let _ = sk;
+        if embedded::builtin_skeleton_jsons(spec)?.is_some() {
             return Self::load_builtin(spec);
         }
         Self::load_file(Path::new(spec))

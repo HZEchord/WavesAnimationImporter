@@ -2093,14 +2093,6 @@ fn parse_material_instance_details(
     })
 }
 
-pub fn parse_material_instance(
-    uasset_bytes: &[u8],
-    uexp_bytes: &[u8],
-) -> Result<(i32, HashMap<String, MatTexEntry>)> {
-    let parsed = parse_material_instance_details(uasset_bytes, uexp_bytes)?;
-    Ok((parsed.blend_mode.unwrap_or(0), parsed.tex_map))
-}
-
 pub struct ParsedMaterial {
     pub name: String,
     pub package: String,

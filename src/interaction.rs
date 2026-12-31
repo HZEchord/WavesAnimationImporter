@@ -1312,7 +1312,6 @@ pub fn analyze_pair_contact_and_apply_mouth_ext(
     let mut armpit_engaged_count = 0usize;
     let breast_roots = find_partner_breast_roots(partner_sk);
     let h_head_i = host_sk.index.get("Bip001Head").copied().unwrap_or(h_pelvis_i);
-    let mut cleavage_frames = Vec::with_capacity(f_cnt);
     let mut breast_squeeze_l = vec![0.0_f64; f_cnt];
     let mut breast_squeeze_r = vec![0.0_f64; f_cnt];
     let mut foot_curl_frames = vec![0.0_f64; f_cnt];
@@ -1854,7 +1853,6 @@ pub fn analyze_pair_contact_and_apply_mouth_ext(
             tip_aimed_frames.push(aimed_tip);
             marker_frames.push(marker_pt);
             pelvis_entrance_frames.push(pelvis_pt);
-            cleavage_frames.push(cleavage_pt);
             engaged_flag_frames.push(if engaged { 1.0 } else { 0.0 });
             contact_score_frames[f] = c_score;
 
@@ -2384,7 +2382,6 @@ pub fn analyze_pair_contact_and_apply_mouth_ext(
         || foot_engaged_count > 0
         || upper_liquid;
     let h_bind = mat4_trans(&partner_sk.bind[p_head_i]);
-    let _ = cleavage_frames.len();
     ContactAnalysis {
         avg_contact_rate: avg_contact,
         engaged_frames: total_engaged_count,
@@ -3224,12 +3221,6 @@ impl InteractionAudioEngine {
                 st.anim_time_sec = 0.0;
                 st.lead_voiced = false;
             }
-        }
-    }
-
-    pub fn adjust_speed(&self, delta: f64) {
-        if let Ok(mut st) = self.inner.lock() {
-            st.speed = (st.speed + delta).clamp(0.5, 2.0);
         }
     }
 
