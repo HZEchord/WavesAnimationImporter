@@ -3145,7 +3145,10 @@ function fillWwmiToggleControls(box, toggles, currentVars) {
       chk.type = 'checkbox';
       chk.dataset.var = t.name;
       chk.dataset.default = t.default;
-      chk.checked = current !== 0;
+      const shown = (t.shown_value === 0 || t.shown_value === 1) ? Number(t.shown_value) : 1;
+      chk.dataset.shown = String(shown);
+      chk.dataset.hidden = String(shown === 0 ? 1 : 0);
+      chk.checked = current === shown;
       lbl.appendChild(chk);
       const badge = makeBadge();
       if (badge) lbl.appendChild(badge);
@@ -3166,7 +3169,9 @@ function fillWwmiToggleControls(box, toggles, currentVars) {
 function collectWwmiToggleVars(root) {
   const vars = {};
   root.querySelectorAll('[data-var]').forEach(el => {
-    const value = el.tagName === 'SELECT' ? Number(el.value) : (el.checked ? 1 : 0);
+    const value = el.tagName === 'SELECT'
+      ? Number(el.value)
+      : (el.checked ? Number(el.dataset.shown ?? 1) : Number(el.dataset.hidden ?? 0));
     if (value !== Number(el.dataset.default)) vars[el.dataset.var] = value;
   });
   return vars;
@@ -3178,7 +3183,7 @@ function applyWwmiToggleMap(root, presetMap) {
       ? Number(presetMap[k])
       : Number(el.dataset.default);
     if (el.tagName === 'SELECT') el.value = String(target);
-    else el.checked = target !== 0;
+    else el.checked = target === Number(el.dataset.shown ?? 1);
   });
 }
 
