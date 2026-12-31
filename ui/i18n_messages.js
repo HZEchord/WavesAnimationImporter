@@ -8,6 +8,27 @@ I18N_TABLES.push(String.raw`
 原版按鍵：{0}¦Mod hotkey: {0}¦元 Mod キー：{0}
 一鍵設為全裸¦Apply Nude Preset¦ワンクリック全裸設定
 還原預設開關¦Reset Toggles¦初期設定に戻す
+調整服裝開關…¦Adjust Outfit Toggles…¦衣装切替を調整…
+調整服裝開關¦Adjust Outfit Toggles¦衣装切替を調整
+調整服裝開關：{0}¦Adjust outfit toggles: {0}¦衣装切替を調整：{0}
+套用開關¦Apply Toggles¦切替を適用
+讀取服裝開關¦Reading outfit toggles¦衣装切替を読み込み中
+正在讀取這位外觀的服裝開關…¦Reading this appearance's outfit toggles…¦この外見の衣装切替を読み込んでいます…
+套用服裝開關¦Applying outfit toggles¦衣装切替を適用中
+正在重新轉換外觀…¦Reconverting the appearance…¦外見を再変換しています…
+請先選擇一位已匯入的外觀角色。¦Select an imported appearance character first.¦先にインポート済みの外見キャラを選んでください。
+會依原本匯入的外觀 Mod 重新烘焙這位角色。若她已在目前舞台上，套用後會一併更新舞台。¦This rebakes the character from the original appearance mod. If she is already on the stage, the stage is updated too.¦元の外見 Mod からこのキャラを再ベイクします。すでにステージにいる場合は、ステージも更新されます。
+這個外觀沒有可調整的服裝開關。¦This appearance has no outfit toggles to adjust.¦この外見には調整できる衣装切替がありません。
+已套用「{0}」的服裝開關¦Applied outfit toggles for "{0}"¦「{0}」の衣装切替を適用しました
+匯入社群 WWMI 外觀 Mod 時會自動修復跳級腰椎／大腿扭轉與膝蓋摺疊權重，並提供「一鍵設為全裸」與記憶自動套用選項。匯入後可再按「調整服裝開關」更換部件，不必重新挑選壓縮檔。¦Importing a community WWMI appearance automatically repairs skipped lumbar / thigh twist and knee fold weights, and offers "Apply Nude Preset" plus a remembered auto-apply option. After import, use "Adjust Outfit Toggles" to change parts without picking the archive again.¦コミュニティの WWMI 外見 Mod をインポートすると、飛んだ腰椎／腿のねじれと膝の折れウェイトを自動修正し、「ワンクリック全裸設定」と記憶した自動適用も使えます。インポート後は「衣装切替を調整」でパーツを変えられ、圧縮ファイルを選び直す必要はありません。
+匯入時依目前開關烘焙（標有 [按鍵] 者對應原版說明圖）。匯入後仍可再調整服裝開關；目前舞台與多人模式暫不支援遊戲內按鍵即時換裝。¦Baked with the current toggles at import (items marked [Key] match the original chart). Outfit toggles can still be changed after import; stage and multi-character mode do not support live in-game outfit hotkeys.¦インポート時に現在の切替でベイクします（[キー] 表示は元の案内図に対応）。インポート後も衣装切替を変更できます。ステージと複数人モードではゲーム内の着替えキーによるリアルタイム切替は未対応です。
+這位角色不是從 WWMI 外觀 Mod 匯入的。¦This character was not imported from a WWMI appearance mod.¦このキャラは WWMI 外見 Mod からインポートされていません。
+這位外觀角色沒有保存匯入來源，無法直接調整服裝開關。請重新匯入一次該 Mod。¦This appearance has no saved import source, so outfit toggles cannot be adjusted directly. Import the mod again.¦この外見にはインポート元が保存されていないため、衣装切替を直接調整できません。その Mod をもう一度インポートしてください。
+找不到原本的外觀 Mod 檔案：{0}\n請把壓縮檔或資料夾放回原處，或重新匯入一次。¦The original appearance mod file was not found: {0}\nPut the archive or folder back, or import it again.¦元の外見 Mod ファイルが見つかりません：{0}\n圧縮ファイルかフォルダを元の場所へ戻すか、もう一度インポートしてください。
+正在依新的服裝開關重新轉換「{0}」…¦Reconverting "{0}" with the new outfit toggles…¦新しい衣装切替で「{0}」を再変換しています…
+正在套用服裝開關並重新轉換外觀…¦Applying outfit toggles and reconverting the appearance…¦衣装切替を適用し、外見を再変換しています…
+服裝開關已套用：{0} ({1})¦Outfit toggles applied: {0} ({1})¦衣装切替を適用しました：{0} ({1})
+來源：{0}¦Source: {0}¦ソース：{0}
 匯入時自動套用全裸組合¦Auto-apply nude preset on import¦インポート時に自動で全裸組み合わせを適用
 漂泊者（女）¦Rover (Female)¦漂泊者（女）
 漂泊者（男・生成用）¦Rover (Male, spawnable)¦漂泊者（男・召喚用）

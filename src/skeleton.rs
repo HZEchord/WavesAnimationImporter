@@ -36,6 +36,9 @@ pub struct SectionDef {
     pub blend_mode: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f32>,
+    /// True when `opacity` came from the mod's CustomShader blend state.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opacity_from_blend: bool,
     pub first_index: usize,
     pub index_count: usize,
     #[serde(default)]
@@ -357,6 +360,9 @@ impl Skeleton {
 
         if sk.custom_mesh {
             align_shifted_lower_leg_bind_bones(&mut sk);
+            if let Some(dir) = sk.mesh_dir.as_deref() {
+                crate::fmodel_char::neutralize_false_native_section_opacity(&mut sk.sections, dir);
+            }
         }
 
         Ok(sk)
@@ -399,8 +405,7 @@ impl Skeleton {
     }
 
     pub fn load_any(spec: &str) -> Result<Self> {
-        if let Some(sk) = embedded::builtin_skeleton_jsons(spec)? {
-            let _ = sk;
+        if embedded::builtin_skeleton_jsons(spec)?.is_some() {
             return Self::load_builtin(spec);
         }
         Self::load_file(Path::new(spec))
@@ -1028,6 +1033,7 @@ mod tests {
             material: "nude".to_string(),
             blend_mode: None,
             opacity: None,
+            opacity_from_blend: false,
             first_index: 0,
             index_count: indices.len(),
             vertex_count: positions.len(),

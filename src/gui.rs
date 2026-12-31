@@ -1607,6 +1607,67 @@ fn handle_api(
             push_state(proxy);
             Ok(serde_json::json!(entry))
         }
+        "wwmi-char-toggles" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let cid = str_req("char_id")?;
+            Ok(st.lib.list_wwmi_char_toggles(&cid)?)
+        }
+        "apply-wwmi-char-toggles" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let cid = str_req("char_id")?;
+            let vars: Option<std::collections::HashMap<String, f64>> = body
+                .get("vars")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let vars = vars.filter(|m| !m.is_empty());
+            push_progress(proxy, "正在套用服裝開關並重新轉換外觀…");
+            let p_clone = proxy.clone();
+            let entry = st.lib.apply_wwmi_char_toggles(
+                &cid,
+                vars.as_ref(),
+                &move |m| push_progress(&p_clone, m),
+            )?;
+            let imported_id = entry.character.id.clone();
+            let active_host = st.lib.settings.character.clone();
+            let on_active_stage = active_host == imported_id
+                || st
+                    .lib
+                    .partners_of(&active_host)
+                    .iter()
+                    .any(|p| p.character == imported_id);
+            let active_mod_deployed = st
+                .lib
+                .character_by_id(&active_host)
+                .map(|c| {
+                    let mname = if c.mod_name.is_empty() {
+                        crate::bake::MOD_NAME
+                    } else {
+                        c.mod_name.as_str()
+                    };
+                    PathBuf::from(&st.lib.settings.wwmi_mods_dir)
+                        .join(mname)
+                        .join("mod.ini")
+                        .is_file()
+                })
+                .unwrap_or(false);
+            if on_active_stage && active_mod_deployed {
+                push_progress(proxy, "正在套用舞台配置並烘焙動態緩衝…");
+                if let Err(e) = st.lib.apply_character(Some(&active_host)) {
+                    diag::warn(
+                        "GUI",
+                        &format!("auto re-apply after WWMI toggle change skipped: {e:#}"),
+                    );
+                }
+            }
+            push_progress(
+                proxy,
+                &format!(
+                    "服裝開關已套用：{} ({})",
+                    entry.character.name, entry.character.id
+                ),
+            );
+            push_state(proxy);
+            Ok(serde_json::json!(entry))
+        }
         "import-glb" => {
             let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
             let glb = PathBuf::from(str_req("glb")?);

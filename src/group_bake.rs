@@ -264,23 +264,6 @@ pub struct LiveStageOptions {
     pub enable_liquid_mesh: bool,
 }
 
-pub fn build_spawn_config_ini(
-    mod_name: &str,
-    partners: &[StagePlace],
-    spawn_enabled: bool,
-    default_spawn_sel: i32,
-    hide_host: bool,
-) -> String {
-    build_spawn_config_ini_ext(
-        mod_name,
-        partners,
-        spawn_enabled,
-        default_spawn_sel,
-        hide_host,
-        &LiveStageOptions::default(),
-    )
-}
-
 pub fn build_spawn_config_ini_ext(
     mod_name: &str,
     partners: &[StagePlace],
