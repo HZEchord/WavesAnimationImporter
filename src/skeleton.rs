@@ -52,6 +52,32 @@ pub struct SectionDef {
     pub textures: HashMap<String, String>,
 }
 
+/// Female faces store the material mask as Face_ID (`id_mask`). Male host face
+/// slots ask for `type_mask`. Both names are the same picture on a face, so an
+/// import that kept only one of them still has to bind that picture.
+pub fn alias_face_mask_textures(kind: &str, textures: &mut HashMap<String, String>) {
+    if kind != "face" {
+        return;
+    }
+    let type_mask = textures
+        .get("type_mask")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let id_mask = textures
+        .get("id_mask")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    match (type_mask, id_mask) {
+        (None, Some(id)) => {
+            textures.insert("type_mask".to_string(), id);
+        }
+        (Some(mask), None) => {
+            textures.insert("id_mask".to_string(), mask);
+        }
+        _ => {}
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PropDef {
     pub name: String,
@@ -360,6 +386,9 @@ impl Skeleton {
 
         if sk.custom_mesh {
             align_shifted_lower_leg_bind_bones(&mut sk);
+            for sec in &mut sk.sections {
+                alias_face_mask_textures(&sec.kind, &mut sec.textures);
+            }
             if let Some(dir) = sk.mesh_dir.as_deref() {
                 crate::fmodel_char::neutralize_false_native_section_opacity(&mut sk.sections, dir);
             }

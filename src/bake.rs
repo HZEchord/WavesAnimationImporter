@@ -438,6 +438,30 @@ pub(crate) fn load_host_profile(skeleton: &Skeleton) -> Result<HostProfile> {
     load_host_by_id(&skeleton.host_id, skel_dir)
 }
 
+/// Texture a host slot should bind. Face masks may be stored under either
+/// `type_mask` or `id_mask`; the other roles stay exact.
+pub(crate) fn texture_for_host_role<'a>(prim: &'a SectionDef, role: &str) -> Option<&'a str> {
+    let named = |key: &str| {
+        prim.textures
+            .get(key)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(name) = named(role) {
+        return Some(name);
+    }
+    if prim.kind == "face" {
+        let alt = match role {
+            "type_mask" => "id_mask",
+            "id_mask" => "type_mask",
+            _ => return None,
+        };
+        return named(alt);
+    }
+    None
+}
+
 pub(crate) fn host_vis_limit_for_kind(kind: &str) -> u8 {
     match kind {
         "hair" | "bangs" | "face" | "eye" | "star" => 1,
@@ -1527,10 +1551,8 @@ endif\n\n",
                 body_lines.push(format!("    if $host_vis < {vis_lim}"));
                 for (ti, ht) in hsec.textures.iter().enumerate() {
                     let role = &ht.role;
-                    let mut dds_name = prim
-                        .textures
-                        .get(role)
-                        .cloned()
+                    let mut dds_name = texture_for_host_role(prim, role)
+                        .map(str::to_string)
                         .unwrap_or_else(|| format!("_fallback_{role}.dds"));
                     if !mesh_dir.join("Textures").join(&dds_name).is_file() {
                         dds_name = format!("_fallback_{role}.dds");
@@ -2283,6 +2305,56 @@ mod marker_tests {
         assert_eq!(c[20..24], PLAIN_COLOR);
         assert_eq!(c[24..28], [255, 0, 0, 255]);
         assert_eq!(c[28..32], [0, 89, 0, 255]);
+    }
+
+    #[test]
+    fn face_id_mask_binds_when_the_host_slot_asks_for_type_mask() {
+        let face = |textures: HashMap<String, String>| -> SectionDef {
+            serde_json::from_value(serde_json::json!({
+                "section": 2,
+                "kind": "face",
+                "material": "Face",
+                "first_index": 0,
+                "index_count": 3,
+                "local_to_skeleton": {},
+                "textures": textures,
+            }))
+            .unwrap()
+        };
+        let pak_face = face(HashMap::from([
+            ("diffuse".into(), "Face_D.dds".into()),
+            ("id_mask".into(), "Face_ID.dds".into()),
+        ]));
+        assert_eq!(
+            texture_for_host_role(&pak_face, "type_mask"),
+            Some("Face_ID.dds")
+        );
+        assert_eq!(
+            texture_for_host_role(&pak_face, "diffuse"),
+            Some("Face_D.dds")
+        );
+
+        let mut loaded = pak_face.textures.clone();
+        crate::skeleton::alias_face_mask_textures("face", &mut loaded);
+        assert_eq!(loaded.get("type_mask").map(String::as_str), Some("Face_ID.dds"));
+        assert_eq!(loaded.get("id_mask").map(String::as_str), Some("Face_ID.dds"));
+
+        let body = face(HashMap::from([("id_mask".into(), "Body_ID.dds".into())]));
+        let mut body = body;
+        body.kind = "down".into();
+        assert_eq!(texture_for_host_role(&body, "type_mask"), None);
+        let mut body_tex = body.textures.clone();
+        crate::skeleton::alias_face_mask_textures("down", &mut body_tex);
+        assert!(!body_tex.contains_key("type_mask"));
+
+        let kept = face(HashMap::from([
+            ("type_mask".into(), "Face_FTM.dds".into()),
+            ("id_mask".into(), "Face_ID.dds".into()),
+        ]));
+        assert_eq!(
+            texture_for_host_role(&kept, "type_mask"),
+            Some("Face_FTM.dds")
+        );
     }
 
     #[test]

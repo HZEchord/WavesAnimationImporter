@@ -4,7 +4,8 @@ use crate::math::{
     Vec3, MAT4_IDENTITY,
 };
 use crate::skeleton::{
-    BoneJson, ColliderDef, CollidersFile, PropDef, PropsFile, SectionDef, Skeleton,
+    alias_face_mask_textures, BoneJson, ColliderDef, CollidersFile, PropDef, PropsFile, SectionDef,
+    Skeleton,
 };
 use anyhow::{bail, Context, Result};
 use bcn_decode::{decode_rgba8_to_vec, Format as BcnFormat};
@@ -2038,6 +2039,7 @@ pub fn import_fmodel_glb(
             }
             role_dds.insert(role, dds);
         }
+        alias_face_mask_textures(kind, &mut role_dds);
 
         sections_meta.push(SectionDef {
             section: pi,

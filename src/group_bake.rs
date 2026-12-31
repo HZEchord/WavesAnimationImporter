@@ -1,6 +1,6 @@
 use crate::bake::{
     compact_skin_and_clip, copy_blend, copy_texcoords, copy_vertex_colors, effective_section_opacity, fmt_fps, morph_weights_bytes, pack_section, route_primitives_to_host,
-    section_layout, write_atomic, HostProfile, LayoutEntry, PoseEntry, MOD_NAME,
+    section_layout, texture_for_host_role, write_atomic, HostProfile, LayoutEntry, PoseEntry, MOD_NAME,
 };
 use crate::embedded;
 use crate::face_morph;
@@ -896,11 +896,7 @@ vb6 = null
                 }
                 for (ti, ht) in hsec.textures.iter().enumerate() {
                     let role = &ht.role;
-                    let dds_name = p
-                        .textures
-                        .get(role)
-                        .map(|s| s.as_str())
-                        .unwrap_or("_fallback");
+                    let dds_name = texture_for_host_role(p, role).unwrap_or("_fallback");
                     let res = if dds_name == "_fallback" {
                         texture_res(&format!("_fallback_{role}.dds"), role, &mut decl)?
                     } else {

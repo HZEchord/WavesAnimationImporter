@@ -5371,11 +5371,7 @@ pub fn import_wwmi_mod(
         }
 
         // Faces have either an _ID or an _FTM texture, both for the same slot of the material.
-        if kind == "face" && !role_dds.contains_key("type_mask") {
-            if let Some(id) = role_dds.get("id_mask").cloned() {
-                role_dds.insert("type_mask".to_string(), id);
-            }
-        }
+        crate::skeleton::alias_face_mask_textures(kind, &mut role_dds);
 
         let blend_mode = if section_opacity.is_some() {
             2
