@@ -230,6 +230,41 @@ pub fn sampled_alpha_is_coverage(a: u8) -> bool {
     (12..235).contains(&a) && !is_wuwa_native_shading_alpha(a)
 }
 
+/// Coverage derived from crystal RGB: pale glass stays see-through, while darker
+/// or saturated interior detail stays readable. Independent of native alpha ~102.
+#[cfg(test)]
+pub fn glass_coverage_from_rgb(r: u8, g: u8, b: u8) -> u8 {
+    let rf = r as f32 / 255.0;
+    let gf = g as f32 / 255.0;
+    let bf = b as f32 / 255.0;
+    let lum = 0.299 * rf + 0.587 * gf + 0.114 * bf;
+    let chroma = rf.max(gf).max(bf) - rf.min(gf).min(bf);
+    let interior = ((0.84 - lum) * 1.85 + chroma * 1.55).clamp(0.0, 1.0);
+    let highlight = ((lum - 0.90) * 7.0).clamp(0.0, 1.0);
+    let coverage = (0.20 + 0.72 * interior.max(highlight)).clamp(0.0, 1.0);
+    (coverage * 255.0).round() as u8
+}
+
+/// True when visible texels store real opacity rather than native shading or a
+/// flattened 255 export. Crystal/glass materials fail this test.
+pub fn diffuse_is_coverage_veil(rgba: &[u8]) -> bool {
+    if diffuse_uses_native_wuwa_shading_alpha(rgba) {
+        return false;
+    }
+    let mut vis: Vec<u8> = Vec::new();
+    let step = ((rgba.len() / 4) / 16_384).max(1);
+    for px in rgba.chunks_exact(4).step_by(step) {
+        if px[3] > 16 {
+            vis.push(px[3]);
+        }
+    }
+    if vis.is_empty() {
+        return false;
+    }
+    vis.sort_unstable();
+    sampled_alpha_is_coverage(vis[vis.len() / 2])
+}
+
 /// Stored opacity that matches native shading alpha (~102/255), the value older imports
 /// wrote after mistaking shading for 40% translucency.
 pub fn opacity_matches_native_wuwa_shading(op: f32) -> bool {
@@ -2045,7 +2080,7 @@ pub fn import_fmodel_glb(
             auto_kind: None,
             material: mat_name,
             blend_mode: Some(blend_mode),
-            opacity: if kind == "alpha" { Some(0.42) } else { None },
+            opacity: None,
             opacity_from_blend: false,
             first_index: index_offset,
             index_count: icount,
@@ -2095,6 +2130,30 @@ pub fn import_fmodel_glb(
         None,
         converted_textures.len(),
     )
+}
+
+#[cfg(test)]
+mod crystal_glass_tests {
+    use super::*;
+
+    #[test]
+    fn glass_coverage_keeps_interior_darker_than_pale_glass() {
+        let pale = glass_coverage_from_rgb(210, 214, 230);
+        let interior = glass_coverage_from_rgb(48, 52, 92);
+        let gold = glass_coverage_from_rgb(196, 154, 62);
+        assert!(pale < 140, "pale glass coverage {pale}");
+        assert!(interior > pale + 20, "interior {interior} pale {pale}");
+        assert!(gold > pale, "gold {gold} pale {pale}");
+        assert_ne!(pale, 102);
+        assert_ne!(interior, 102);
+    }
+
+    #[test]
+    fn native_shading_and_flat_255_are_not_coverage_veils() {
+        assert!(!diffuse_is_coverage_veil(&[180, 140, 120, 102].repeat(64)));
+        assert!(!diffuse_is_coverage_veil(&[180, 140, 120, 255].repeat(64)));
+        assert!(diffuse_is_coverage_veil(&[180, 140, 120, 40].repeat(64)));
+    }
 }
 
 #[cfg(test)]

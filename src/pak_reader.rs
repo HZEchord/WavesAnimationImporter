@@ -3697,7 +3697,7 @@ pub fn import_character_from_store(
             auto_kind: None,
             material: mat_info.name,
             blend_mode: Some(blend_mode),
-            opacity: if kind == "alpha" { Some(0.42) } else { None },
+            opacity: None,
             opacity_from_blend: false,
             first_index: index_offset,
             index_count: ic,
