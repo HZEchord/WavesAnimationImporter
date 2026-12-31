@@ -1471,6 +1471,13 @@ pub struct ModOption {
     pub parts: Vec<String>,
     /// Only has an effect together with this setting of another option.
     pub needs: Option<(String, f64)>,
+    /// Continuous size or scale slider, baked into the imported mesh.
+    #[serde(default)]
+    pub slider: bool,
+    #[serde(default)]
+    pub min: f64,
+    #[serde(default)]
+    pub max: f64,
 }
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -1929,6 +1936,9 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
             value_hints,
             parts,
             needs: None,
+            slider: false,
+            min: 0.0,
+            max: 1.0,
         });
         if !masked_cycle_vals.is_empty() {
             pending_masked.push((opt_idx, masked_cycle_vals));
@@ -2031,6 +2041,9 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
             value_hints: Vec::new(),
             parts: Vec::new(),
             needs,
+            slider: false,
+            min: 0.0,
+            max: 1.0,
         });
     }
     let mut indexed: Vec<(usize, ModOption)> = out.options.into_iter().enumerate().collect();
@@ -2038,6 +2051,7 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
         hotkey_sort_rank(&a.hotkey, *ia).cmp(&hotkey_sort_rank(&b.hotkey, *ib))
     });
     out.options = indexed.into_iter().map(|(_, o)| o).collect();
+    append_size_scale_slider_options(mod_root, &mut out);
 
     if !out.options.is_empty() {
         let score_nude_look = |lk: &Look| -> i64 {
@@ -2148,6 +2162,9 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
             .options
             .iter()
             .map(|o| {
+                if o.slider {
+                    return o.default;
+                }
                 let n = o.name.trim_start_matches('$').to_ascii_lowercase();
                 if matches!(n.as_str(), "nude" | "naked" | "barefeet" | "barehands")
                     && o.values.contains(&1.0)
@@ -2166,6 +2183,9 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
             .options
             .iter()
             .map(|o| {
+                if o.slider {
+                    return o.default;
+                }
                 let n = o.name.trim_start_matches('$').to_ascii_lowercase();
                 if is_hair_only(&n) {
                     o.default
@@ -2223,7 +2243,7 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
                     }
                     let opt = &out.options[idx];
                     let opt_low = opt.name.trim_start_matches('$').to_ascii_lowercase();
-                    if is_hair_only(&opt_low) {
+                    if opt.slider || is_hair_only(&opt_low) {
                         vals[idx] = opt.default;
                         continue;
                     }
@@ -2293,7 +2313,9 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
             .any(|(o, &v)| (v - o.default).abs() > 1e-6);
         if best_global_score > default_score || any_non_default {
             for (o, &v) in out.options.iter().zip(&chosen_vals) {
-                out.nude_preset.insert(o.name.clone(), v);
+                if !o.slider {
+                    out.nude_preset.insert(o.name.clone(), v);
+                }
             }
         }
     }
@@ -2504,6 +2526,511 @@ pub struct ParsedWwmiMod {
     /// Every file referenced by a `[TextureOverride*]` section (including unchosen toggle branches)
     /// mapped to that section's current `hash`, so unchosen variants stay grouped with the chosen one.
     pub variant_hashes: HashMap<PathBuf, u32>,
+}
+
+fn ini_texts_of(mod_root: &Path) -> Vec<(PathBuf, String)> {
+    let (_, inis) = select_active_mod_root_and_inis(mod_root);
+    inis.into_iter()
+        .filter_map(|p| {
+            let text = String::from_utf8_lossy(&fs::read(&p).ok()?).into_owned();
+            Some((p, text))
+        })
+        .collect()
+}
+
+fn short_var_name(name: &str) -> String {
+    let tail = name.rsplit(['\\', '$']).next().unwrap_or(name);
+    format!("${}", tail.to_ascii_lowercase())
+}
+
+fn is_ui_or_internal_slider_name(name_low: &str) -> bool {
+    is_internal_wwmi_var(name_low)
+        || name_low.starts_with("$ui")
+        || name_low.contains("ui_scale")
+        || name_low == "$custom_mesh_scale"
+}
+
+fn name_looks_like_size_or_scale(name_low: &str) -> bool {
+    let n = name_low.trim_start_matches('$');
+    n == "size"
+        || n == "scale"
+        || n.ends_with("_size")
+        || n.ends_with("_scale")
+        || n.ends_with("size")
+        || n.contains("mesh_scale")
+        || n.contains("body_size")
+        || n.contains("char_scale")
+}
+
+fn vars_mentioned(expr: &str) -> Vec<String> {
+    let re = Regex::new(r"\$[A-Za-z0-9_]+").unwrap();
+    re.find_iter(expr)
+        .map(|m| m.as_str().to_ascii_lowercase())
+        .collect()
+}
+
+fn persist_defaults(texts: &[(PathBuf, String)]) -> HashMap<String, f64> {
+    let re = Regex::new(
+        r"(?i)^(?:global\s+)?(?:persist\s+)?(\$[A-Za-z0-9_]+)\s*=\s*([-+]?\d+(?:\.\d+)?)\s*$",
+    )
+    .unwrap();
+    let mut out = HashMap::new();
+    for (_, text) in texts {
+        let mut in_const = false;
+        for line in text.lines() {
+            let s = line.trim();
+            if s.starts_with('[') && s.ends_with(']') {
+                in_const = s.eq_ignore_ascii_case("[constants]");
+                continue;
+            }
+            if !in_const || s.starts_with(';') {
+                continue;
+            }
+            if let Some(c) = re.captures(s) {
+                if let Ok(v) = c[2].parse::<f64>() {
+                    out.insert(c[1].to_ascii_lowercase(), v);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn slider_clamp_range(texts: &[(PathBuf, String)], name_low: &str, default: f64) -> (f64, f64) {
+    let mut min_v: Option<f64> = None;
+    let mut max_v: Option<f64> = None;
+    let assign = Regex::new(&format!(
+        r"(?i)^{}\s*=\s*([-+]?\d+(?:\.\d+)?)\s*$",
+        regex::escape(name_low)
+    ))
+    .unwrap();
+    for (_, text) in texts {
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        for (i, line) in lines.iter().enumerate() {
+            let low = line.to_ascii_lowercase();
+            if !(low.starts_with("if ") || low.starts_with("elif ")) {
+                continue;
+            }
+            if !low.contains(name_low) {
+                continue;
+            }
+            let bound = if low.contains(&format!("{name_low} <")) || low.contains(&format!("{name_low}<"))
+            {
+                true
+            } else if low.contains(&format!("{name_low} >")) || low.contains(&format!("{name_low}>"))
+            {
+                false
+            } else {
+                continue;
+            };
+            if let Some(next) = lines.get(i + 1) {
+                if let Some(c) = assign.captures(next) {
+                    if let Ok(v) = c[1].parse::<f64>() {
+                        if bound {
+                            min_v = Some(min_v.map(|m| m.min(v)).unwrap_or(v));
+                        } else {
+                            max_v = Some(max_v.map(|m| m.max(v)).unwrap_or(v));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let min_v = min_v.unwrap_or(0.0);
+    let max_v = max_v.unwrap_or(if default > 1.0 { default } else { 1.0 });
+    (min_v, max_v.max(min_v))
+}
+
+fn custom_mesh_scale_driver_vars(texts: &[(PathBuf, String)]) -> HashSet<String> {
+    let re = Regex::new(r"(?i)custom_mesh_scale\s*=\s*(.+)$").unwrap();
+    let mut out = HashSet::new();
+    for (_, text) in texts {
+        for line in text.lines() {
+            let s = line.trim();
+            if s.starts_with(';') {
+                continue;
+            }
+            if let Some(c) = re.captures(s) {
+                for v in vars_mentioned(&c[1]) {
+                    if !is_ui_or_internal_slider_name(&v) {
+                        out.insert(v);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn hlsl_register_map(hlsl: &str) -> HashMap<String, String> {
+    let re = Regex::new(r"(?i)(?:RW)?Buffer(?:<[^>]+>)?\s+(\w+)\s*:\s*register\(([tu]\d+)\)").unwrap();
+    let mut out = HashMap::new();
+    for c in re.captures_iter(hlsl) {
+        out.insert(c[1].to_string(), c[2].to_ascii_lowercase());
+    }
+    out
+}
+
+fn hlsl_additive_terms(hlsl: &str) -> Vec<(String, char)> {
+    // Base[i] + Size[i]*w.x + Hips[i]*w.y ...
+    let re = Regex::new(r"(?i)(\w+)\s*\[\s*\w+\s*\]\s*\*\s*\w+\.([xyz])").unwrap();
+    re.captures_iter(hlsl)
+        .map(|c| (c[1].to_string(), c[2].chars().next().unwrap_or('x')))
+        .collect()
+}
+
+fn read_f32_file(path: &Path) -> Option<Vec<f32>> {
+    let raw = fs::read(path).ok()?;
+    if raw.len() < 4 || raw.len() % 4 != 0 {
+        return None;
+    }
+    Some(
+        raw.chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect(),
+    )
+}
+
+fn resolve_rel_file(ini_path: &Path, rel: &str) -> PathBuf {
+    let rel_clean = rel.trim().trim_matches('"').replace('\\', "/");
+    ini_path
+        .parent()
+        .unwrap_or(ini_path)
+        .join(rel_clean)
+}
+
+struct MorphPass {
+    hlsl_path: PathBuf,
+    binds: HashMap<String, String>,
+    param_vars: HashMap<char, String>,
+}
+
+fn collect_morph_passes(texts: &[(PathBuf, String)]) -> Vec<MorphPass> {
+    let mut passes = Vec::new();
+    for (ini_path, text) in texts {
+        let mut cur = String::new();
+        let mut lines: Vec<String> = Vec::new();
+        let flush = |cur: &str, lines: &[String], ini_path: &Path, passes: &mut Vec<MorphPass>| {
+            if cur.is_empty() {
+                return;
+            }
+            let mut cs = None;
+            let mut binds = HashMap::new();
+            let mut param_vars = HashMap::new();
+            let push_if_ready = |cs: &Option<String>,
+                                 binds: &HashMap<String, String>,
+                                 param_vars: &HashMap<char, String>,
+                                 ini_path: &Path,
+                                 passes: &mut Vec<MorphPass>| {
+                let Some(cs) = cs else { return };
+                if param_vars.is_empty() {
+                    return;
+                }
+                let hlsl_path = resolve_rel_file(ini_path, cs);
+                if hlsl_path.is_file() {
+                    passes.push(MorphPass {
+                        hlsl_path,
+                        binds: binds.clone(),
+                        param_vars: param_vars.clone(),
+                    });
+                }
+            };
+            for ln in lines {
+                let Some((k, v)) = ln.split_once('=') else { continue };
+                let kl = k.trim().to_ascii_lowercase();
+                let val = v.trim();
+                if kl == "cs" && val.to_ascii_lowercase().ends_with(".hlsl") {
+                    cs = Some(val.to_string());
+                } else if kl == "dispatch" {
+                    push_if_ready(&cs, &binds, &param_vars, ini_path, passes);
+                } else if kl.starts_with("cs-t") || kl.starts_with("cs-u") {
+                    let slot = kl.trim_start_matches("cs-").to_string();
+                    let rref = val
+                        .trim_start_matches("ref ")
+                        .trim_start_matches("Ref ")
+                        .trim()
+                        .to_ascii_lowercase();
+                    if rref == "null" {
+                        binds.remove(&slot);
+                    } else {
+                        binds.insert(slot, rref);
+                    }
+                } else if kl.len() >= 2
+                    && matches!(kl.as_bytes()[0], b'x' | b'y' | b'z' | b'w')
+                    && kl[1..].chars().all(|c| c.is_ascii_digit())
+                {
+                    let low = val.to_ascii_lowercase();
+                    if low.starts_with('$') && !low.starts_with("$saved") && !low.starts_with("$prev")
+                    {
+                        param_vars.insert(kl.chars().next().unwrap(), low);
+                    }
+                }
+            }
+            if !lines.iter().any(|ln| ln.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("dispatch")))
+            {
+                push_if_ready(&cs, &binds, &param_vars, ini_path, passes);
+            }
+        };
+        for raw in text.lines() {
+            let s = raw.trim();
+            if s.starts_with('[') && s.ends_with(']') {
+                flush(&cur, &lines, ini_path, &mut passes);
+                cur = s[1..s.len() - 1].trim().to_string();
+                lines.clear();
+            } else if !cur.is_empty() && !s.is_empty() && !s.starts_with(';') {
+                lines.push(s.to_string());
+            }
+        }
+        flush(&cur, &lines, ini_path, &mut passes);
+    }
+    passes
+}
+
+fn resource_files(texts: &[(PathBuf, String)]) -> HashMap<String, PathBuf> {
+    let mut out = HashMap::new();
+    for (ini_path, text) in texts {
+        let mut cur = String::new();
+        for raw in text.lines() {
+            let s = raw.trim();
+            if s.starts_with('[') && s.ends_with(']') {
+                cur = s[1..s.len() - 1].trim().to_ascii_lowercase();
+                continue;
+            }
+            if !cur.starts_with("resource") || s.starts_with(';') {
+                continue;
+            }
+            if let Some((k, v)) = s.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("filename") {
+                    let path = resolve_rel_file(ini_path, v);
+                    if path.is_file() {
+                        out.insert(cur.clone(), path);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn morph_size_scale_vars(texts: &[(PathBuf, String)]) -> HashSet<String> {
+    let resources = resource_files(texts);
+    let mut out = HashSet::new();
+    for pass in collect_morph_passes(texts) {
+        let Ok(hlsl) = fs::read_to_string(&pass.hlsl_path) else { continue };
+        if hlsl_additive_terms(&hlsl).is_empty() {
+            continue;
+        }
+        let regs = hlsl_register_map(&hlsl);
+        for (buf_name, axis) in hlsl_additive_terms(&hlsl) {
+            let Some(var) = pass.param_vars.get(&axis) else { continue };
+            if is_ui_or_internal_slider_name(var) {
+                continue;
+            }
+            let file_hit = regs
+                .get(&buf_name)
+                .and_then(|slot| pass.binds.get(slot))
+                .and_then(|res| resources.get(res))
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .map(|n| {
+                    let l = n.to_ascii_lowercase();
+                    l.contains("size") || l.contains("scale")
+                })
+                .unwrap_or(false);
+            if name_looks_like_size_or_scale(var) || file_hit {
+                out.insert(var.clone());
+            }
+        }
+    }
+    out
+}
+
+fn size_scale_sliders(mod_root: &Path) -> Vec<(String, f64, f64, f64)> {
+    let texts = ini_texts_of(mod_root);
+    let defaults = persist_defaults(&texts);
+    let mut names = custom_mesh_scale_driver_vars(&texts);
+    names.extend(morph_size_scale_vars(&texts));
+    let mut out = Vec::new();
+    for name in names {
+        if is_ui_or_internal_slider_name(&name) {
+            continue;
+        }
+        let default = defaults.get(&name).copied().unwrap_or(0.0);
+        let (min, max) = slider_clamp_range(&texts, &name, default);
+        out.push((name, default, min, max));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+fn append_size_scale_slider_options(mod_root: &Path, out: &mut ModOptions) {
+    for (name, default, min, max) in size_scale_sliders(mod_root) {
+        if out
+            .options
+            .iter()
+            .any(|o| o.name.eq_ignore_ascii_case(&name))
+        {
+            continue;
+        }
+        let mut values = vec![min, default, max];
+        values.sort_by(f64::total_cmp);
+        values.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+        out.options.push(ModOption {
+            name: name.clone(),
+            label: String::new(),
+            hotkey: String::new(),
+            default,
+            values,
+            value_hints: Vec::new(),
+            parts: Vec::new(),
+            needs: None,
+            slider: true,
+            min,
+            max,
+        });
+        if out.unusable > 0 {
+            out.unusable -= 1;
+        }
+    }
+}
+
+fn mod_runtime_env(
+    mod_root: &Path,
+    var_overrides: Option<&HashMap<String, f64>>,
+) -> HashMap<String, f64> {
+    let texts = ini_texts_of(mod_root);
+    let mut env = persist_defaults(&texts);
+    env.entry("$custom_mesh_scale".into()).or_insert(1.0);
+    if let Some(ov) = var_overrides {
+        for (k, &v) in ov {
+            env.insert(short_var_name(k), v);
+        }
+    }
+    env
+}
+
+fn last_custom_mesh_scale_expr(texts: &[(PathBuf, String)]) -> Option<String> {
+    let re = Regex::new(r"(?i)custom_mesh_scale\s*=\s*(.+)$").unwrap();
+    let mut last = None;
+    for (_, text) in texts {
+        for line in text.lines() {
+            let s = line.trim();
+            if s.starts_with(';') {
+                continue;
+            }
+            if let Some(c) = re.captures(s) {
+                last = Some(c[1].split(';').next().unwrap_or("").trim().to_string());
+            }
+        }
+    }
+    last
+}
+
+fn apply_evaluated_custom_mesh_scale(
+    sections_raw: &[(PathBuf, String, Vec<String>)],
+    env: &HashMap<String, f64>,
+    draws: &mut [WwmiDrawCall],
+) {
+    let texts: Vec<(PathBuf, String)> = sections_raw
+        .iter()
+        .map(|(p, _, lines)| (p.clone(), lines.join("\n")))
+        .collect();
+    // Reconstruct assignments from the original files when possible.
+    let mut file_texts = Vec::new();
+    let mut seen = HashSet::new();
+    for (p, _, _) in sections_raw {
+        if seen.insert(p.clone()) {
+            if let Ok(t) = fs::read(p) {
+                file_texts.push((p.clone(), String::from_utf8_lossy(&t).into_owned()));
+            }
+        }
+    }
+    let texts = if file_texts.is_empty() { texts } else { file_texts };
+    let Some(expr) = last_custom_mesh_scale_expr(&texts) else {
+        return;
+    };
+    let Some(scale) = eval_ini_num(&expr, env) else {
+        return;
+    };
+    if !(0.1..=5.0).contains(&scale) {
+        return;
+    }
+    let parsed_is_default = draws
+        .iter()
+        .all(|d| (d.custom_mesh_scale - 1.0).abs() < 1e-6);
+    if parsed_is_default && (scale - 1.0).abs() > 1e-6 {
+        for d in draws {
+            d.custom_mesh_scale = scale;
+        }
+    } else if vars_mentioned(&expr).iter().any(|v| env.contains_key(v)) {
+        for d in draws {
+            d.custom_mesh_scale = scale;
+        }
+    }
+}
+
+fn apply_mod_position_morphs(
+    mod_root: &Path,
+    var_overrides: Option<&HashMap<String, f64>>,
+    positions: &mut [[f32; 3]],
+) {
+    if positions.is_empty() {
+        return;
+    }
+    let texts = ini_texts_of(mod_root);
+    let env = mod_runtime_env(mod_root, var_overrides);
+    let resources = resource_files(&texts);
+    for pass in collect_morph_passes(&texts) {
+        let Ok(hlsl) = fs::read_to_string(&pass.hlsl_path) else { continue };
+        let terms = hlsl_additive_terms(&hlsl);
+        if terms.is_empty() {
+            continue;
+        }
+        let regs = hlsl_register_map(&hlsl);
+        let saturate = hlsl.to_ascii_lowercase().contains("saturate");
+        let mut base = positions.to_vec();
+        if let Some(base_slot) = regs.get("Base").or_else(|| regs.get("base")) {
+            if let Some(res) = pass.binds.get(base_slot) {
+                if let Some(path) = resources.get(res) {
+                    if let Some(vals) = read_f32_file(path) {
+                        if vals.len() >= positions.len() * 3 {
+                            for (i, p) in base.iter_mut().enumerate() {
+                                *p = [vals[i * 3], vals[i * 3 + 1], vals[i * 3 + 2]];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut acc = base;
+        let mut applied = false;
+        for (buf_name, axis) in terms {
+            let Some(var) = pass.param_vars.get(&axis) else { continue };
+            let mut w = env.get(var).copied().unwrap_or(0.0) as f32;
+            if saturate {
+                w = w.clamp(0.0, 1.0);
+            }
+            if w.abs() < 1e-8 {
+                continue;
+            }
+            let Some(slot) = regs.get(&buf_name) else { continue };
+            let Some(res) = pass.binds.get(slot) else { continue };
+            let Some(path) = resources.get(res) else { continue };
+            let Some(vals) = read_f32_file(path) else { continue };
+            if vals.len() < positions.len() * 3 {
+                continue;
+            }
+            for (i, p) in acc.iter_mut().enumerate() {
+                p[0] += vals[i * 3] * w;
+                p[1] += vals[i * 3 + 1] * w;
+                p[2] += vals[i * 3 + 2] * w;
+            }
+            applied = true;
+        }
+        if applied {
+            positions.copy_from_slice(&acc);
+        }
+    }
 }
 
 pub fn parse_wwmi_mod_folder(
@@ -3223,6 +3750,8 @@ pub fn parse_wwmi_mod_folder(
         }
     }
     all_dds.sort();
+
+    apply_evaluated_custom_mesh_scale(&sections_raw, &constants, &mut unique_draws);
 
     Ok(ParsedWwmiMod {
         buffers,
@@ -4243,6 +4772,7 @@ pub fn import_wwmi_mod(
             f32::from_le_bytes(pos_raw[o + 8..o + 12].try_into().unwrap()),
         ]);
     }
+    apply_mod_position_morphs(&mod_root, var_overrides, &mut positions);
 
     // Vector (8 bytes/vtx)
     let mut vectors = vec![[127u8, 0, 0, 0, 0, 0, 127, 127]; total_verts];
@@ -7294,5 +7824,155 @@ drawindexed = 3, 3, 0
             .sum();
         assert!(w_twist_knee < 1.0, "expected ThighTwist removed from knee, got {w_twist_knee}");
         assert!(w_kneef > 150.0, "expected Knee_F volume weight on patella, got {w_kneef}");
+    }
+
+    fn write_size_slider_mod(dir: &Path) {
+        fs::create_dir_all(dir.join("Meshes")).unwrap();
+        fs::create_dir_all(dir.join("UI")).unwrap();
+        let nv = 6usize;
+        let mut pos = Vec::new();
+        let mut morph = Vec::new();
+        for i in 0..nv {
+            let z = if i < 3 { 0.0f32 } else { 100.0f32 };
+            pos.extend_from_slice(&0.0f32.to_le_bytes());
+            pos.extend_from_slice(&0.0f32.to_le_bytes());
+            pos.extend_from_slice(&z.to_le_bytes());
+            morph.extend_from_slice(&0.0f32.to_le_bytes());
+            morph.extend_from_slice(&0.0f32.to_le_bytes());
+            morph.extend_from_slice(&(-10.0f32).to_le_bytes());
+        }
+        fs::write(dir.join("Meshes/Position.buf"), pos).unwrap();
+        fs::write(dir.join("UI/morph_size.buf"), morph).unwrap();
+        fs::write(dir.join("Meshes/Blend.buf"), vec![0u8; nv * 8]).unwrap();
+        fs::write(dir.join("Meshes/Vector.buf"), vec![0u8; nv * 8]).unwrap();
+        fs::write(dir.join("Meshes/TexCoord.buf"), vec![0u8; nv * 8]).unwrap();
+        fs::write(dir.join("Meshes/Index.buf"), vec![0u8; nv * 2]).unwrap();
+        fs::write(
+            dir.join("UI/size_morph.hlsl"),
+            "Texture1D<float4> IniParams : register(t120);\n\
+             Buffer<float> Base : register(t100);\n\
+             Buffer<float> Size : register(t101);\n\
+             RWBuffer<float> Output : register(u6);\n\
+             void main(uint3 id : SV_DispatchThreadID) {\n\
+                 float3 w = saturate(IniParams[88].xyz);\n\
+                 uint i = id.x * 3;\n\
+                 Output[i] = Base[i] + Size[i]*w.x;\n\
+             }\n",
+        )
+        .unwrap();
+        let ini = r#"
+[Constants]
+global persist $size = 0
+global $mod_enabled = 0
+global $merge_status_id = 0
+
+[ResourcePositionBuffer]
+stride = 12
+filename = Meshes/Position.buf
+
+[ResourceBlendBuffer]
+stride = 8
+filename = Meshes/Blend.buf
+
+[ResourceVectorBuffer]
+stride = 8
+filename = Meshes/Vector.buf
+
+[ResourceTexCoordBuffer]
+stride = 8
+filename = Meshes/TexCoord.buf
+
+[ResourceIndexBuffer]
+format = DXGI_FORMAT_R16_UINT
+filename = Meshes/Index.buf
+
+[ResourceBase]
+filename = Meshes/Position.buf
+
+[ResourceMorphSize]
+filename = UI/morph_size.buf
+
+[TextureOverrideMarkBoneDataCB]
+hash = f02baf77
+filter_index = 3381.7777
+
+[CommandListMergeSkeleton]
+if $merge_status_id == 0
+    if vs-cb4 == 3381.7777
+        $\WWMIv1\custom_mesh_scale = 1.00 - 0.20 * $size
+        run = CustomShader\WWMIv1\SkeletonMerger
+        $merge_status_id = 1
+    endif
+endif
+
+[CustomShaderSizeMorph]
+cs = UI/size_morph.hlsl
+local $saved_x88 = x88
+cs-t100 = ResourceBase
+cs-t101 = ResourceMorphSize
+cs-u6 = ResourceMorphOut
+x88 = $size
+dispatch = 1, 1, 1
+cs-t100 = ref ResourceBackup
+x88 = $saved_x88
+
+[TextureOverrideComponent0]
+hash = 8287b2f2
+match_first_index = 0
+match_index_count = 6
+if $mod_enabled
+    run = CommandListMergeSkeleton
+    run = CustomShaderSizeMorph
+    drawindexed = 6, 0, 0
+endif
+"#;
+        fs::write(dir.join("mod.ini"), ini).unwrap();
+    }
+
+    #[test]
+    fn size_slider_default_keeps_scale_and_is_listed() {
+        let tmp = std::env::temp_dir().join(format!("wai_size_slider_opt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        write_size_slider_mod(&tmp);
+
+        let parsed = parse_wwmi_mod_folder(&tmp, None).unwrap();
+        assert!(
+            parsed.draws.iter().all(|d| (d.custom_mesh_scale - 1.0).abs() < 1e-6),
+            "default size 0 should keep scale 1, got {:?}",
+            parsed.draws.iter().map(|d| d.custom_mesh_scale).collect::<Vec<_>>()
+        );
+        let found = mod_options(&tmp).unwrap();
+        let size = found.options.iter().find(|o| o.name.eq_ignore_ascii_case("$size"));
+        assert!(size.is_some(), "size slider should be listed: {:?}", found.options);
+        let size = size.unwrap();
+        assert!(size.slider);
+        assert_eq!(size.default, 0.0);
+        assert_eq!((size.min, size.max), (0.0, 1.0));
+
+        let raw = fs::read(tmp.join("Meshes/Position.buf")).unwrap();
+        let mut positions: Vec<[f32; 3]> = raw
+            .chunks_exact(12)
+            .map(|c| {
+                [
+                    f32::from_le_bytes(c[0..4].try_into().unwrap()),
+                    f32::from_le_bytes(c[4..8].try_into().unwrap()),
+                    f32::from_le_bytes(c[8..12].try_into().unwrap()),
+                ]
+            })
+            .collect();
+        apply_mod_position_morphs(&tmp, None, &mut positions);
+        assert!((positions[5][2] - 100.0).abs() < 1e-5);
+
+        let ov = HashMap::from([("$size".to_string(), 1.0)]);
+        let parsed = parse_wwmi_mod_folder(&tmp, Some(&ov)).unwrap();
+        assert!(
+            parsed.draws.iter().all(|d| (d.custom_mesh_scale - 0.8).abs() < 1e-5),
+            "size 1 should set scale 0.8, got {:?}",
+            parsed.draws.iter().map(|d| d.custom_mesh_scale).collect::<Vec<_>>()
+        );
+        apply_mod_position_morphs(&tmp, Some(&ov), &mut positions);
+        assert!((positions[5][2] - 90.0).abs() < 1e-4, "{:?}", positions[5]);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -3116,6 +3116,39 @@ function fillWwmiToggleControls(box, toggles, currentVars) {
     const current = (currentVars && Object.prototype.hasOwnProperty.call(currentVars, t.name))
       ? Number(currentVars[t.name])
       : Number(t.default);
+    if (t.slider) {
+      const min = Number.isFinite(Number(t.min)) ? Number(t.min) : 0;
+      const max = Number.isFinite(Number(t.max)) ? Number(t.max) : 1;
+      const badge = makeBadge();
+      if (badge) lbl.appendChild(badge);
+      const sp = document.createElement('span');
+      sp.textContent = name + ':';
+      const range = document.createElement('input');
+      range.type = 'range';
+      range.min = String(min);
+      range.max = String(max);
+      range.step = '0.01';
+      range.value = String(current);
+      range.dataset.var = t.name;
+      range.dataset.default = t.default;
+      range.dataset.slider = '1';
+      const readout = document.createElement('span');
+      readout.className = 'muted';
+      readout.textContent = Number(current).toFixed(2);
+      range.oninput = () => { readout.textContent = Number(range.value).toFixed(2); };
+      lbl.appendChild(sp);
+      lbl.appendChild(range);
+      lbl.appendChild(readout);
+      if (t.needs) {
+        const other = toggles.find(o => o.name === t.needs[0]);
+        const need = document.createElement('span');
+        need.className = 'muted';
+        need.textContent = tr(`要先把「${wwmiToggleLabel(t.needs[0], other?.label)}」設為 ${t.needs[1]}`);
+        lbl.appendChild(need);
+      }
+      box.appendChild(lbl);
+      return;
+    }
     const makeBadge = () => {
       if (!hk) return null;
       const kbd = document.createElement('kbd');
@@ -3166,8 +3199,10 @@ function fillWwmiToggleControls(box, toggles, currentVars) {
 function collectWwmiToggleVars(root) {
   const vars = {};
   root.querySelectorAll('[data-var]').forEach(el => {
-    const value = el.tagName === 'SELECT' ? Number(el.value) : (el.checked ? 1 : 0);
-    if (value !== Number(el.dataset.default)) vars[el.dataset.var] = value;
+    const value = el.dataset.slider === '1' || el.type === 'range'
+      ? Number(el.value)
+      : (el.tagName === 'SELECT' ? Number(el.value) : (el.checked ? 1 : 0));
+    if (el.dataset.slider === '1' || value !== Number(el.dataset.default)) vars[el.dataset.var] = value;
   });
   return vars;
 }
@@ -3177,7 +3212,11 @@ function applyWwmiToggleMap(root, presetMap) {
     const target = (presetMap && Object.prototype.hasOwnProperty.call(presetMap, k))
       ? Number(presetMap[k])
       : Number(el.dataset.default);
-    if (el.tagName === 'SELECT') el.value = String(target);
+    if (el.dataset.slider === '1' || el.type === 'range') {
+      el.value = String(target);
+      const readout = el.parentElement && el.parentElement.querySelector('.muted');
+      if (readout) readout.textContent = Number(target).toFixed(2);
+    } else if (el.tagName === 'SELECT') el.value = String(target);
     else el.checked = target !== 0;
   });
 }
