@@ -26,6 +26,7 @@ mod preview;
 mod retarget;
 mod skeleton;
 mod vmd;
+mod voice_preset;
 mod wwmi_base;
 mod wwmi_loader;
 mod wwmi_mod_import;

@@ -2635,6 +2635,8 @@ pub fn ensure_sounds_folders(data_dir: &Path) -> Result<PathBuf> {
         "voice_light",
         "voice_deep",
         "packs",
+        "voice_presets/oral",
+        "voice_presets/insertion",
     ] {
         fs::create_dir_all(root.join(sub))?;
     }
@@ -2649,7 +2651,9 @@ pub fn ensure_sounds_folders(data_dir: &Path) -> Result<PathBuf> {
             - oral_climax\\  口交高潮專屬人聲\r\n\
             - voice_light\\  少女聲線\r\n\
             - voice_deep\\   御姐聲線\r\n\
-            - packs\\<名稱>\\{moan,oral,climax,oral_climax}\\  自訂角色聲線套組\r\n";
+            - packs\\<名稱>\\{moan,oral,climax,oral_climax}\\  自訂角色聲線套組\r\n\
+            - voice_presets\\oral\\       啟動器口交循環語音\r\n\
+            - voice_presets\\insertion\\  啟動器插入循環語音\r\n";
         let _ = fs::write(&readme, txt.as_bytes());
     }
     Ok(root)
