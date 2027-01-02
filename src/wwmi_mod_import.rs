@@ -1471,6 +1471,11 @@ pub struct ModOption {
     pub parts: Vec<String>,
     /// Only has an effect together with this setting of another option.
     pub needs: Option<(String, f64)>,
+    /// For a two-state switch, the value that keeps the named pieces on the mesh.
+    /// `None` when both states keep pieces (a style swap) or the switch is not binary.
+    /// The menu checks the box at this value so checked means the part is visible.
+    #[serde(default)]
+    pub shown_value: Option<f64>,
 }
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -1683,6 +1688,244 @@ fn clean_part_piece_label(raw: &str) -> Option<String> {
     }
 }
 
+fn look_piece_labels(
+    look: &BTreeMap<(usize, usize), (String, i32)>,
+) -> BTreeSet<String> {
+    look.values()
+        .filter_map(|(lbl, _)| {
+            clean_part_piece_label(lbl).map(|s| s.to_ascii_lowercase())
+        })
+        .collect()
+}
+
+fn look_draw_keys(
+    look: &BTreeMap<(usize, usize), (String, i32)>,
+) -> BTreeSet<(usize, usize)> {
+    look.keys().copied().collect()
+}
+
+fn piece_matches_toggle_name(piece: &str, var_name: &str) -> bool {
+    let key = var_name
+        .trim_start_matches('$')
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .to_ascii_lowercase();
+    if key.is_empty() {
+        return false;
+    }
+    let piece = piece.to_ascii_lowercase();
+    piece.contains(&key) || key.contains(&piece)
+}
+
+/// Which of two values keeps the named clothing pieces drawn. Hide-on-1 and hide-on-0
+/// mods both exist, so the menu cannot treat `1` as "on" for every switch.
+fn binary_toggle_shown_value(
+    var_name: &str,
+    a_val: f64,
+    a_look: &BTreeMap<(usize, usize), (String, i32)>,
+    b_val: f64,
+    b_look: &BTreeMap<(usize, usize), (String, i32)>,
+) -> Option<f64> {
+    let a_keys = look_draw_keys(a_look);
+    let b_keys = look_draw_keys(b_look);
+    let extra_a = a_keys.difference(&b_keys).next().is_some();
+    let extra_b = b_keys.difference(&a_keys).next().is_some();
+    match (extra_a, extra_b) {
+        (false, false) => None,
+        (true, false) => Some(a_val),
+        (false, true) => Some(b_val),
+        (true, true) => {
+            let a_labels = look_piece_labels(a_look);
+            let b_labels = look_piece_labels(b_look);
+            let only_a: Vec<String> = a_labels.difference(&b_labels).cloned().collect();
+            let only_b: Vec<String> = b_labels.difference(&a_labels).cloned().collect();
+            let a_named = only_a.iter().any(|p| piece_matches_toggle_name(p, var_name));
+            let b_named = only_b.iter().any(|p| piece_matches_toggle_name(p, var_name));
+            if a_named && !b_named {
+                Some(a_val)
+            } else if b_named && !a_named {
+                Some(b_val)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn shown_value_from_looks(
+    var_name: &str,
+    looks: &[(f64, BTreeMap<(usize, usize), (String, i32)>)],
+) -> Option<f64> {
+    if looks.len() != 2 {
+        return None;
+    }
+    binary_toggle_shown_value(var_name, looks[0].0, &looks[0].1, looks[1].0, &looks[1].1)
+}
+
+fn is_runtime_mod_flag(name_low: &str) -> bool {
+    is_internal_wwmi_var(name_low) || name_low == "$active"
+}
+
+fn toggle_name_key(name: &str) -> String {
+    name.trim_start_matches('$')
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .to_ascii_lowercase()
+}
+
+/// Hair, face, and body stay as the author left them. Everything else the menu can
+/// show or hide is clothing or an accessory, including labels the keyword scorer missed.
+fn nude_preset_keeps_name(name: &str) -> bool {
+    let n = toggle_name_key(name);
+    if (n.starts_with("hair") || n.starts_with("bang"))
+        && !n.contains("cloth")
+        && !n.contains("nude")
+    {
+        return true;
+    }
+    matches!(
+        n.as_str(),
+        "face"
+            | "head"
+            | "makeup"
+            | "eye"
+            | "eyes"
+            | "brow"
+            | "brows"
+            | "body"
+            | "hand"
+            | "hands"
+            | "barehand"
+            | "barehands"
+            | "foot"
+            | "feet"
+            | "barefoot"
+            | "barefeet"
+            | "nude"
+            | "naked"
+    )
+}
+
+fn nude_preset_keeps_toggle(opt: &ModOption) -> bool {
+    nude_preset_keeps_name(&opt.name)
+}
+
+fn nude_piece_key(raw: &str) -> String {
+    let cleaned = clean_part_piece_label(raw).unwrap_or_else(|| raw.trim().to_string());
+    cleaned
+        .trim_start_matches(|c: char| !c.is_ascii_alphabetic())
+        .to_ascii_lowercase()
+}
+
+/// Hair, face, and body draws stay. Everything else a clothing toggle can put on the
+/// mesh counts as clothing, including unlabeled swaps such as lingerie.
+fn nude_keeps_piece_label(raw: &str) -> bool {
+    let p = nude_piece_key(raw);
+    if p.is_empty() {
+        return true;
+    }
+    if p.starts_with("hair") || p.starts_with("bang") {
+        return true;
+    }
+    if p == "body"
+        || p.starts_with("bodyf")
+        || p.starts_with("bodyl")
+        || p.starts_with("bodyr")
+        || (p.starts_with("body") && p.chars().nth(4).is_some_and(|c| !c.is_ascii_alphabetic()))
+    {
+        return true;
+    }
+    matches!(
+        p.as_str(),
+        "face"
+            | "head"
+            | "makeup"
+            | "eye"
+            | "eyes"
+            | "brow"
+            | "brows"
+            | "lash"
+            | "lashes"
+            | "teeth"
+            | "tongue"
+            | "ear"
+            | "ears"
+            | "hand"
+            | "hands"
+            | "foot"
+            | "feet"
+            | "nude"
+            | "naked"
+    ) || p.starts_with("bare")
+}
+
+fn varying_clothing_draw_keys(
+    looks: &[(f64, BTreeMap<(usize, usize), (String, i32)>)],
+) -> BTreeSet<(usize, usize)> {
+    let mut all = BTreeSet::new();
+    for (_, lk) in looks {
+        all.extend(lk.keys().copied());
+    }
+    all.into_iter()
+        .filter(|k| {
+            if looks.iter().all(|(_, lk)| lk.contains_key(k)) {
+                return false;
+            }
+            let label = looks
+                .iter()
+                .find_map(|(_, lk)| lk.get(k).map(|(lbl, _)| lbl.as_str()))
+                .unwrap_or("");
+            !nude_keeps_piece_label(label)
+        })
+        .collect()
+}
+
+fn clothing_remaining(
+    look: &BTreeMap<(usize, usize), (String, i32)>,
+    keys: &BTreeSet<(usize, usize)>,
+) -> (usize, usize) {
+    let mut count = 0usize;
+    let mut indices = 0usize;
+    for k in keys {
+        if look.contains_key(k) {
+            count += 1;
+            indices += k.1;
+        }
+    }
+    (count, indices)
+}
+
+fn unused_toggle_values(existing: &[f64]) -> Vec<f64> {
+    let max_v = existing.iter().copied().fold(-1.0, f64::max);
+    let mut out: Vec<f64> = Vec::new();
+    for cand in [max_v + 1.0, 2.0, -1.0, 0.0, 1.0] {
+        if cand.fract() != 0.0 || !(-1.0..=64.0).contains(&cand) {
+            continue;
+        }
+        if existing.iter().any(|v| (*v - cand).abs() < 1e-6) {
+            continue;
+        }
+        if out.iter().any(|v| (*v - cand).abs() < 1e-6) {
+            continue;
+        }
+        out.push(cand);
+    }
+    out
+}
+
+fn look_keeps_body_pieces(
+    base: &BTreeMap<(usize, usize), (String, i32)>,
+    cand: &BTreeMap<(usize, usize), (String, i32)>,
+) -> bool {
+    base.iter().all(|(k, (lbl, _))| !nude_keeps_piece_label(lbl) || cand.contains_key(k))
+}
+
+fn toggle_hidden_value(opt: &ModOption) -> Option<f64> {
+    let shown = opt.shown_value?;
+    opt.values
+        .iter()
+        .copied()
+        .find(|v| (*v - shown).abs() > 1e-6)
+}
+
 fn hotkey_sort_rank(hk: &str, orig_idx: usize) -> (u8, u8, String, usize) {
     if hk.is_empty() {
         return (4, 99, String::new(), orig_idx);
@@ -1771,6 +2014,19 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
             }
         }
     }
+    // 3DMigoto reads an undeclared `$var` as 0. Authors sometimes gate a draw with
+    // `if $panty == 0` and never add `$panty` to `[Constants]`, so the piece stays on
+    // and never appears in the toggle menu unless we treat that comparison as a switch.
+    let declared: HashSet<String> = globals.iter().map(|g| g.0.to_lowercase()).collect();
+    let mut undeclared: Vec<String> = compared
+        .keys()
+        .filter(|name| !declared.contains(*name) && !is_runtime_mod_flag(name))
+        .cloned()
+        .collect();
+    undeclared.sort();
+    for name in undeclared {
+        globals.push((name, 0.0));
+    }
 
     let mut assigned = HashSet::new();
     for ini in find_mod_ini_files(mod_root) {
@@ -1789,7 +2045,8 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
             continue;
         }
         let switch = switches.iter().find(|t| t.name.to_lowercase() == low);
-        if switch.is_none() && !assigned.contains(&low) {
+        let undeclared_gate = !declared.contains(&low) && compared.contains_key(&low);
+        if switch.is_none() && !assigned.contains(&low) && !undeclared_gate {
             continue;
         }
         let Some(seen) = compared.get(&low).cloned().or(switch.map(|_| BTreeSet::new())) else {
@@ -1854,6 +2111,43 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
             }
         }
         looks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // A swap such as top <-> lingerie still draws clothing at every authored value.
+        // If an unused INI value hides every clothing mesh this toggle can draw, add it.
+        if !nude_preset_keeps_name(&name) {
+            let shown_now: Vec<(f64, BTreeMap<(usize, usize), (String, i32)>)> = looks
+                .iter()
+                .map(|(v, lk)| (*v, lk.0.clone()))
+                .collect();
+            let cloth_keys = varying_clothing_draw_keys(&shown_now);
+            let already_hides = shown_now
+                .iter()
+                .any(|(_, lk)| clothing_remaining(lk, &cloth_keys).0 == 0);
+            if !cloth_keys.is_empty() && !already_hides {
+                let existing: Vec<f64> = looks.iter().map(|l| l.0).collect();
+                for cand in unused_toggle_values(&existing) {
+                    let Ok(r) = look(&[(&name, cand)]) else {
+                        continue;
+                    };
+                    if r.0.is_empty() || !looks.iter().all(|l| differs(&l.1, &r)) {
+                        continue;
+                    }
+                    if clothing_remaining(&r.0, &cloth_keys).0 != 0 {
+                        continue;
+                    }
+                    if !look_keeps_body_pieces(&base.0, &r.0) {
+                        continue;
+                    }
+                    looks.push((cand, r));
+                    break;
+                }
+                looks.sort_by(|a, b| a.0.total_cmp(&b.0));
+            }
+        }
+        let shown_looks: Vec<(f64, BTreeMap<(usize, usize), (String, i32)>)> = looks
+            .iter()
+            .map(|(v, lk)| (*v, lk.0.clone()))
+            .collect();
+        let shown_value = shown_value_from_looks(&name, &shown_looks);
         let values: Vec<f64> = looks.iter().map(|l| l.0).collect();
         let value_hints = if values.len() > 2 {
             let all_keys: BTreeSet<(usize, usize)> =
@@ -1929,6 +2223,7 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
             value_hints,
             parts,
             needs: None,
+            shown_value,
         });
         if !masked_cycle_vals.is_empty() {
             pending_masked.push((opt_idx, masked_cycle_vals));
@@ -2022,6 +2317,17 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
         let label = labels.get(&low_key).cloned().unwrap_or_default();
         let hotkey = hotkeys.get(&low_key).cloned().unwrap_or_default();
         let needs = Some(others[k].clone());
+        let shown_value = if values.len() == 2 {
+            let other_v = values.iter().copied().find(|v| (*v - default).abs() > 1e-6);
+            other_v.and_then(|ov| {
+                let (other_name, other_w) = &others[k];
+                let plain = look(&[(other_name, *other_w)]).ok()?;
+                let flipped = look(&[(other_name, *other_w), (&name, ov)]).ok()?;
+                binary_toggle_shown_value(&name, default, &plain.0, ov, &flipped.0)
+            })
+        } else {
+            None
+        };
         out.options.push(ModOption {
             name,
             label,
@@ -2031,6 +2337,7 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
             value_hints: Vec::new(),
             parts: Vec::new(),
             needs,
+            shown_value,
         });
     }
     let mut indexed: Vec<(usize, ModOption)> = out.options.into_iter().enumerate().collect();
@@ -2280,11 +2587,69 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
         let default_score = score_nude_look(&base);
         let (vals_b, score_b) = optimize_seed(seed_b);
         let (vals_a, score_a) = optimize_seed(seed_a);
-        let (chosen_vals, best_global_score) = if score_b >= score_a {
+        let (mut chosen_vals, best_global_score) = if score_b >= score_a {
             (vals_b, score_b)
         } else {
             (vals_a, score_a)
         };
+
+        // Keyword scoring misses unlabeled pieces (`pijian`, `PanelBack`, `shoulder`).
+        // Hide every clothing mesh a toggle can draw. A swap has no hidden authored
+        // value when both states draw clothes; keep the value that leaves the least
+        // clothing if nothing hides both meshes.
+        for idx in 0..out.options.len() {
+            let opt = &out.options[idx];
+            if nude_preset_keeps_toggle(opt) {
+                let n = toggle_name_key(&opt.name);
+                if n.starts_with("hair")
+                    || n.starts_with("bang")
+                    || matches!(
+                        n.as_str(),
+                        "face" | "head" | "makeup" | "eye" | "eyes" | "brow" | "brows"
+                    )
+                {
+                    chosen_vals[idx] = opt.default;
+                } else if let Some(shown) = opt.shown_value {
+                    chosen_vals[idx] = shown;
+                }
+                continue;
+            }
+            let mut trial_looks: Vec<(f64, BTreeMap<(usize, usize), (String, i32)>)> = Vec::new();
+            for &cand in &opt.values {
+                let pairs: Vec<(&str, f64)> = out
+                    .options
+                    .iter()
+                    .enumerate()
+                    .map(|(j, o)| {
+                        (
+                            o.name.as_str(),
+                            if j == idx { cand } else { chosen_vals[j] },
+                        )
+                    })
+                    .collect();
+                if let Ok(lk) = look(&pairs) {
+                    trial_looks.push((cand, lk.0));
+                }
+            }
+            let cloth_keys = varying_clothing_draw_keys(&trial_looks);
+            if cloth_keys.is_empty() {
+                if let Some(hidden) = toggle_hidden_value(opt) {
+                    chosen_vals[idx] = hidden;
+                }
+                continue;
+            }
+            let mut best_v = chosen_vals[idx];
+            let mut best = (usize::MAX, usize::MAX);
+            for (cand, lk) in &trial_looks {
+                let rank = clothing_remaining(lk, &cloth_keys);
+                let prefer_current = (*cand - chosen_vals[idx]).abs() < 1e-6;
+                if rank < best || (rank == best && prefer_current) {
+                    best = rank;
+                    best_v = *cand;
+                }
+            }
+            chosen_vals[idx] = best_v;
+        }
 
         let any_non_default = out
             .options
@@ -7294,5 +7659,203 @@ drawindexed = 3, 3, 0
             .sum();
         assert!(w_twist_knee < 1.0, "expected ThighTwist removed from knee, got {w_twist_knee}");
         assert!(w_kneef > 150.0, "expected Knee_F volume weight on patella, got {w_kneef}");
+    }
+
+    fn write_min_wwmi_mesh(dir: &Path) {
+        let meshes = dir.join("Meshes");
+        fs::create_dir_all(&meshes).unwrap();
+        fs::write(meshes.join("Position.buf"), vec![0u8; 6 * 12]).unwrap();
+        fs::write(meshes.join("Blend.buf"), vec![0u8; 6 * 8]).unwrap();
+        fs::write(meshes.join("Vector.buf"), vec![0u8; 6 * 8]).unwrap();
+        fs::write(meshes.join("TexCoord.buf"), vec![0u8; 6 * 16]).unwrap();
+        fs::write(meshes.join("Index.buf"), vec![0u8; 6 * 4]).unwrap();
+    }
+
+    fn min_toggle_ini(constants: &str, draws: &str) -> String {
+        format!(
+            "[Constants]\n\
+             global $mod_enabled = 0\n\
+             {constants}\n\
+             [ResourcePositionBuffer]\nfilename = Meshes/Position.buf\n\
+             [ResourceBlendBuffer]\nstride = 8\nfilename = Meshes/Blend.buf\n\
+             [ResourceVectorBuffer]\nfilename = Meshes/Vector.buf\n\
+             [ResourceTexCoordBuffer]\nfilename = Meshes/TexCoord.buf\n\
+             [ResourceIndexBuffer]\nformat = DXGI_FORMAT_R32_UINT\nfilename = Meshes/Index.buf\n\
+             [TextureOverrideComponent0]\nhash = deadbeef\nmatch_first_index = 0\n\
+             if $mod_enabled\n{draws}\nendif\n"
+        )
+    }
+
+    #[test]
+    fn clothing_checkbox_shown_value_follows_draw_polarity_not_raw_one() {
+        let tmp = std::env::temp_dir().join(format!("wai_toggle_polarity_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        write_min_wwmi_mesh(&tmp);
+
+        // Hide-on-1: default 1 keeps the dress. Checked must mean value 1.
+        fs::write(
+            tmp.join("mod.ini"),
+            min_toggle_ini(
+                "global persist $dress = 1\n",
+                "    ; Draw Component 0 body\n\
+                     drawindexed = 3, 0, 0\n\
+                     if $dress == 1\n\
+                     ; Draw Component 0 dress\n\
+                     drawindexed = 3, 3, 0\n\
+                     endif\n",
+            ),
+        )
+        .unwrap();
+        let hide_on_one = mod_options(&tmp).unwrap();
+        let dress = hide_on_one.options.iter().find(|o| o.name == "$dress").unwrap();
+        assert_eq!(dress.default, 1.0);
+        assert_eq!(dress.shown_value, Some(1.0));
+        assert_eq!(hide_on_one.nude_preset.get("$dress").copied(), Some(0.0));
+
+        // Hide-on-0: default 0 keeps the dress. Checked must mean value 0, and nude writes 1.
+        fs::write(
+            tmp.join("mod.ini"),
+            min_toggle_ini(
+                "global persist $dress = 0\n\
+                 global persist $top = 0\n",
+                "    ; Draw Component 0 body\n\
+                     drawindexed = 3, 0, 0\n\
+                     if $dress == 0\n\
+                     ; Draw Component 0 dress\n\
+                     drawindexed = 3, 3, 0\n\
+                     endif\n\
+                     if $top == 0\n\
+                     ; Draw Component 0 top\n\
+                     drawindexed = 3, 6, 0\n\
+                     endif\n\
+                     if $panty == 0\n\
+                     ; Draw Component 0 panties\n\
+                     drawindexed = 3, 9, 0\n\
+                     endif\n",
+            ),
+        )
+        .unwrap();
+        let hide_on_zero = mod_options(&tmp).unwrap();
+        let dress = hide_on_zero.options.iter().find(|o| o.name == "$dress").unwrap();
+        let top = hide_on_zero.options.iter().find(|o| o.name == "$top").unwrap();
+        let panty = hide_on_zero
+            .options
+            .iter()
+            .find(|o| o.name == "$panty")
+            .expect("undeclared $panty == 0 draw should still be a toggle");
+        assert_eq!((dress.default, dress.shown_value), (0.0, Some(0.0)));
+        assert_eq!((top.default, top.shown_value), (0.0, Some(0.0)));
+        assert_eq!((panty.default, panty.shown_value), (0.0, Some(0.0)));
+        assert_eq!(hide_on_zero.nude_preset.get("$dress").copied(), Some(1.0));
+        assert_eq!(hide_on_zero.nude_preset.get("$top").copied(), Some(1.0));
+        assert_eq!(hide_on_zero.nude_preset.get("$panty").copied(), Some(1.0));
+
+        // Menu mapping: checked iff current == shown_value. Nude therefore unchecks clothing,
+        // and unchecking a shown-at-0 switch writes 1, which keeps the piece hidden.
+        for opt in [&dress, &top, &panty] {
+            let shown = opt.shown_value.unwrap();
+            let default_checked = (opt.default - shown).abs() < 1e-6;
+            assert!(default_checked, "{} should start checked while the piece is on", opt.name);
+            let nude = hide_on_zero.nude_preset[&opt.name];
+            let nude_checked = (nude - shown).abs() < 1e-6;
+            assert!(!nude_checked, "{} should be unchecked in the nude preset", opt.name);
+            let unchecked_writes = if shown == 0.0 { 1.0 } else { 0.0 };
+            assert_eq!(unchecked_writes, 1.0);
+        }
+
+        let dressed = parse_wwmi_mod_folder(&tmp, None).unwrap();
+        let nude_vars = HashMap::from([
+            ("$dress".to_string(), 1.0),
+            ("$top".to_string(), 1.0),
+            ("$panty".to_string(), 1.0),
+        ]);
+        let nude = parse_wwmi_mod_folder(&tmp, Some(&nude_vars)).unwrap();
+        assert!(dressed.draws.len() > nude.draws.len());
+        let inverted = HashMap::from([
+            ("$dress".to_string(), 0.0),
+            ("$top".to_string(), 0.0),
+            ("$panty".to_string(), 0.0),
+        ]);
+        let restored = parse_wwmi_mod_folder(&tmp, Some(&inverted)).unwrap();
+        assert_eq!(restored.draws.len(), dressed.draws.len());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn swap_toggle_nude_hides_every_clothing_mesh_it_can_draw() {
+        let tmp = std::env::temp_dir().join(format!("wai_toggle_swap_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        write_min_wwmi_mesh(&tmp);
+
+        // Authored 0/1 both draw clothing. Value 2 matches neither `==` and hides both.
+        fs::write(
+            tmp.join("mod.ini"),
+            min_toggle_ini(
+                "global persist $top = 0\n",
+                "    ; Draw Component 0 body\n\
+                     drawindexed = 3, 0, 0\n\
+                     if $top == 0\n\
+                     ; Draw Component 0 top\n\
+                     drawindexed = 3, 3, 0\n\
+                     endif\n\
+                     if $top == 1\n\
+                     ; Draw Component 0 lingerie\n\
+                     drawindexed = 6, 6, 0\n\
+                     endif\n",
+            ),
+        )
+        .unwrap();
+        let swapped = mod_options(&tmp).unwrap();
+        let top = swapped.options.iter().find(|o| o.name == "$top").unwrap();
+        assert!(
+            top.values.iter().any(|v| (*v - 2.0).abs() < 1e-6),
+            "swap should expose the value that hides both meshes, values={:?}",
+            top.values
+        );
+        assert_eq!(swapped.nude_preset.get("$top").copied(), Some(2.0));
+        let nude_vars = HashMap::from([("$top".to_string(), 2.0)]);
+        let nude = parse_wwmi_mod_folder(&tmp, Some(&nude_vars)).unwrap();
+        let labels: Vec<String> = nude.draws.iter().map(|d| d.mesh_label.to_ascii_lowercase()).collect();
+        assert!(labels.iter().any(|l| l.contains("body")));
+        assert!(!labels.iter().any(|l| l.contains("top")));
+        assert!(!labels.iter().any(|l| l.contains("lingerie")));
+
+        // Else keeps a clothing mesh at every value, so nude keeps the smaller mesh.
+        fs::write(
+            tmp.join("mod.ini"),
+            min_toggle_ini(
+                "global persist $top = 0\n",
+                "    ; Draw Component 0 body\n\
+                     drawindexed = 3, 0, 0\n\
+                     if $top == 0\n\
+                     ; Draw Component 0 top\n\
+                     drawindexed = 3, 3, 0\n\
+                     else\n\
+                     ; Draw Component 0 lingerie\n\
+                     drawindexed = 6, 6, 0\n\
+                     endif\n",
+            ),
+        )
+        .unwrap();
+        let stuck = mod_options(&tmp).unwrap();
+        let nude_top = stuck.nude_preset.get("$top").copied().unwrap_or(0.0);
+        assert_eq!(nude_top, 0.0, "no value hides both meshes, so keep the smaller top");
+        let stuck_nude = parse_wwmi_mod_folder(
+            &tmp,
+            Some(&HashMap::from([("$top".to_string(), nude_top)])),
+        )
+        .unwrap();
+        let stuck_labels: Vec<String> = stuck_nude
+            .draws
+            .iter()
+            .map(|d| d.mesh_label.to_ascii_lowercase())
+            .collect();
+        assert!(stuck_labels.iter().any(|l| l.contains("top")));
+        assert!(!stuck_labels.iter().any(|l| l.contains("lingerie")));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
