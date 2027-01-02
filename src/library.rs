@@ -1581,13 +1581,31 @@ impl Library {
             .filter(|s| !s.is_empty())
             .unwrap_or(entry.name.as_str());
         progress(&format!("正在依新的服裝開關重新轉換「{}」…", entry.name));
+        let mut merged = var_overrides.cloned().unwrap_or_default();
+        if let Ok(found) = mod_options_from_source(&source) {
+            let slider_names: HashSet<String> = found
+                .options
+                .iter()
+                .filter(|o| o.slider)
+                .map(|o| o.name.to_ascii_lowercase())
+                .collect();
+            for (k, &v) in &meta.vars {
+                let low = k.to_ascii_lowercase();
+                if slider_names.contains(&low)
+                    && !merged.keys().any(|mk| mk.eq_ignore_ascii_case(k))
+                {
+                    merged.insert(k.clone(), v);
+                }
+            }
+        }
+        let merged_ref = if merged.is_empty() { None } else { Some(&merged) };
         let summary = self.import_wwmi_mod_character_with_vars(
             &source,
             base,
             Some(char_id),
             Some(name),
             Some(host).filter(|s| !s.is_empty()),
-            var_overrides,
+            merged_ref,
             progress,
         )?;
         let _ = write_wwmi_import_meta(
@@ -1595,7 +1613,7 @@ impl Library {
             &WwmiImportMeta {
                 char_id: char_id.to_string(),
                 source: meta.source,
-                vars: var_overrides.cloned().unwrap_or_default(),
+                vars: merged,
                 base_character: base.map(|s| s.to_string()),
                 host: Some(host.to_string()).filter(|s| !s.is_empty()),
                 name: Some(name.to_string()),
@@ -4161,6 +4179,125 @@ mod wwmi_toggle_adjust_tests {
         let blend_op = blend["opacity"].as_f64().unwrap_or(0.0);
         assert!((blend_op - 0.4).abs() < 1e-5, "{blend}");
         assert_eq!(blend["opacity_from_blend"].as_bool(), Some(true), "{blend}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn write_size_slider_mod(dir: &Path) {
+        fs::create_dir_all(dir.join("Meshes")).unwrap();
+        fs::create_dir_all(dir.join("Textures")).unwrap();
+        let nv = 24usize;
+        let mut pos = Vec::new();
+        for i in 0..nv {
+            let z = if i % 12 == 0 { 0.0f32 } else { 100.0f32 };
+            pos.extend_from_slice(&0.0f32.to_le_bytes());
+            pos.extend_from_slice(&0.0f32.to_le_bytes());
+            pos.extend_from_slice(&z.to_le_bytes());
+        }
+        fs::write(dir.join("Meshes/Position.buf"), pos).unwrap();
+        fs::write(dir.join("Meshes/Vector.buf"), vec![127u8, 0, 0, 127, 0, 0, 127, 127].repeat(nv)).unwrap();
+        fs::write(dir.join("Meshes/Texcoord.buf"), vec![0u8; 8 * nv]).unwrap();
+        fs::write(dir.join("Meshes/Color.buf"), vec![0xffu8; 4 * nv]).unwrap();
+        fs::write(dir.join("Meshes/Blend.buf"), vec![0u8, 1, 0, 0, 200, 55, 0, 0].repeat(nv)).unwrap();
+        let mut idx = Vec::new();
+        for i in 0..nv as u32 {
+            idx.extend_from_slice(&i.to_le_bytes());
+        }
+        fs::write(dir.join("Meshes/Index.buf"), idx).unwrap();
+        let ini = "\
+[Constants]\n\
+global persist $size = 0\n\
+global persist $dress = 1\n\
+\n\
+[ResourcePos]\nfilename = Meshes/Position.buf\n\
+[ResourceVec]\nfilename = Meshes/Vector.buf\n\
+[ResourceUV]\nstride = 8\nfilename = Meshes/Texcoord.buf\n\
+[ResourceCol]\nfilename = Meshes/Color.buf\n\
+[ResourceBlend]\nstride = 8\nfilename = Meshes/Blend.buf\n\
+[ResourceIB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = Meshes/Index.buf\n\
+[KeyDress]\nkey = 5\ntype = cycle\n$dress = 0,1\n\
+[TextureOverrideMarkBoneDataCB]\nhash = f02baf77\nfilter_index = 3381.7777\n\
+[CommandListMergeSkeleton]\n\
+if vs-cb4 == 3381.7777\n\
+$\\WWMIv1\\custom_mesh_scale = 1.00 - 0.20 * $size\n\
+run = CustomShader\\WWMIv1\\SkeletonMerger\n\
+endif\n\
+[TextureOverrideComponent0]\nhash = deadbeef\n\
+run = CommandListMergeSkeleton\n\
+if $dress == 1\n\
+; [mesh:Component 0 Dress]\n\
+drawindexed = 12, 0, 0\n\
+else\n\
+; [mesh:Component 0 Body]\n\
+drawindexed = 12, 12, 0\n\
+endif\n";
+        fs::write(dir.join("mod.ini"), ini).unwrap();
+    }
+
+    fn mesh_z_span(path: &Path) -> f32 {
+        let raw = fs::read(path).unwrap();
+        let mut min_z = f32::MAX;
+        let mut max_z = f32::MIN;
+        for chunk in raw.chunks_exact(12) {
+            let z = f32::from_le_bytes(chunk[8..12].try_into().unwrap());
+            min_z = min_z.min(z);
+            max_z = max_z.max(z);
+        }
+        max_z - min_z
+    }
+
+    #[test]
+    fn size_slider_survives_import_and_rebake() {
+        let tmp = std::env::temp_dir().join(format!("wai_size_slider_rebake_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let app_root = tmp.join("app");
+        copy_dir_files(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("skeletons"),
+            &app_root.join("skeletons"),
+        );
+        let mod_dir = tmp.join("SizeSliderMod");
+        write_size_slider_mod(&mod_dir);
+
+        let mut lib = Library::open(Some(&app_root), Some(&tmp.join("userdata"))).unwrap();
+        lib.import_wwmi_mod_character_with_vars(
+            &mod_dir,
+            Some("yangyang"),
+            Some("syn_size"),
+            Some("體型滑桿"),
+            Some("yangyang"),
+            None,
+            &|_| {},
+        )
+        .unwrap();
+        let mesh = lib.skeletons_write_dir.join("meshes/syn_size/Position.buf");
+        let span0 = mesh_z_span(&mesh);
+        assert!((span0 - 100.0).abs() < 0.05, "default size should keep height, got {span0}");
+
+        let listed = lib.list_wwmi_char_toggles("syn_size").unwrap();
+        let names: Vec<String> = listed["toggles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(|s| s.to_string()))
+            .collect();
+        assert!(names.iter().any(|n| n.eq_ignore_ascii_case("$size")), "{names:?}");
+
+        let vars = HashMap::from([("$size".to_string(), 1.0), ("$dress".to_string(), 1.0)]);
+        lib.apply_wwmi_char_toggles("syn_size", Some(&vars), &|_| {})
+            .unwrap();
+        let span1 = mesh_z_span(&mesh);
+        assert!((span1 - 80.0).abs() < 0.05, "size 1 should rebake to 80% height, got {span1}");
+
+        let dress_only = HashMap::from([("$dress".to_string(), 0.0)]);
+        lib.apply_wwmi_char_toggles("syn_size", Some(&dress_only), &|_| {})
+            .unwrap();
+        let listed2 = lib.list_wwmi_char_toggles("syn_size").unwrap();
+        assert_eq!(listed2["vars"]["$size"].as_f64(), Some(1.0));
+        let span2 = mesh_z_span(&mesh);
+        assert!(
+            (span2 - 80.0).abs() < 0.05,
+            "rebake of clothing should keep the size slider, got {span2}"
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }
