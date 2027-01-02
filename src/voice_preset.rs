@@ -2,16 +2,14 @@
 //! player set how long each loop is heard. Clip files live on disk so extra
 //! presets or clips can be dropped in without changing playback code.
 
+use crate::bgm::BgmController;
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
-const AUDIO_EXTS: &[&str] = &["wav", "mp3", "ogg", "m4a", "flac"];
+const AUDIO_EXTS: &[&str] = &["wav"];
 const PRESET_ROOT: &str = "voice_presets";
 /// Used only when a clip is shorter than this floor; otherwise the slider
 /// range follows the clip length.
@@ -340,202 +338,27 @@ pub fn wav_duration_from_bytes(bytes: &[u8]) -> Result<f64> {
     Ok(data_bytes as f64 / bytes_per_sec)
 }
 
-#[cfg(target_os = "windows")]
-mod mci {
-    #[link(name = "winmm")]
-    extern "system" {
-        fn mciSendStringW(
-            lpsz_command: *const u16,
-            lpsz_return_string: *mut u16,
-            cch_return: u32,
-            hwnd_callback: usize,
-        ) -> u32;
-    }
-
-    pub fn send(cmd: &str) -> (u32, String) {
-        let wcmd: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut rbuf = [0u16; 256];
-        let err = unsafe { mciSendStringW(wcmd.as_ptr(), rbuf.as_mut_ptr(), 255, 0) };
-        let nul = rbuf.iter().position(|&c| c == 0).unwrap_or(rbuf.len());
-        (err, String::from_utf16_lossy(&rbuf[..nul]))
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-mod mci {
-    pub fn send(_cmd: &str) -> (u32, String) {
-        (1, String::new())
-    }
-}
-
-enum LoopCmd {
-    Play {
-        path: PathBuf,
-        preset: String,
-        clip: String,
-        loop_sec: f64,
-        volume: i32,
-    },
-    SetLoop(f64),
-    Stop,
-    Quit,
-}
-
-struct LoopWorker {
-    alias: &'static str,
-    status: Arc<Mutex<VoiceLoopStatus>>,
-    mci_active: bool,
-    path: Option<PathBuf>,
-    volume: i32,
-}
-
-impl LoopWorker {
-    fn set_status(&self, f: impl FnOnce(&mut VoiceLoopStatus)) {
-        if let Ok(mut st) = self.status.lock() {
-            f(&mut st);
-        }
-    }
-
-    fn stop_internal(&mut self) {
-        if self.mci_active {
-            let _ = mci::send(&format!("stop {}", self.alias));
-            let _ = mci::send(&format!("close {}", self.alias));
-            self.mci_active = false;
-        }
-        self.path = None;
-        self.set_status(|st| {
-            st.playing = false;
-        });
-    }
-
-    fn play_window(&mut self, path: &Path, loop_sec: f64, volume: i32) {
-        self.stop_internal();
-        if !path.is_file() {
-            return;
-        }
-        let pstr = path.to_string_lossy();
-        let is_wav = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|e| e.eq_ignore_ascii_case("wav"))
-            .unwrap_or(false);
-        let ty = if is_wav { "waveaudio" } else { "mpegvideo" };
-        let (mut err, _) = mci::send(&format!("open \"{pstr}\" type {ty} alias {}", self.alias));
-        if err != 0 && is_wav {
-            let (e2, _) = mci::send(&format!("open \"{pstr}\" type mpegvideo alias {}", self.alias));
-            err = e2;
-        }
-        self.mci_active = err == 0;
-        if !self.mci_active {
-            return;
-        }
-        let _ = mci::send(&format!("set {} time format milliseconds", self.alias));
-        let _ = mci::send(&format!(
-            "setaudio {} volume to {}",
-            self.alias,
-            volume.clamp(0, 100) * 10
-        ));
-        let loop_ms = (loop_sec * 1000.0).round().max(1.0) as u32;
-        let _ = mci::send(&format!("play {} from 0 to {loop_ms}", self.alias));
-        self.path = Some(path.to_path_buf());
-        self.volume = volume;
-    }
-
-    fn replay_if_stopped(&mut self) {
-        if !self.mci_active {
-            return;
-        }
-        let playing = self
-            .status
-            .lock()
-            .map(|s| s.playing)
-            .unwrap_or(false);
-        if !playing {
-            return;
-        }
-        let (err, mode) = mci::send(&format!("status {} mode", self.alias));
-        if err == 0 && mode.trim().eq_ignore_ascii_case("stopped") {
-            let loop_sec = self
-                .status
-                .lock()
-                .map(|s| s.loop_sec)
-                .unwrap_or(LOOP_FLOOR_SEC);
-            let loop_ms = (loop_sec * 1000.0).round().max(1.0) as u32;
-            let _ = mci::send(&format!("play {} from 0 to {loop_ms}", self.alias));
-        }
-    }
-}
-
 pub struct VoiceLoopPlayer {
-    tx: mpsc::Sender<LoopCmd>,
+    player: BgmController,
     status: Arc<Mutex<VoiceLoopStatus>>,
-    worker: Option<JoinHandle<()>>,
+    path: Mutex<Option<PathBuf>>,
+    volume: Mutex<i32>,
 }
 
 impl VoiceLoopPlayer {
     pub fn new() -> Self {
-        let status = Arc::new(Mutex::new(VoiceLoopStatus::default()));
-        let st_clone = Arc::clone(&status);
-        let (tx, rx) = mpsc::channel::<LoopCmd>();
-        let worker = thread::spawn(move || {
-            let mut mci = LoopWorker {
-                alias: "wwai_voice_loop",
-                status: st_clone,
-                mci_active: false,
-                path: None,
-                volume: 75,
-            };
-            loop {
-                match rx.recv_timeout(Duration::from_millis(80)) {
-                    Ok(LoopCmd::Play {
-                        path,
-                        preset,
-                        clip,
-                        loop_sec,
-                        volume,
-                    }) => {
-                        mci.play_window(&path, loop_sec, volume);
-                        mci.set_status(|st| {
-                            st.playing = mci.mci_active;
-                            st.preset = preset;
-                            st.clip = clip;
-                            st.loop_sec = loop_sec;
-                        });
-                    }
-                    Ok(LoopCmd::SetLoop(loop_sec)) => {
-                        let snap = mci.status.lock().ok().map(|s| s.clone());
-                        if let Some(st) = snap {
-                            if st.playing {
-                                if let Some(path) = mci.path.clone() {
-                                    mci.play_window(&path, loop_sec, mci.volume);
-                                    mci.set_status(|s| {
-                                        s.playing = mci.mci_active;
-                                        s.loop_sec = loop_sec;
-                                    });
-                                }
-                            } else {
-                                mci.set_status(|s| s.loop_sec = loop_sec);
-                            }
-                        }
-                    }
-                    Ok(LoopCmd::Stop) => mci.stop_internal(),
-                    Ok(LoopCmd::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        mci.stop_internal();
-                        break;
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => mci.replay_if_stopped(),
-                }
-            }
-        });
         Self {
-            tx,
-            status,
-            worker: Some(worker),
+            player: BgmController::with_alias("wwai_voice_loop", 75, 80),
+            status: Arc::new(Mutex::new(VoiceLoopStatus::default())),
+            path: Mutex::new(None),
+            volume: Mutex::new(75),
         }
     }
 
     pub fn status(&self) -> VoiceLoopStatus {
-        self.status.lock().map(|s| s.clone()).unwrap_or_default()
+        let mut st = self.status.lock().map(|s| s.clone()).unwrap_or_default();
+        st.playing = self.player.status().playing && st.playing;
+        st
     }
 
     pub fn play(&self, path: &Path, preset: &str, clip: &str, loop_sec: f64, volume: i32, clip_duration_sec: f64) {
@@ -546,29 +369,36 @@ impl VoiceLoopPlayer {
             st.loop_sec = loop_sec;
             st.clip_duration_sec = clip_duration_sec;
         }
-        let _ = self.tx.send(LoopCmd::Play {
-            path: path.to_path_buf(),
-            preset: preset.to_string(),
-            clip: clip.to_string(),
-            loop_sec,
-            volume,
-        });
+        if let Ok(mut p) = self.path.lock() {
+            *p = Some(path.to_path_buf());
+        }
+        if let Ok(mut v) = self.volume.lock() {
+            *v = volume;
+        }
+        self.player.play_span(path, loop_sec, volume);
     }
 
     pub fn set_loop_sec(&self, loop_sec: f64) {
-        let _ = self.tx.send(LoopCmd::SetLoop(loop_sec));
+        let playing = self.status.lock().map(|s| s.playing).unwrap_or(false);
+        if let Ok(mut st) = self.status.lock() {
+            st.loop_sec = loop_sec;
+        }
+        if playing {
+            let path = self.path.lock().ok().and_then(|p| p.clone());
+            let volume = self.volume.lock().map(|v| *v).unwrap_or(75);
+            if let Some(path) = path {
+                self.player.play_span(&path, loop_sec, volume);
+            }
+        }
     }
 
     pub fn stop(&self) {
-        let _ = self.tx.send(LoopCmd::Stop);
-    }
-}
-
-impl Drop for VoiceLoopPlayer {
-    fn drop(&mut self) {
-        let _ = self.tx.send(LoopCmd::Quit);
-        if let Some(h) = self.worker.take() {
-            let _ = h.join();
+        self.player.stop();
+        if let Ok(mut st) = self.status.lock() {
+            st.playing = false;
+        }
+        if let Ok(mut p) = self.path.lock() {
+            *p = None;
         }
     }
 }
