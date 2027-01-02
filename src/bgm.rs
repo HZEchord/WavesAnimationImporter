@@ -70,6 +70,11 @@ enum BgmCmd {
         loop_anim: bool,
         volume: i32,
     },
+    PlaySpan {
+        path: PathBuf,
+        loop_sec: f64,
+        volume: i32,
+    },
     Restart,
     TogglePause,
     Stop,
@@ -82,6 +87,7 @@ struct MciWorker {
     status: Arc<Mutex<BgmStatus>>,
     mci_active: bool,
     is_wav: bool,
+    loop_span_ms: Option<u32>,
 }
 
 impl MciWorker {
@@ -104,6 +110,17 @@ impl MciWorker {
     }
 
     fn play_path(&mut self, path: &Path, loop_anim: bool, volume: i32) {
+        self.loop_span_ms = None;
+        self.play_path_inner(path, loop_anim, volume, None);
+    }
+
+    fn play_span(&mut self, path: &Path, loop_sec: f64, volume: i32) {
+        let loop_ms = (loop_sec * 1000.0).round().max(1.0) as u32;
+        self.loop_span_ms = Some(loop_ms);
+        self.play_path_inner(path, true, volume, Some(loop_ms));
+    }
+
+    fn play_path_inner(&mut self, path: &Path, loop_anim: bool, volume: i32, span_ms: Option<u32>) {
         let vol = volume.clamp(0, 100);
         if !path.is_file() {
             return;
@@ -129,8 +146,12 @@ impl MciWorker {
         if self.mci_active {
             let _ = mci_send(&format!("set {} time format milliseconds", self.alias));
             let _ = mci_send(&format!("setaudio {} volume to {}", self.alias, vol * 10));
-            let rep = if loop_anim && !is_wav { " repeat" } else { "" };
-            let _ = mci_send(&format!("play {} from 0{rep}", self.alias));
+            if let Some(loop_ms) = span_ms {
+                let _ = mci_send(&format!("play {} from 0 to {loop_ms}", self.alias));
+            } else {
+                let rep = if loop_anim && !is_wav { " repeat" } else { "" };
+                let _ = mci_send(&format!("play {} from 0{rep}", self.alias));
+            }
         }
         let fname = path
             .file_name()
@@ -159,12 +180,16 @@ impl MciWorker {
             self.play_path(&path, st.loop_anim, st.volume);
             return;
         }
-        let rep = if st.loop_anim && !self.is_wav {
-            " repeat"
+        let (err, _) = if let Some(loop_ms) = self.loop_span_ms {
+            mci_send(&format!("play {} from 0 to {loop_ms}", self.alias))
         } else {
-            ""
+            let rep = if st.loop_anim && !self.is_wav {
+                " repeat"
+            } else {
+                ""
+            };
+            mci_send(&format!("play {} from 0{rep}", self.alias))
         };
-        let (err, _) = mci_send(&format!("play {} from 0{rep}", self.alias));
         if err != 0 {
             self.play_path(&path, st.loop_anim, st.volume);
             return;
@@ -224,7 +249,11 @@ impl MciWorker {
         }
         let (err, mode) = mci_send(&format!("status {} mode", self.alias));
         if err == 0 && mode.trim().eq_ignore_ascii_case("stopped") {
-            let _ = mci_send(&format!("play {} from 0", self.alias));
+            if let Some(loop_ms) = self.loop_span_ms {
+                let _ = mci_send(&format!("play {} from 0 to {loop_ms}", self.alias));
+            } else {
+                let _ = mci_send(&format!("play {} from 0", self.alias));
+            }
         }
     }
 }
@@ -237,6 +266,10 @@ pub struct BgmController {
 
 impl BgmController {
     pub fn new(initial_volume: i32) -> Self {
+        Self::with_alias("wwai_bgm", initial_volume, 350)
+    }
+
+    pub fn with_alias(alias: &'static str, initial_volume: i32, poll_ms: u64) -> Self {
         let status = Arc::new(Mutex::new(BgmStatus {
             volume: initial_volume.clamp(0, 100),
             ..Default::default()
@@ -245,18 +278,24 @@ impl BgmController {
         let (tx, rx) = mpsc::channel::<BgmCmd>();
         let worker = thread::spawn(move || {
             let mut mci = MciWorker {
-                alias: "wwai_bgm",
+                alias,
                 status: st_clone,
                 mci_active: false,
                 is_wav: false,
+                loop_span_ms: None,
             };
             loop {
-                match rx.recv_timeout(Duration::from_millis(350)) {
+                match rx.recv_timeout(Duration::from_millis(poll_ms)) {
                     Ok(BgmCmd::Play {
                         path,
                         loop_anim,
                         volume,
                     }) => mci.play_path(&path, loop_anim, volume),
+                    Ok(BgmCmd::PlaySpan {
+                        path,
+                        loop_sec,
+                        volume,
+                    }) => mci.play_span(&path, loop_sec, volume),
                     Ok(BgmCmd::Restart) => mci.restart(),
                     Ok(BgmCmd::TogglePause) => mci.toggle_pause(),
                     Ok(BgmCmd::Stop) => mci.stop_internal(),
@@ -286,6 +325,14 @@ impl BgmController {
             path: path.to_path_buf(),
             loop_anim,
             volume: v,
+        });
+    }
+
+    pub fn play_span(&self, path: &Path, loop_sec: f64, volume: i32) {
+        let _ = self.tx.send(BgmCmd::PlaySpan {
+            path: path.to_path_buf(),
+            loop_sec,
+            volume,
         });
     }
 

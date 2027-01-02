@@ -17,6 +17,9 @@ __pycache__/
 # 動作檔由使用者自備，不隨倉庫散布
 /motions/
 
+# 啟動器語音預設音檔由本機提供，不隨倉庫散布
+/voice_presets/
+
 # 由 FModel 匯出的遊戲模型、貼圖與其骨架對照表：只留在本機，不隨倉庫散布
 /skeletons/meshes/
 /skeletons/*.glb

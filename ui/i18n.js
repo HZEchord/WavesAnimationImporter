@@ -204,6 +204,26 @@ VMD / FBX 自動套用跨身高比例與雙骨貼地 IK，匯入雙人同組動�
 口交人聲¦Oral Voice¦フェラ音声
 高潮叫聲¦Climax Voice¦絶頂ボイス
 口交高潮¦Oral Climax¦フェラ絶頂
+啟動器語音預設¦Launcher Voice Presets¦ランチャー音声プリセット
+口交¦Oral¦オーラル
+插入¦Insertion¦挿入
+停止¦Stop¦停止する
+秒¦sec¦秒
+播放循環¦Play Loop¦ループ再生
+循環片段¦Loop Clip¦ループする音声
+循環長度¦Loop Length¦ループ長
+選口交或插入後，所選片段會循環播放。滑桿決定每次循環聽得到的秒數，上限是這支音檔的長度。¦Pick oral or insertion and the chosen clip loops. The slider sets how many seconds of each loop you hear, up to the clip length.¦口交か挿入を選ぶと、選んだ音声がループします。スライダーは1回のループで聞こえる秒数で、上限はその音声の長さです。
+這個預設還沒有語音檔。把 WAV 放到音效目錄的 voice_presets。¦This preset has no voice files yet. Put WAV files in the sounds folder under voice_presets.¦このプリセットにはまだ音声がありません。sounds の voice_presets に WAV を置いてください。
+這個預設還沒有可播放的語音檔¦This preset has no playable voice file yet¦このプリセットには再生できる音声がありません
+未知的語音預設：{0}¦Unknown voice preset: {0}¦不明な音声プリセット：{0}
+無效的語音檔名：{0}¦Invalid voice file name: {0}¦無効な音声ファイル名：{0}
+找不到語音檔：{0}¦Voice file not found: {0}¦音声ファイルが見つかりません：{0}
+無法複製預設語音：{0}¦Could not copy default voice: {0}¦既定の音声をコピーできません：{0}
+不是有效的 WAV¦Not a valid WAV¦有効な WAV ではありません
+WAV 缺少格式或資料區塊¦WAV is missing a format or data chunk¦WAV に形式またはデータチャンクがありません
+WAV 取樣率無效¦WAV sample rate is invalid¦WAV のサンプルレートが無効です
+目前只讀 WAV 時長：{0}¦Only WAV duration is read: {0}¦現在は WAV の長さだけ読みます：{0}
+無法讀取 {0}¦Could not read {0}¦{0} を読めません
 左鍵點關節跳轉 · 拖曳 RGB 軸端點直接旋轉 · 按 X / Y / Z 鎖定軸向¦Click joint to select · Drag RGB axis tips to rotate · Press X / Y / Z to lock axis¦左クリックで関節選択 · RGB 軸先端ドラッグで回転 · X / Y / Z キーで軸固定
 請輸入新聲線套組名稱：¦Name for the new voice pack:¦新しいボイスパック名を入力：
 請先在下方清單勾選至少一組要匯出的配對動畫。¦Tick at least one paired stage below to export.¦書き出すペアアニメーションを下の一覧から1つ以上選択してください。

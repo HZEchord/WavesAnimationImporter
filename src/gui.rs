@@ -10,6 +10,10 @@ use crate::interaction::{
 };
 use crate::library::{Library, PairCalibration, PartnerConfigEntry};
 use crate::no_dither;
+use crate::voice_preset::{
+    clamp_loop_sec, clip_duration_sec, default_search_dirs, install_default_clips, list_catalog,
+    pick_clip_file, resolve_clip_path, VoiceLoopPlayer, VoiceLoopStatus,
+};
 use crate::paired::INTERACTION_PRESETS;
 use crate::preview::{build_preview_payload, PreviewRequest};
 use crate::wwmi_loader;
@@ -67,6 +71,7 @@ struct AppState {
     bgm: BgmController,
     key_sync: KeySyncPoller,
     sfx: InteractionAudioEngine,
+    voice_loop: VoiceLoopPlayer,
 }
 
 impl AppState {
@@ -87,11 +92,15 @@ impl AppState {
         let sfx = InteractionAudioEngine::start(sfx_cfg, move |st| {
             let _ = p_tick.send_event(UserEvent::ClimaxTick(st));
         });
+        if let Ok(sounds) = ensure_sounds_folders(&lib.data_dir) {
+            let _ = install_default_clips(&sounds, &default_search_dirs(&lib.app_root));
+        }
         Ok(Self {
             lib,
             bgm,
             key_sync,
             sfx,
+            voice_loop: VoiceLoopPlayer::new(),
         })
     }
 
@@ -107,6 +116,79 @@ impl AppState {
         self.sfx
             .update_config(self.lib.interaction_audio_config(mouth_active, has_contact));
     }
+}
+
+fn sounds_dir_of(lib: &Library) -> Result<PathBuf> {
+    let sounds = ensure_sounds_folders(&lib.data_dir)?;
+    let _ = install_default_clips(&sounds, &default_search_dirs(&lib.app_root));
+    Ok(sounds)
+}
+
+fn apply_voice_preset_request(st: &mut AppState, body: &serde_json::Value) -> Result<()> {
+    if let Some(v) = body.get("preset").and_then(|v| v.as_str()) {
+        if crate::voice_preset::preset_by_id(v).is_none() {
+            bail!("未知的語音預設：{v}");
+        }
+        st.lib.settings.voice_preset = v.to_string();
+    }
+    if let Some(v) = body.get("clip").and_then(|v| v.as_str()) {
+        st.lib.settings.voice_preset_clip = v.to_string();
+    }
+    if let Some(v) = body.get("loop_sec").and_then(|v| v.as_f64()) {
+        st.lib.settings.voice_loop_sec = if v.is_finite() { v.max(0.0) } else { 0.0 };
+    }
+    Ok(())
+}
+
+fn resolved_voice_clip(st: &AppState) -> Result<(String, String, PathBuf, f64)> {
+    let sounds = sounds_dir_of(&st.lib)?;
+    let catalog = list_catalog(&sounds)?;
+    let preset = if crate::voice_preset::preset_by_id(&st.lib.settings.voice_preset).is_some() {
+        st.lib.settings.voice_preset.clone()
+    } else {
+        "oral".to_string()
+    };
+    let clip = pick_clip_file(&catalog, &preset, &st.lib.settings.voice_preset_clip)
+        .ok_or_else(|| anyhow!("這個預設還沒有可播放的語音檔"))?;
+    let path = resolve_clip_path(&sounds, &preset, &clip)?;
+    let duration = clip_duration_sec(&path).unwrap_or(0.0);
+    Ok((preset, clip, path, duration))
+}
+
+fn resolved_voice_loop_sec(st: &AppState) -> Result<f64> {
+    let (_, _, _, duration) = resolved_voice_clip(st)?;
+    Ok(clamp_loop_sec(st.lib.settings.voice_loop_sec, duration))
+}
+
+fn start_voice_preset_loop(st: &mut AppState) -> Result<()> {
+    let (preset, clip, path, duration) = resolved_voice_clip(st)?;
+    let loop_sec = clamp_loop_sec(st.lib.settings.voice_loop_sec, duration);
+    st.lib.settings.voice_preset = preset.clone();
+    st.lib.settings.voice_preset_clip = clip.clone();
+    st.lib.settings.voice_loop_sec = loop_sec;
+    st.voice_loop.play(
+        &path,
+        &preset,
+        &clip,
+        loop_sec,
+        st.lib.settings.voice_vol.clamp(0, 100),
+        duration,
+    );
+    Ok(())
+}
+
+fn voice_preset_payload(st: &AppState) -> Result<serde_json::Value> {
+    let sounds = sounds_dir_of(&st.lib)?;
+    let catalog = list_catalog(&sounds)?;
+    let status = st.voice_loop.status();
+    Ok(serde_json::json!({
+        "catalog": catalog,
+        "status": status,
+        "preset": st.lib.settings.voice_preset,
+        "clip": st.lib.settings.voice_preset_clip,
+        "loop_sec": st.lib.settings.voice_loop_sec,
+        "voice_vol": st.lib.settings.voice_vol,
+    }))
 }
 
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -573,7 +655,12 @@ fn load_hosts_array(skel_write_dir: Option<&Path>) -> Vec<serde_json::Value> {
         .collect()
 }
 
-pub fn build_state_json(lib: &Library, bgm: &BgmStatus, climax: &ClimaxStatus) -> serde_json::Value {
+pub fn build_state_json(
+    lib: &Library,
+    bgm: &BgmStatus,
+    climax: &ClimaxStatus,
+    voice_loop: &VoiceLoopStatus,
+) -> serde_json::Value {
     let wwmi_status =
         wwmi_loader::inspect_wwmi_status(&lib.settings.wwmi_mods_dir, &lib.settings.xxmi_root);
     let motions: Vec<String> = lib
@@ -610,6 +697,8 @@ pub fn build_state_json(lib: &Library, bgm: &BgmStatus, climax: &ClimaxStatus) -
         "motions": motions,
         "bgm_status": bgm,
         "climax_status": climax,
+        "voice_loop_status": voice_loop,
+        "voice_presets": sounds_dir_of(lib).ok().and_then(|d| list_catalog(&d).ok()),
         "wwmi_status": wwmi_status,
         "no_dither": no_dither::is_installed(&lib.settings.wwmi_mods_dir),
         "game_dir": lib.resolved_game_dir().map(|p| p.to_string_lossy().into_owned()),
@@ -862,6 +951,17 @@ fn apply_stage_draft(
     if let Some(v) = body.get("voice_vol").and_then(|v| v.as_i64()) {
         lib.settings.voice_vol = (v as i32).clamp(0, 100);
     }
+    if let Some(v) = body.get("voice_preset").and_then(|v| v.as_str()) {
+        if crate::voice_preset::preset_by_id(v).is_some() {
+            lib.settings.voice_preset = v.to_string();
+        }
+    }
+    if let Some(v) = body.get("voice_preset_clip").and_then(|v| v.as_str()) {
+        lib.settings.voice_preset_clip = v.to_string();
+    }
+    if let Some(v) = body.get("voice_loop_sec").and_then(|v| v.as_f64()) {
+        lib.settings.voice_loop_sec = if v.is_finite() { v.max(0.0) } else { 0.0 };
+    }
     if let Some(v) = body.get("expr_preset").and_then(|v| v.as_u64()) {
         lib.settings.expr_preset = (v as usize).min(5);
     }
@@ -1033,7 +1133,8 @@ fn handle_api(
             st.lib.reload_characters();
             let bgm = st.bgm.status();
             let climax = st.sfx.status();
-            Ok(build_state_json(&st.lib, &bgm, &climax))
+            let voice_loop = st.voice_loop.status();
+            Ok(build_state_json(&st.lib, &bgm, &climax, &voice_loop))
         }
         "open-mods" => {
             let mods_dir = {
@@ -1959,6 +2060,31 @@ fn handle_api(
             push_progress(proxy, &format!("已匯出 {n} 組聲線套組至 {}", zp.display()));
             Ok(serde_json::json!({ "exported": n }))
         }
+        "voice-preset-catalog" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            voice_preset_payload(&st)
+        }
+        "voice-preset-play" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            apply_voice_preset_request(&mut st, &body)?;
+            start_voice_preset_loop(&mut st)?;
+            st.lib.save()?;
+            voice_preset_payload(&st)
+        }
+        "voice-preset-stop" => {
+            let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            st.voice_loop.stop();
+            voice_preset_payload(&st)
+        }
+        "voice-preset-loop" => {
+            let mut st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            apply_voice_preset_request(&mut st, &body)?;
+            let loop_sec = resolved_voice_loop_sec(&st)?;
+            st.lib.settings.voice_loop_sec = loop_sec;
+            st.voice_loop.set_loop_sec(loop_sec);
+            st.lib.save()?;
+            voice_preset_payload(&st)
+        }
         "import-voice-pack-zip" => {
             let sdir = {
                 let st = state.lock().map_err(|_| anyhow!("state lock poisoned"))?;
@@ -2286,7 +2412,12 @@ pub fn run_gui_smoke(with_window: bool) -> Result<serde_json::Value> {
         bail!("embedded UI HTML missing expected protocol hooks");
     }
     let lib = Library::open(None, None)?;
-    let state_json = build_state_json(&lib, &BgmStatus::default(), &ClimaxStatus::default());
+    let state_json = build_state_json(
+        &lib,
+        &BgmStatus::default(),
+        &ClimaxStatus::default(),
+        &VoiceLoopStatus::default(),
+    );
     let chars_n = lib.characters.len();
     let hosts_n = load_hosts_array(Some(&lib.skeletons_write_dir)).len();
 

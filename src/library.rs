@@ -269,6 +269,13 @@ pub struct Settings {
     pub climax_cues: BTreeMap<String, Vec<f64>>,
     #[serde(default)]
     pub partner_voice_packs: BTreeMap<String, String>,
+    #[serde(default = "default_voice_preset")]
+    pub voice_preset: String,
+    #[serde(default)]
+    pub voice_preset_clip: String,
+    /// Heard loop length in seconds. `0` means use the chosen clip's full length.
+    #[serde(default)]
+    pub voice_loop_sec: f64,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -306,6 +313,9 @@ fn default_voice_mode() -> String {
 }
 fn default_voice_vol() -> i32 {
     75
+}
+fn default_voice_preset() -> String {
+    "oral".to_string()
 }
 fn default_oral_girth_pct() -> f64 {
     72.0
@@ -396,6 +406,9 @@ impl Default for Settings {
             climax_trigger_mode: "auto".to_string(),
             climax_cues: BTreeMap::new(),
             partner_voice_packs: BTreeMap::new(),
+            voice_preset: "oral".to_string(),
+            voice_preset_clip: String::new(),
+            voice_loop_sec: 0.0,
             extra: BTreeMap::new(),
         }
     }

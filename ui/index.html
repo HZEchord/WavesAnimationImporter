@@ -318,6 +318,7 @@
     background: #112a22; border: 1px solid #26634b; border-radius: 7px; color: #a5efd0;
   }
   .preset-btn { padding: 4px 7px; font-size: 11.5px; }
+  .voice-preset-btn.active { background: #1b3656; border-color: var(--accent); color: #82c6ff; font-weight: 700; }
   .preset-row { gap: 5px; }
 
   /* Fine-step slider with monospace readout */
@@ -991,6 +992,26 @@
 
       <!-- Sub-Tab 2B: Audio Manager (Voice Packs + Oral Climax + ZIP Import/Export) -->
       <div class="sub-pane" id="clxSub1">
+        <div class="card" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px">
+          <div class="card-title" style="margin:0">&#x1F501; 啟動器語音預設</div>
+          <div class="row-wrap">
+            <button type="button" class="voice-preset-btn" data-preset="oral">口交</button>
+            <button type="button" class="voice-preset-btn" data-preset="insertion">插入</button>
+            <button type="button" class="teal" id="btnVoicePresetPlay">播放循環</button>
+            <button type="button" id="btnVoicePresetStop">停止</button>
+          </div>
+          <div class="row" id="voicePresetClipRow">
+            <span class="muted" style="width:92px">循環片段</span>
+            <select id="selVoicePresetClip" class="grow"></select>
+          </div>
+          <div class="fine-step">
+            <span class="lbl">循環長度</span>
+            <input type="range" id="slVoiceLoopSec" min="0.5" max="1" step="0.1" value="1" />
+            <span id="valVoiceLoopSec" class="muted mono-val" style="width:40px;text-align:right">1.0</span><span class="muted">秒</span>
+          </div>
+          <div class="muted" id="voicePresetHint">選口交或插入後，所選片段會循環播放。滑桿決定每次循環聽得到的秒數，上限是這支音檔的長度。</div>
+          <div class="muted" id="voicePresetMissing"></div>
+        </div>
         <div class="two-col">
           <div class="card" style="display:flex;flex-direction:column;gap:8px">
             <div class="row-wrap" style="justify-content:space-between">
@@ -1269,6 +1290,7 @@ let LIB_SELECTED_CLIP = '';
 let LIB_SELECTED_CHAR = 'rover_male';
 let LIB_ROLE_FILTER = 'partner';
 let AUDIO_ASSETS = { packs: [], shared: {} };
+let VOICE_PRESET_BUSY = false;
 let SELECTED_PAIR_IDS = new Set();
 let OVERLAY_TRANSLUCENT = false;
 let OVERLAY_COLLAPSED = false;
@@ -1833,8 +1855,55 @@ function renderClimaxCueTimeline() {
   track.innerHTML = html;
 }
 
+function currentVoicePresetClips() {
+  const preset = APP?.settings?.voice_preset || 'oral';
+  const list = APP?.voice_presets?.presets || [];
+  return (list.find(p => p.id === preset)?.clips) || [];
+}
+
+function voiceLoopSliderMax(clips, clipFile) {
+  const clip = clips.find(c => c.file === clipFile) || clips[0];
+  const dur = Number(clip?.duration_sec || 0);
+  return dur > 0 ? dur : 1;
+}
+
+function renderVoicePresets() {
+  if (!APP) return;
+  const s = APP.settings || {};
+  const preset = s.voice_preset || 'oral';
+  document.querySelectorAll('.voice-preset-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.preset === preset);
+  });
+  const clips = currentVoicePresetClips();
+  const clipSel = document.getElementById('selVoicePresetClip');
+  const clipRow = document.getElementById('voicePresetClipRow');
+  if (clipSel) {
+    clipSel.innerHTML = '';
+    for (const c of clips) clipSel.add(new Option(c.label || c.file, c.file));
+    const wanted = s.voice_preset_clip || clips[0]?.file || '';
+    if ([...clipSel.options].some(o => o.value === wanted)) clipSel.value = wanted;
+  }
+  if (clipRow) clipRow.classList.toggle('hidden', clips.length <= 1);
+  const missing = document.getElementById('voicePresetMissing');
+  if (missing) missing.textContent = clips.length ? '' : '這個預設還沒有語音檔。把 WAV 放到音效目錄的 voice_presets。';
+  const maxSec = voiceLoopSliderMax(clips, clipSel?.value || s.voice_preset_clip);
+  const sl = document.getElementById('slVoiceLoopSec');
+  const saved = Number(s.voice_loop_sec || 0);
+  const loopSec = saved > 0 ? Math.min(saved, maxSec) : maxSec;
+  if (sl) {
+    sl.min = String(Math.min(0.5, maxSec));
+    sl.max = String(maxSec);
+    sl.step = maxSec > 10 ? '0.5' : '0.1';
+    sl.value = String(loopSec);
+    sl.disabled = !clips.length;
+  }
+  const lab = document.getElementById('valVoiceLoopSec');
+  if (lab) lab.textContent = Number(loopSec).toFixed(1);
+}
+
 function renderAudioManager() {
   if (!APP) return;
+  renderVoicePresets();
   const s = APP.settings;
   const packs = AUDIO_ASSETS?.packs || [];
 
@@ -4028,6 +4097,84 @@ function wireMainEvents() {
   };
 
   // Audio & Voice Pack Manager Events
+  document.querySelectorAll('.voice-preset-btn').forEach(b => {
+    b.onclick = async () => {
+      if (VOICE_PRESET_BUSY) return;
+      VOICE_PRESET_BUSY = true;
+      try {
+        const out = await POST('voice-preset-play', { preset: b.dataset.preset, clip: '', loop_sec: 0 });
+        APP.settings.voice_preset = out.preset;
+        APP.settings.voice_preset_clip = out.clip;
+        APP.settings.voice_loop_sec = out.loop_sec;
+        APP.voice_presets = out.catalog;
+        APP.voice_loop_status = out.status;
+        renderVoicePresets();
+      } catch (e) { alert(e.message); }
+      VOICE_PRESET_BUSY = false;
+    };
+  });
+  const clipSel = document.getElementById('selVoicePresetClip');
+  if (clipSel) clipSel.onchange = async () => {
+    try {
+      const sl = document.getElementById('slVoiceLoopSec');
+      const out = await POST('voice-preset-play', {
+        preset: APP.settings.voice_preset || 'oral',
+        clip: clipSel.value,
+        loop_sec: Number(sl?.value || 0)
+      });
+      APP.settings.voice_preset_clip = out.clip;
+      APP.settings.voice_loop_sec = out.loop_sec;
+      APP.voice_presets = out.catalog;
+      renderVoicePresets();
+    } catch (e) { alert(e.message); }
+  };
+  const loopSl = document.getElementById('slVoiceLoopSec');
+  if (loopSl) {
+    loopSl.oninput = () => {
+      const lab = document.getElementById('valVoiceLoopSec');
+      if (lab) lab.textContent = Number(loopSl.value).toFixed(1);
+    };
+    loopSl.onchange = async () => {
+      try {
+        const playing = !!APP.voice_loop_status?.playing;
+        const out = await POST(playing ? 'voice-preset-loop' : 'set-settings', playing
+          ? { loop_sec: Number(loopSl.value) }
+          : { voice_loop_sec: Number(loopSl.value) });
+        if (playing) {
+          APP.settings.voice_loop_sec = out.loop_sec;
+          APP.voice_loop_status = out.status;
+        } else {
+          APP.settings.voice_loop_sec = Number(loopSl.value);
+        }
+        renderVoicePresets();
+      } catch (e) { alert(e.message); }
+    };
+  }
+  const playBtn = document.getElementById('btnVoicePresetPlay');
+  if (playBtn) playBtn.onclick = async () => {
+    try {
+      const sl = document.getElementById('slVoiceLoopSec');
+      const clipSelEl = document.getElementById('selVoicePresetClip');
+      const out = await POST('voice-preset-play', {
+        preset: APP.settings.voice_preset || 'oral',
+        clip: clipSelEl?.value || '',
+        loop_sec: Number(sl?.value || 0)
+      });
+      APP.settings.voice_preset = out.preset;
+      APP.settings.voice_preset_clip = out.clip;
+      APP.settings.voice_loop_sec = out.loop_sec;
+      APP.voice_presets = out.catalog;
+      APP.voice_loop_status = out.status;
+      renderVoicePresets();
+    } catch (e) { alert(e.message); }
+  };
+  const stopBtn = document.getElementById('btnVoicePresetStop');
+  if (stopBtn) stopBtn.onclick = async () => {
+    try {
+      const out = await POST('voice-preset-stop');
+      APP.voice_loop_status = out.status;
+    } catch (e) { alert(e.message); }
+  };
   document.getElementById('btnTestLiquid').onclick = () => {
     POST('test-liquid-sfx')
       .then(st => { updateClimaxUi(st); logLine('已觸發高潮／音效測試（遊戲內液體效果測試：Ctrl+Alt+L）'); })
