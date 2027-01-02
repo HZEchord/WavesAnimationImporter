@@ -31,7 +31,7 @@ use crate::skeleton::{Clip, SectionDef, Skeleton, FORMAT_NAME};
 use crate::vmd::VmdMotion;
 use crate::wwmi_base::PakSource;
 use crate::wwmi_mod_import::{
-    import_host_from_wwmi_mod, import_wwmi_mod, load_wwmi_import_meta, mod_options_from_source,
+    import_host_from_wwmi_mod, import_wwmi_mod, load_wwmi_import_meta, read_wwmi_import_meta,
     require_wwmi_source, write_wwmi_import_meta, WwmiImportMeta,
 };
 use anyhow::{anyhow, bail, Context, Result};
@@ -1542,7 +1542,7 @@ impl Library {
     pub fn list_wwmi_char_toggles(&self, char_id: &str) -> Result<serde_json::Value> {
         let (entry, meta, _) = self.wwmi_import_meta_of(char_id)?;
         let source = require_wwmi_source(&meta.source)?;
-        let found = mod_options_from_source(&source)?;
+        let found = crate::wwmi_mod_import::mod_options_from_source_saved(&source, Some(&meta.vars))?;
         Ok(serde_json::json!({
             "char_id": entry.id,
             "name": entry.name,
@@ -1590,17 +1590,20 @@ impl Library {
             var_overrides,
             progress,
         )?;
-        let _ = write_wwmi_import_meta(
-            &sdir,
-            &WwmiImportMeta {
-                char_id: char_id.to_string(),
-                source: meta.source,
-                vars: var_overrides.cloned().unwrap_or_default(),
-                base_character: base.map(|s| s.to_string()),
-                host: Some(host.to_string()).filter(|s| !s.is_empty()),
-                name: Some(name.to_string()),
-            },
-        );
+        // Import already stored the source, vars, and detected base.
+        if read_wwmi_import_meta(&sdir, char_id).is_none() {
+            let _ = write_wwmi_import_meta(
+                &sdir,
+                &WwmiImportMeta {
+                    char_id: char_id.to_string(),
+                    source: meta.source,
+                    vars: var_overrides.cloned().unwrap_or_default(),
+                    base_character: base.map(|s| s.to_string()),
+                    host: Some(host.to_string()).filter(|s| !s.is_empty()),
+                    name: Some(name.to_string()),
+                },
+            );
+        }
         Ok(summary)
     }
 

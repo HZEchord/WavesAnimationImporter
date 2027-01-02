@@ -1726,6 +1726,13 @@ fn assigned_names(text: &str, out: &mut HashSet<String>) {
 /// The options that make a difference, found by trying them: mods keep helper variables next to
 /// the real ones, and many are switched by a menu instead of a key.
 pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
+    mod_options_saved(mod_root, None)
+}
+
+pub fn mod_options_saved(
+    mod_root: &Path,
+    saved_vars: Option<&HashMap<String, f64>>,
+) -> Result<ModOptions> {
     // Pieces (+ opacity %), pictures bound to them, and pictures that replace one of the game.
     type Look = (
         BTreeMap<(usize, usize), (String, i32)>,
@@ -1736,7 +1743,10 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
     // keeps the plain picture then.
     let differs = |a: &Look, b: &Look| a.0 != b.0 || a.2 != b.2 || !b.1.is_subset(&a.1);
     let look = |set: &[(&str, f64)]| -> Result<Look> {
-        let vars: HashMap<String, f64> = set.iter().map(|(n, v)| (n.to_string(), *v)).collect();
+        let mut vars = saved_vars.cloned().unwrap_or_default();
+        for (n, v) in set {
+            vars.insert(n.to_string(), *v);
+        }
         let p = parse_wwmi_mod_folder(mod_root, Some(&vars))?;
         let parts = p
             .draws
@@ -1756,7 +1766,7 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
         Ok((parts, pictures, replaced))
     };
 
-    let (_, inis) = select_active_mod_root_and_inis(mod_root);
+    let (_, inis) = select_active_mod_root_and_inis_for(mod_root, saved_vars);
     let re_const =
         Regex::new(r"(?i)^global\s+(?:persist\s+)?(\$\w+)\s*=\s*(-?\d+(?:\.\d+)?)\s*$").unwrap();
     let mut switches = Vec::new();
@@ -2305,6 +2315,25 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
         }
     }
 
+    let forms = form_mesh_group(mod_root);
+    if forms.len() >= 2 {
+        let switch = form_switch_var(&forms);
+        let default = default_form_index(&forms) as f64;
+        out.options.insert(
+            0,
+            ModOption {
+                name: switch,
+                label: String::new(),
+                hotkey: String::new(),
+                default,
+                values: (0..forms.len()).map(|i| i as f64).collect(),
+                value_hints: forms.iter().map(|f| f.name.clone()).collect(),
+                parts: forms.iter().map(|f| f.name.clone()).collect(),
+                needs: None,
+            },
+        );
+    }
+
     Ok(out)
 }
 
@@ -2405,7 +2434,221 @@ fn prune_lod_and_conflicting_mesh_inis(dir: &Path, inis: Vec<PathBuf>) -> Vec<Pa
     probed.into_iter().map(|p| p.path).collect()
 }
 
+#[derive(Clone, Debug)]
+struct FormMeshDir {
+    name: String,
+    dir: PathBuf,
+    pos_size: u64,
+    ini_count: usize,
+}
+
+fn ini_mentions_var(text: &str, var: &str) -> bool {
+    let needle = var.trim_start_matches('$').to_ascii_lowercase();
+    let re = Regex::new(&format!(r"(?i)\${}\b", regex::escape(&needle))).unwrap();
+    re.is_match(text)
+}
+
+fn dir_is_form_mesh(dir: &Path) -> Option<FormMeshDir> {
+    let mut merger = false;
+    let mut pos_size = 0u64;
+    let mut has_index = false;
+    let mut has_blend = false;
+    let mut ini_count = 0usize;
+    let rd = fs::read_dir(dir).ok()?;
+    for ent in rd.flatten() {
+        let path = ent.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext != "ini" {
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(stem.as_str(), "lod" | "lod1" | "lod2")
+            || ["-lod", "_lod", "-lod1", "_lod1", "-lod2", "_lod2"]
+                .iter()
+                .any(|sfx| stem.ends_with(sfx))
+        {
+            continue;
+        }
+        let Ok(raw) = fs::read(&path) else { continue };
+        let txt = String::from_utf8_lossy(&raw);
+        if txt.to_ascii_lowercase().contains("skeletonmerger") {
+            merger = true;
+        }
+        ini_count += 1;
+        for ln in txt.lines() {
+            let t = ln.trim();
+            if t.starts_with(';') {
+                continue;
+            }
+            let Some((k, v)) = t.split_once('=') else { continue };
+            if !k.trim().eq_ignore_ascii_case("filename") {
+                continue;
+            }
+            let rel = v.trim().replace('\\', "/");
+            let fpath = dir.join(&rel);
+            if !fpath.is_file() {
+                continue;
+            }
+            let low = rel.to_ascii_lowercase();
+            if low.contains("position") && low.ends_with(".buf") {
+                pos_size = pos_size.max(fs::metadata(&fpath).map(|m| m.len()).unwrap_or(0));
+            } else if (low.contains("index") || low.ends_with(".ib")) && low.ends_with(".buf") {
+                has_index = true;
+            } else if low.contains("blend") && !low.contains("remap") && low.ends_with(".buf") {
+                has_blend = true;
+            }
+        }
+    }
+    if merger && pos_size > 0 && has_index && has_blend && ini_count > 0 {
+        let name = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("form")
+            .to_string();
+        Some(FormMeshDir {
+            name,
+            dir: dir.to_path_buf(),
+            pos_size,
+            ini_count,
+        })
+    } else {
+        None
+    }
+}
+
+fn collect_form_mesh_dirs(root: &Path, out: &mut Vec<FormMeshDir>) {
+    if let Some(found) = dir_is_form_mesh(root) {
+        out.push(found);
+    }
+    let Ok(rd) = fs::read_dir(root) else { return };
+    for ent in rd.flatten() {
+        let path = ent.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        if name.starts_with("DISABLED") {
+            continue;
+        }
+        collect_form_mesh_dirs(&path, out);
+    }
+}
+
+/// Sibling folders that each hold a full skinned body. Extra object folders without a
+/// skeleton merger stay out of this list.
+fn form_mesh_group(mod_root: &Path) -> Vec<FormMeshDir> {
+    let mut found = Vec::new();
+    collect_form_mesh_dirs(mod_root, &mut found);
+    let mut groups: BTreeMap<PathBuf, Vec<FormMeshDir>> = BTreeMap::new();
+    for form in found {
+        let parent = form
+            .dir
+            .parent()
+            .unwrap_or(mod_root)
+            .to_path_buf();
+        groups.entry(parent).or_default().push(form);
+    }
+    let mut best = Vec::new();
+    let mut best_size = 0u64;
+    for (_, mut group) in groups {
+        if group.len() < 2 {
+            continue;
+        }
+        group.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        let size = group.iter().map(|f| f.pos_size).max().unwrap_or(0);
+        if size > best_size {
+            best_size = size;
+            best = group;
+        }
+    }
+    best
+}
+
+fn default_form_index(forms: &[FormMeshDir]) -> usize {
+    forms
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, form)| (form.pos_size, form.ini_count))
+        .map(|(i, _)| i)
+        .unwrap_or(0)
+}
+
+fn form_switch_var(forms: &[FormMeshDir]) -> String {
+    let taken = forms.iter().any(|form| {
+        fs::read_dir(&form.dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|ent| {
+                let path = ent.path();
+                path.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("ini"))
+                    && fs::read_to_string(&path)
+                        .ok()
+                        .is_some_and(|text| ini_mentions_var(&text, "$form"))
+            })
+    });
+    if taken {
+        "$meshform".to_string()
+    } else {
+        "$form".to_string()
+    }
+}
+
+fn chosen_form_index(
+    forms: &[FormMeshDir],
+    vars: Option<&HashMap<String, f64>>,
+    switch: &str,
+) -> usize {
+    if let Some(vars) = vars {
+        let want = switch.to_ascii_lowercase();
+        if let Some((_, value)) = vars.iter().find(|(k, _)| {
+            let key = k.to_ascii_lowercase();
+            key == want || key.trim_start_matches('$') == want.trim_start_matches('$')
+        }) {
+            let idx = value.round() as i64;
+            if idx >= 0 && (idx as usize) < forms.len() {
+                return idx as usize;
+            }
+        }
+    }
+    default_form_index(forms)
+}
+
 fn select_active_mod_root_and_inis(mod_root: &Path) -> (PathBuf, Vec<PathBuf>) {
+    select_active_mod_root_and_inis_for(mod_root, None)
+}
+
+fn select_active_mod_root_and_inis_for(
+    mod_root: &Path,
+    vars: Option<&HashMap<String, f64>>,
+) -> (PathBuf, Vec<PathBuf>) {
+    let forms = form_mesh_group(mod_root);
+    if forms.len() >= 2 {
+        let switch = form_switch_var(&forms);
+        let idx = chosen_form_index(&forms, vars, &switch);
+        let dir = forms[idx].dir.clone();
+        let inis = find_mod_ini_files(&dir);
+        let pruned = prune_lod_and_conflicting_mesh_inis(&dir, inis);
+        return (dir, pruned);
+    }
     let all_inis = find_mod_ini_files(mod_root);
     let mut by_dir: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     for ini in &all_inis {
@@ -2517,7 +2760,7 @@ pub fn parse_wwmi_mod_folder(
     mod_root: &Path,
     var_overrides: Option<&HashMap<String, f64>>,
 ) -> Result<ParsedWwmiMod> {
-    let (active_root, inis) = select_active_mod_root_and_inis(mod_root);
+    let (active_root, inis) = select_active_mod_root_and_inis_for(mod_root, var_overrides);
     if inis.is_empty() {
         bail!("在 {} 找不到任何有效的 .ini 設定檔", mod_root.display());
     }
@@ -4003,9 +4246,12 @@ pub fn require_wwmi_source(source: &str) -> Result<PathBuf> {
     );
 }
 
-pub fn mod_options_from_source(mod_source: &Path) -> Result<ModOptions> {
+pub fn mod_options_from_source_saved(
+    mod_source: &Path,
+    saved_vars: Option<&HashMap<String, f64>>,
+) -> Result<ModOptions> {
     let (root, _guard) = open_mod(mod_source)?;
-    mod_options(&root)
+    mod_options_saved(&root, saved_vars)
 }
 
 /// Folder with the files of a mod. Archives are unpacked to a temporary place, which disappears
@@ -4070,7 +4316,7 @@ pub fn import_wwmi_mod(
 
     // The .ini records where each part of the original model starts and how many bones it has,
     // which tells the characters apart reliably. Names in the mod are only the second choice.
-    let (_, ini_files) = select_active_mod_root_and_inis(&mod_root);
+    let (_, ini_files) = select_active_mod_root_and_inis_for(&mod_root, var_overrides);
     if ini_files.is_empty() {
         bail!("這個資料夾裡沒有 Mod 設定檔（.ini），可能只是替換貼圖用的附加包。請選擇主要的外觀 Mod；附加包要先照作者的說明放進主要 Mod 裡。");
     }
@@ -7386,5 +7632,62 @@ drawindexed = 3, 3, 0
             .sum();
         assert!(w_twist_knee < 1.0, "expected ThighTwist removed from knee, got {w_twist_knee}");
         assert!(w_kneef > 150.0, "expected Knee_F volume weight on patella, got {w_kneef}");
+    }
+
+    fn write_form_mesh(dir: &Path, verts: usize, guid: u32) {
+        let meshes = dir.join("Meshes");
+        fs::create_dir_all(&meshes).unwrap();
+        fs::write(meshes.join("Position.buf"), vec![0u8; verts * 12]).unwrap();
+        fs::write(meshes.join("Index.buf"), vec![0u8; 12]).unwrap();
+        fs::write(meshes.join("Blend.buf"), vec![0u8; verts * 8]).unwrap();
+        fs::write(
+            dir.join("mod.ini"),
+            format!(
+                "[Constants]\nglobal $object_guid = {guid}\n\
+                 [TextureOverrideComponent0]\nhash = a48fddd1\nmatch_first_index = 0\n\
+                 drawindexed = 3, 0, 0\n\
+                 run = CustomShader\\WWMIv1\\SkeletonMerger\n\
+                 [ResourcePositionBuffer]\nfilename = Meshes/Position.buf\n\
+                 [ResourceIndexBuffer]\nfilename = Meshes/Index.buf\n\
+                 [ResourceBlendBuffer]\nfilename = Meshes/Blend.buf\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn sibling_form_meshes_keep_a_switch_and_ignore_extra_objects() {
+        let tmp = std::env::temp_dir().join(format!("wai_form_mesh_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        write_form_mesh(&tmp.join("C"), 4, 1);
+        write_form_mesh(&tmp.join("F"), 8, 2);
+        let extra = tmp.join("prop");
+        fs::create_dir_all(extra.join("Meshes")).unwrap();
+        fs::write(extra.join("Meshes").join("Position.buf"), vec![0u8; 24]).unwrap();
+        fs::write(
+            extra.join("mod.ini"),
+            "[TextureOverrideComponent0]\nhash = 11111111\nmatch_first_index = 0\ndrawindexed = 3, 0, 0\n\
+             [ResourcePositionBuffer]\nfilename = Meshes/Position.buf\n",
+        )
+        .unwrap();
+
+        let forms = form_mesh_group(&tmp);
+        let names: Vec<_> = forms.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["C", "F"]);
+        assert_eq!(default_form_index(&forms), 1);
+
+        let (dir, _) = select_active_mod_root_and_inis(&tmp);
+        assert!(dir.ends_with("F"), "{}", dir.display());
+        let vars = HashMap::from([("$form".to_string(), 0.0)]);
+        let (dir_c, _) = select_active_mod_root_and_inis_for(&tmp, Some(&vars));
+        assert!(dir_c.ends_with("C"), "{}", dir_c.display());
+
+        let opts = mod_options(&tmp).unwrap();
+        let form = opts.options.iter().find(|o| o.name == "$form").expect("form switch");
+        assert_eq!(form.values, vec![0.0, 1.0]);
+        assert_eq!(form.value_hints, vec!["C".to_string(), "F".to_string()]);
+        assert_eq!(form.default, 1.0);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
