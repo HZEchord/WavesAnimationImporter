@@ -1171,7 +1171,7 @@ pub fn guess_base_character(mod_source: &Path, existing_chars: &[CharacterEntry]
         ("aemeath", "aimisi"),
         ("souming", "suoming"),
         ("lily", "lili"),
-        ("hsin", "shenxin"),
+        ("hsin", pick_either("xin", "shenxin")),
         ("lynae", pick_either("linnai", "lynae")),
         ("mortefi", pick_either("baer", "motefei")),
         ("hiyuki", pick_either("taidaonv", "feixue")),

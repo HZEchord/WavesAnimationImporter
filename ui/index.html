@@ -3051,7 +3051,7 @@ async function openPakModal() {
       const q = e.target.value;
       document.querySelectorAll('#pakList label').forEach((lbl, idx) => {
         const c = cands[idx];
-        const hay = [lbl.textContent, c?.name, c?.char_id, tr(c?.name || '')].join(' ');
+        const hay = [lbl.textContent, c?.name, c?.char_id, tr(c?.name || ''), ...officialNameAliases(c?.name || '')].join(' ');
         lbl.classList.toggle('hidden', !nameMatchesQuery(hay, q));
       });
     };

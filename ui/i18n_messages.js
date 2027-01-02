@@ -38,9 +38,9 @@ I18N_TABLES.push(String.raw`
 守岸人¦Shorekeeper¦ショアキーパー
 長離¦Changli¦長離
 椿¦Camellya¦ツバキ
-卡提希亞¦Cartethyia¦カルテジア
+卡提希婭¦Cartethyia¦カルテジア
 芙露德莉斯¦Fleurdelys¦フルールドリス
-莉莉¦Lili¦リリ
+莉莉¦Lily¦リリー
 今汐¦Jinhsi¦今汐
 愛彌斯¦Aemeath¦エイメス
 愛彌斯（機兵）¦Aemeath (mech)¦エイメス（機兵）
@@ -75,6 +75,11 @@ I18N_TABLES.push(String.raw`
 陸·赫斯¦Luuk Herssen¦リューク・ヘルセン
 露希爾¦Lucielle¦ルシェル
 秧秧·玄翎¦Yangyang: Xuanling¦秧秧・玄翎
+心¦Hsin¦心
+鎖暝¦Suoming¦鎖暝
+漂泊者·湮滅¦Rover: Havoc¦漂泊者・消滅
+漂泊者·氣動¦Rover: Aero¦漂泊者・気動
+漂泊者·導電¦Rover: Electro¦漂泊者・電導
 珂萊塔¦Carlotta¦カルロッタ
 布蘭特¦Brant¦ブラント
 洛可可¦Roccia¦ロココ

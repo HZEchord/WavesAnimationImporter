@@ -38,7 +38,7 @@
   },
   {
    "id": "katixiya",
-   "name": "卡提希亞",
+   "name": "卡提希婭",
    "bone_map": "katixiya_bone_map.json",
    "mod_name": "WuWaBodyAnim_katixiya",
    "custom_mesh": true,
@@ -374,7 +374,7 @@
   },
   {
    "id": "suoming",
-   "name": "Suoming",
+   "name": "鎖暝",
    "bone_map": "suoming_bone_map.json",
    "mod_name": "WuWaBodyAnim_suoming",
    "custom_mesh": true,
@@ -470,7 +470,7 @@
   },
   {
    "id": "xin",
-   "name": "Xin",
+   "name": "心",
    "bone_map": "xin_bone_map.json",
    "mod_name": "WuWaBodyAnim_xin",
    "custom_mesh": true,

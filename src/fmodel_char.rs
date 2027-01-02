@@ -49,7 +49,7 @@ pub const KNOWN_FMODEL_NAMES: &[(&str, (&str, &str))] = &[
     ("shouanren", ("shouanren", "守岸人")),
     ("changli", ("changli", "長離")),
     ("chun", ("chun", "椿")),
-    ("katixiya", ("katixiya", "卡提希亞")),
+    ("katixiya", ("katixiya", "卡提希婭")),
     ("fuludelisi", ("fuludelisi", "芙露德莉斯")),
     ("lili", ("lili", "莉莉")),
     ("jinxi", ("jinxi", "今汐")),
@@ -123,6 +123,15 @@ pub const KNOWN_FMODEL_NAMES: &[(&str, (&str, &str))] = &[
     ("luhesi", ("luhesi", "陸·赫斯")),
     ("luxier", ("luxier", "露希爾")),
     ("xuanling", ("xuanling", "秧秧·玄翎")),
+    ("xin", ("xin", "心")),
+    ("suoming", ("suoming", "鎖暝")),
+    // Element-specific Rover skins. The client name does not include sex.
+    ("darknanzhu", ("darknanzhu", "漂泊者·湮滅")),
+    ("darknvzhu", ("darknvzhu", "漂泊者·湮滅")),
+    ("windnanzhu", ("windnanzhu", "漂泊者·氣動")),
+    ("windnvzhu", ("windnvzhu", "漂泊者·氣動")),
+    ("thundernanzhu", ("thundernanzhu", "漂泊者·導電")),
+    ("thundernvzhu", ("thundernvzhu", "漂泊者·導電")),
 ];
 
 pub const FALLBACK_COLORS: &[(&str, [u8; 4], bool)] = &[
@@ -2158,6 +2167,10 @@ mod role_codename_tests {
             ("Luhesi", "10011", "luhesi", "陸·赫斯"),
             ("Luxier", "10011", "luxier", "露希爾"),
             ("Xuanling", "10011", "xuanling", "秧秧·玄翎"),
+            ("Katixiya", "10011", "katixiya", "卡提希婭"),
+            ("Xin", "10011", "xin", "心"),
+            ("Suoming", "10011", "suoming", "鎖暝"),
+            ("Lili", "10011", "lili", "莉莉"),
         ];
         for (stem, code, id, name) in cases {
             assert_eq!(
@@ -2178,6 +2191,8 @@ mod role_codename_tests {
         assert_eq!(official_character_name("micai").as_deref(), Some("丹瑾"));
         assert_eq!(official_character_name("baer").as_deref(), Some("莫特斐"));
         assert_eq!(official_character_name("rover_male"), None);
+        assert_eq!(official_character_name("katixiya").as_deref(), Some("卡提希婭"));
+        assert_eq!(official_character_name("xin").as_deref(), Some("心"));
     }
 }
 

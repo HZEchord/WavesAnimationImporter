@@ -866,12 +866,29 @@ function tr(text) {
   return out;
 }
 
-/// Match a typed query against a character label in Traditional, Simplified, or the current UI language.
+/// Official Traditional, Simplified, English, and Japanese names for a character label.
+function officialNameAliases(name) {
+  const raw = String(name ?? '');
+  const base = raw.split('（')[0];
+  const out = [raw, toSimplified(raw)];
+  for (const table of I18N_TABLES) {
+    for (const line of table.split('\n')) {
+      const row = line.split('\u00a6');
+      if (row.length !== 3) continue;
+      if (row[0] === raw || row[0] === base) {
+        out.push(row[0], toSimplified(row[0]), row[1], row[2]);
+      }
+    }
+  }
+  return out;
+}
+
+/// Match a typed query against a character label in Traditional, Simplified, English, or Japanese.
 function nameMatchesQuery(label, query) {
   const q = toSimplified(String(query ?? '').trim()).toLowerCase();
   if (!q) return true;
   const raw = String(label ?? '');
-  return [raw, tr(raw), toSimplified(raw)].some(x => toSimplified(x).toLowerCase().includes(q));
+  return [raw, tr(raw), toSimplified(raw), ...officialNameAliases(raw)].some(x => String(x).toLowerCase().includes(q) || toSimplified(String(x)).toLowerCase().includes(q));
 }
 
 // ---------- Screen ----------
