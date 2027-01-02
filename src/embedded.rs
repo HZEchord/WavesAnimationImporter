@@ -4,6 +4,7 @@ use std::io::Read;
 
 const BODY_POSE_HLSL_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/BodyPoseOverride.hlsl.gz"));
 const FACE_MORPH_HLSL_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/FaceMorphOverride.hlsl.gz"));
+const WARDROBE_SHAPE_HLSL_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/WardrobeShapeOverride.hlsl.gz"));
 const LIQUID_HLSL_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/LiquidOverride.hlsl.gz"));
 const HOSTS_JSON_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hosts.json.gz"));
 const WUWA_KEYS_JSON_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wuwa_keys.json.gz"));
@@ -34,6 +35,10 @@ pub fn body_pose_hlsl() -> Result<String> {
 
 pub fn face_morph_hlsl() -> Result<String> {
     decompress_utf8(FACE_MORPH_HLSL_GZ)
+}
+
+pub fn wardrobe_shape_hlsl() -> Result<String> {
+    decompress_utf8(WARDROBE_SHAPE_HLSL_GZ)
 }
 
 pub fn liquid_hlsl() -> Result<String> {

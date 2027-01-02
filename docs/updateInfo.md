@@ -2,6 +2,10 @@
 
 這份檔案是 WavesAnimationImporter 的版本時間軸。目前工作樹版本是 **1.3.2**。操作說明見 [README.md](../README.md)、[新手教學.md](新手教學.md)、[guide.en.md](guide.en.md)、[guide.ja.md](guide.ja.md)；開發交接見 [HANDOFF.md](HANDOFF.md)。
 
+## 開發中
+
+- **遊戲內 WWMI 外觀切換**（`src/wwmi_wardrobe.rs`、`src/wwmi_mod_import.rs`、`src/bake.rs`、`src/group_bake.rs`）：套用舞台時保留原 Mod 的服裝熱鍵，可在遊戲裡切換部件、染色與滑桿，不必重烘外觀或動畫舞台。啟動器「調整服裝開關…」仍可用。
+
 ## 1.3.2（2026-12-31）
 
 - **精簡未使用程式碼**（`src/library.rs`、`src/live_bridge.rs`、`src/fmodel_char.rs`、`src/deps.rs` 等）：移除正式路徑沒有呼叫的舊包裝函式與即時緩衝寫入鏈，保留 CLI、`library-cmd`、設定欄位與 live buffer 清理。啟動器操作與遊戲內行為不變。

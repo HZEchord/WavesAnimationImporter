@@ -1188,6 +1188,58 @@ pub fn write_character_bundle(
     base_character: Option<&str>,
     texture_count: usize,
 ) -> Result<BundleSummary> {
+    write_character_bundle_at(
+        char_id,
+        display_name,
+        skeleton_dir,
+        bones,
+        sections_meta,
+        prim_clouds,
+        pos_bytes,
+        vec_bytes,
+        uv_bytes,
+        col_bytes,
+        b8_bytes,
+        b16_bytes,
+        idx_bytes,
+        host_id,
+        shared_skin_dds,
+        extra_bone_map,
+        source_kind,
+        base_character,
+        texture_count,
+        &skeleton_dir.join("meshes").join(char_id),
+        &format!("meshes/{char_id}"),
+        &format!("{char_id}_bone_map.json"),
+        true,
+    )
+}
+
+pub(crate) fn write_character_bundle_at(
+    char_id: &str,
+    display_name: &str,
+    skeleton_dir: &Path,
+    bones: &[BoneJson],
+    sections_meta: &[SectionDef],
+    prim_clouds: &[PrimCloud<'_>],
+    pos_bytes: &[u8],
+    vec_bytes: &[u8],
+    uv_bytes: &[u8],
+    col_bytes: &[u8],
+    b8_bytes: &[u8],
+    b16_bytes: &[u8],
+    idx_bytes: &[u8],
+    host_id: &str,
+    shared_skin_dds: &str,
+    extra_bone_map: BTreeMap<String, serde_json::Value>,
+    source_kind: Option<&str>,
+    base_character: Option<&str>,
+    texture_count: usize,
+    mesh_dir: &Path,
+    mesh_dir_rel: &str,
+    bone_map_name: &str,
+    register_character: bool,
+) -> Result<BundleSummary> {
     if char_id.is_empty()
         || !char_id
             .chars()
@@ -1198,7 +1250,6 @@ pub fn write_character_bundle(
     let host = crate::bake::load_host_by_id(host_id, Some(skeleton_dir))?;
     let bone_names: HashSet<&str> = bones.iter().map(|b| b.name.as_str()).collect();
 
-    let mesh_dir = skeleton_dir.join("meshes").join(char_id);
     let tex_dir = mesh_dir.join("Textures");
     fs::create_dir_all(&mesh_dir)?;
     fs::create_dir_all(&tex_dir)?;
@@ -1227,12 +1278,11 @@ pub fn write_character_bundle(
         .filter(|p| bone_names.contains(p.socket_bone.as_str()))
         .collect();
 
-    let bone_map_name = format!("{char_id}_bone_map.json");
     let mut bmap_obj = serde_json::Map::new();
     bmap_obj.insert("character_id".into(), serde_json::json!(char_id));
     bmap_obj.insert("display_name".into(), serde_json::json!(display_name));
     bmap_obj.insert("custom_mesh".into(), serde_json::json!(true));
-    bmap_obj.insert("mesh_dir".into(), serde_json::json!(format!("meshes/{char_id}")));
+    bmap_obj.insert("mesh_dir".into(), serde_json::json!(mesh_dir_rel));
     bmap_obj.insert("host".into(), serde_json::json!(host_id));
     bmap_obj.insert("vb0_hash".into(), serde_json::json!(host.vb0_hash));
     bmap_obj.insert("cb_hash".into(), serde_json::json!(host.cb_hash));
@@ -1249,31 +1299,24 @@ pub fn write_character_bundle(
         &skeleton_dir.join(&bone_map_name),
         serde_json::to_string_pretty(&serde_json::Value::Object(bmap_obj))?.as_bytes(),
     )?;
-    write_atomic(
-        &skeleton_dir.join(format!("{char_id}_bone_map.colliders.json")),
-        serde_json::to_string_pretty(&CollidersFile {
-            colliders: colliders.clone(),
-        })?
-        .as_bytes(),
-    )?;
-    write_atomic(
-        &skeleton_dir.join(format!("{char_id}_bone_map.props.json")),
-        serde_json::to_string_pretty(&PropsFile { props: host_props })?.as_bytes(),
-    )?;
+    if register_character {
+        write_atomic(
+            &skeleton_dir.join(format!("{char_id}_bone_map.colliders.json")),
+            serde_json::to_string_pretty(&CollidersFile {
+                colliders: colliders.clone(),
+            })?
+            .as_bytes(),
+        )?;
+        write_atomic(
+            &skeleton_dir.join(format!("{char_id}_bone_map.props.json")),
+            serde_json::to_string_pretty(&PropsFile { props: host_props })?.as_bytes(),
+        )?;
+    }
 
-    let _guard = lock_characters_file();
-    let chars_file = skeleton_dir.join("characters.json");
-    let mut chars_data: CharactersFile = if chars_file.is_file() {
-        serde_json::from_str(&fs::read_to_string(&chars_file)?)?
-    } else {
-        CharactersFile {
-            characters: Vec::new(),
-        }
-    };
     let entry = CharacterEntry {
         id: char_id.to_string(),
         name: display_name.to_string(),
-        bone_map: bone_map_name,
+        bone_map: bone_map_name.to_string(),
         mod_name: format!("WuWaBodyAnim_{char_id}"),
         custom_mesh: true,
         host: host_id.to_string(),
@@ -1281,19 +1324,30 @@ pub fn write_character_bundle(
         base_character: base_character.map(|s| s.to_string()),
         skeleton_dir: skeleton_dir.to_string_lossy().into_owned(),
     };
-    if let Some(pos) = chars_data
-        .characters
-        .iter()
-        .position(|c| c.id == char_id)
-    {
-        chars_data.characters[pos] = entry.clone();
-    } else {
-        chars_data.characters.push(entry.clone());
+    if register_character {
+        let _guard = lock_characters_file();
+        let chars_file = skeleton_dir.join("characters.json");
+        let mut chars_data: CharactersFile = if chars_file.is_file() {
+            serde_json::from_str(&fs::read_to_string(&chars_file)?)?
+        } else {
+            CharactersFile {
+                characters: Vec::new(),
+            }
+        };
+        if let Some(pos) = chars_data
+            .characters
+            .iter()
+            .position(|c| c.id == char_id)
+        {
+            chars_data.characters[pos] = entry.clone();
+        } else {
+            chars_data.characters.push(entry.clone());
+        }
+        write_atomic(
+            &chars_file,
+            serde_json::to_string_pretty(&chars_data)?.as_bytes(),
+        )?;
     }
-    write_atomic(
-        &chars_file,
-        serde_json::to_string_pretty(&chars_data)?.as_bytes(),
-    )?;
 
     let untextured: Vec<String> = sections_meta
         .iter()
@@ -2054,6 +2108,11 @@ pub fn import_fmodel_glb(
             ue4_bone_map: Vec::new(),
             local_to_skeleton: local_to_skel,
             textures: role_dds,
+            show_if: String::new(),
+            dyes: Vec::new(),
+            wwmi_first_index: None,
+            wwmi_index_count: None,
+            wwmi_base_vertex: None,
         });
         vertex_offset += vcount as u32;
         index_offset += icount;
@@ -2139,6 +2198,11 @@ mod native_shading_alpha_tests {
             ue4_bone_map: Vec::new(),
             local_to_skeleton: BTreeMap::new(),
             textures: HashMap::from([("diffuse".into(), "body.dds".into())]),
+            show_if: String::new(),
+            dyes: Vec::new(),
+            wwmi_first_index: None,
+            wwmi_index_count: None,
+            wwmi_base_vertex: None,
         };
         let mut authored = inferred.clone();
         authored.opacity_from_blend = true;

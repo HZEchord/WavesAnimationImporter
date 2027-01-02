@@ -1524,7 +1524,11 @@ endif\n\n",
                     base_vis_lim
                 };
                 body_lines.push(format!("    ; Draw {} ({})", prim.material, prim.kind));
-                body_lines.push(format!("    if $host_vis < {vis_lim}"));
+                if !prim.show_if.is_empty() {
+                    body_lines.push(format!("    if {}", prim.show_if));
+                }
+                let indent = if prim.show_if.is_empty() { "    " } else { "        " };
+                body_lines.push(format!("{indent}if $host_vis < {vis_lim}"));
                 for (ti, ht) in hsec.textures.iter().enumerate() {
                     let role = &ht.role;
                     let mut dds_name = prim
@@ -1537,6 +1541,14 @@ endif\n\n",
                     }
                     let res_name = ensure_tex_resource(&dds_name, &mut ini_parts)?;
                     body_lines.push(format!("        ps-t[Filter_H{hs}_T{ti}_{role}] = ref {res_name}"));
+                    for dye in prim.dyes.iter().filter(|d| d.role == *role || (d.role == "diffuse" && *role == "diffuse")) {
+                        if mesh_dir.join("Textures").join(&dye.file).is_file() {
+                            let dye_res = ensure_tex_resource(&dye.file, &mut ini_parts)?;
+                            body_lines.push(format!("        if {}", dye.cond));
+                            body_lines.push(format!("            ps-t[Filter_H{hs}_T{ti}_{role}] = ref {dye_res}"));
+                            body_lines.push("        endif".to_string());
+                        }
+                    }
                 }
                 body_lines.push(format!("        $override_count = {}", prim_counts[&pid]));
                 body_lines.push(format!("        ResourceActivePose = ref ResourcePose_Section{pid}"));
@@ -1589,7 +1601,10 @@ drawindexed = {}, {}, 0\n\n",
                     ));
                 }
                 body_lines.push("        run = CommandList_RestoreBodyCBs".to_string());
-                body_lines.push("    endif".to_string());
+                body_lines.push(format!("{indent}endif"));
+                if !prim.show_if.is_empty() {
+                    body_lines.push("    endif".to_string());
+                }
             }
             body_lines.push("; @PRIMARY_END".to_string());
             if host_anim_enabled {
@@ -2361,6 +2376,11 @@ mod marker_tests {
                 ue4_bone_map: Vec::new(),
                 local_to_skeleton: BTreeMap::new(),
                 textures: HashMap::new(),
+                show_if: String::new(),
+                dyes: Vec::new(),
+                wwmi_first_index: None,
+                wwmi_index_count: None,
+                wwmi_base_vertex: None,
             }
         };
         let prims = vec![
@@ -2403,6 +2423,11 @@ mod marker_tests {
                 ("1".to_string(), dih_idx),
             ]),
             textures: HashMap::new(),
+            show_if: String::new(),
+            dyes: Vec::new(),
+            wwmi_first_index: None,
+            wwmi_index_count: None,
+            wwmi_base_vertex: None,
         }];
 
         let tmp = std::env::temp_dir().join(format!("wai_phallus_slice_{}", std::process::id()));
@@ -2478,6 +2503,11 @@ mod marker_tests {
                 ("1".to_string(), ltw_i),
             ]),
             textures: HashMap::new(),
+            show_if: String::new(),
+            dyes: Vec::new(),
+            wwmi_first_index: None,
+            wwmi_index_count: None,
+            wwmi_base_vertex: None,
         }];
 
         let mut blend = Vec::new();

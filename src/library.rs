@@ -1272,6 +1272,41 @@ impl Library {
         Ok(res)
     }
 
+    fn prepare_stage_wardrobe(&self, char_id: &str, sk: &mut Skeleton, slot: Option<usize>) {
+        let Some(entry) = self.character_by_id(char_id) else { return };
+        if entry.source_kind.as_deref() != Some("wwmi_mod") {
+            return;
+        }
+        let sdir = self.wwmi_character_dir(char_id);
+        if crate::wwmi_wardrobe::load_wardrobe(&sdir, char_id).is_none() {
+            if let Ok((_, meta, _)) = self.wwmi_import_meta_of(char_id) {
+                if let Ok(source) = require_wwmi_source(&meta.source) {
+                    let vars = if meta.vars.is_empty() { None } else { Some(meta.vars.clone()) };
+                    let _ = crate::wwmi_wardrobe::ensure_wardrobe(
+                        &sdir,
+                        char_id,
+                        &source,
+                        meta.base_character.as_deref().or(entry.base_character.as_deref()),
+                        meta.host.as_deref().or(Some(entry.host.as_str())),
+                        vars.as_ref(),
+                        self.pak_source().as_ref(),
+                    );
+                }
+            }
+        }
+        let lib_mesh = sk.mesh_dir.clone();
+        if crate::wwmi_wardrobe::apply_wardrobe_skeleton(&sdir, char_id, sk, slot) {
+            if let (Some(from), Some(to)) = (lib_mesh, sk.mesh_dir.as_ref()) {
+                for name in ["MorphIndices.buf", "MorphDeltas.buf"] {
+                    let src = from.join(name);
+                    if src.is_file() {
+                        let _ = fs::copy(&src, to.join(name));
+                    }
+                }
+            }
+        }
+    }
+
     pub fn skeleton_of(&self, char_id: &str) -> Result<Skeleton> {
         let mut sk = if let Some(c) = self.character_by_id(char_id) {
             if !c.skeleton_dir.is_empty() {
@@ -3052,9 +3087,10 @@ impl Library {
             bail!("這個角色還沒有任何動畫放進槽位。");
         }
 
-        let sk = self.skeleton_of(&cid)?;
+        let mut sk = self.skeleton_of(&cid)?;
         let gdir = self.resolved_game_dir();
         if sk.custom_mesh {
+            self.prepare_stage_wardrobe(&cid, &mut sk, None);
             ensure_character_morph_buffers(
                 &cid,
                 sk.mesh_dir.as_deref(),
@@ -3155,8 +3191,9 @@ impl Library {
 
         let mut partner_specs: Vec<PartnerSpec> = Vec::new();
         for pcfg in &partners_cfg {
-            let psk = self.skeleton_of(&pcfg.character)?;
+            let mut psk = self.skeleton_of(&pcfg.character)?;
             if psk.custom_mesh {
+                self.prepare_stage_wardrobe(&pcfg.character, &mut psk, Some(partner_specs.len() + 1));
                 ensure_character_morph_buffers(
                     &pcfg.character,
                     psk.mesh_dir.as_deref(),
@@ -3398,6 +3435,23 @@ impl Library {
                 )?;
             }
         }
+        let mut wardrobe_actors = Vec::new();
+        if self.character_by_id(&cid).and_then(|c| c.source_kind.as_deref()) == Some("wwmi_mod") {
+            wardrobe_actors.push((cid.clone(), self.wwmi_character_dir(&cid), None));
+        }
+        for (i, pcfg) in partners_cfg.iter().enumerate() {
+            if self.character_by_id(&pcfg.character).and_then(|c| c.source_kind.as_deref()) == Some("wwmi_mod") {
+                wardrobe_actors.push((
+                    pcfg.character.clone(),
+                    self.wwmi_character_dir(&pcfg.character),
+                    Some(i + 1),
+                ));
+            }
+        }
+        if let Err(e) = crate::wwmi_wardrobe::inject_stage_wardrobe(&build_dir, &wardrobe_actors) {
+            crate::diag::warn("WWMI_WARDROBE", &format!("stage wardrobe keys skipped: {e:#}"));
+        }
+
         write_spawn_config_ext(
             &build_dir,
             &mod_name,
@@ -4003,6 +4057,18 @@ mod wwmi_toggle_adjust_tests {
         assert_eq!(listed["source"].as_str().unwrap(), mod_dir.to_string_lossy());
 
         let mesh_before = fs::read(lib.skeletons_write_dir.join("meshes/syn_toggle/Position.buf")).unwrap();
+        let wardrobe = crate::wwmi_wardrobe::load_wardrobe(&lib.skeletons_write_dir, "syn_toggle")
+            .expect("import should write a live wardrobe sidecar");
+        assert!(
+            wardrobe.sections.iter().any(|s| s.show_if.contains("dress")),
+            "wardrobe should keep the original $dress condition: {:?}",
+            wardrobe.sections.iter().map(|s| &s.show_if).collect::<Vec<_>>()
+        );
+        assert!(
+            wardrobe.keys.iter().any(|k| k.key.trim() == "5"),
+            "original KeyDress hotkey should be kept: {:?}",
+            wardrobe.keys
+        );
         let vars = HashMap::from([("$dress".to_string(), 0.0)]);
         lib.apply_wwmi_char_toggles("syn_toggle", Some(&vars), &|_| {})
             .unwrap();
