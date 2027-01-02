@@ -1135,7 +1135,7 @@ pub fn guess_base_character(mod_source: &Path, existing_chars: &[CharacterEntry]
             b
         }
     };
-    let aliases: [(&str, &str); 39] = [
+    let aliases: [(&str, &str); 44] = [
         ("shorekeeper", "shouanren"),
         ("changli", "changli"),
         ("camellya", "chun"),
@@ -1161,7 +1161,7 @@ pub fn guess_base_character(mod_source: &Path, existing_chars: &[CharacterEntry]
         ("encore", "anke"),
         ("jianxin", "jianxin"),
         ("chixia", pick_either("maxiaofang", "chixia")),
-        ("danjin", pick_either("taidaonv", "danjin")),
+        ("danjin", pick_either("micai", "danjin")),
         ("taoqi", pick_either("taohua", "taoqi")),
         ("denia", "daniya"),
         ("mrover", "rover_male"),
@@ -1173,8 +1173,13 @@ pub fn guess_base_character(mod_source: &Path, existing_chars: &[CharacterEntry]
         ("lily", "lili"),
         ("hsin", "shenxin"),
         ("lynae", pick_either("linnai", "lynae")),
-        ("hiyuki", pick_either("feixue", "hiyuki")),
-        ("galbrena", pick_either("jiabeilina", "galbrena")),
+        ("mortefi", pick_either("baer", "motefei")),
+        ("hiyuki", pick_either("taidaonv", "feixue")),
+        ("feixue", "taidaonv"),
+        ("lucilla", "luosela"),
+        ("luuk", "luhesi"),
+        ("lucielle", "luxier"),
+        ("galbrena", pick_either("calbrena", "galbrena")),
     ];
 
     // Match the archive/folder stem first before falling back to `.ini` text so stray comments

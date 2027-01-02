@@ -83,7 +83,11 @@ pub const KNOWN_FMODEL_NAMES: &[(&str, (&str, &str))] = &[
     ("taoqi", ("taoqi", "桃祈")),
     ("taohua", ("taohua", "桃祈")),
     ("danjin", ("danjin", "丹瑾")),
-    ("taidaonv", ("taidaonv", "丹瑾")),
+    ("micai", ("micai", "丹瑾")),
+    // Game mesh stem is Taidaonv; the playable character is Hiyuki, not Danjin.
+    ("taidaonv", ("taidaonv", "緋雪")),
+    ("feixue", ("taidaonv", "緋雪")),
+    ("hiyuki", ("taidaonv", "緋雪")),
     ("carlotta", ("kelaita", "珂萊塔")),
     ("kelaita", ("kelaita", "珂萊塔")),
     ("kamola", ("kamola", "珂萊塔")),
@@ -103,10 +107,22 @@ pub const KNOWN_FMODEL_NAMES: &[(&str, (&str, &str))] = &[
     ("qiuyuan", ("qiuyuan", "仇遠")),
     ("kakaluo", ("kakaluo", "卡卡羅")),
     ("motefei", ("motefei", "莫特斐")),
+    ("baer", ("baer", "莫特斐")),
     ("qiushui", ("qiushui", "秋水")),
     ("yuanwu", ("yuanwu", "淵武")),
     ("lingyang", ("lingyang", "凌陽")),
     ("xuebao", ("xuebao", "凌陽")),
+    ("daniya", ("daniya", "達妮婭")),
+    ("rebecca", ("rebecca", "蕾貝卡")),
+    ("lucy", ("lucy", "露西")),
+    ("anna", ("anna", "安娜")),
+    ("suisui", ("suisui", "穗穗")),
+    ("luosela", ("luosela", "洛瑟菈")),
+    ("qingxiao", ("qingxiao", "清宵")),
+    ("jingran", ("jingran", "景燃")),
+    ("luhesi", ("luhesi", "陸·赫斯")),
+    ("luxier", ("luxier", "露希爾")),
+    ("xuanling", ("xuanling", "秧秧·玄翎")),
 ];
 
 pub const FALLBACK_COLORS: &[(&str, [u8; 4], bool)] = &[
@@ -154,6 +170,25 @@ pub fn resolve_role_codename(raw_key: &str, model_code: &str) -> (String, String
         dname = format!("{dname}（外觀 {skin}）");
     }
     (cid, dname)
+}
+
+/// Official display name for a character id produced by [`resolve_role_codename`].
+/// Used to refresh names that were saved earlier under a mesh stem or a wrong label.
+pub fn official_character_name(char_id: &str) -> Option<String> {
+    let (base, skin) = match char_id.rsplit_once("_skin") {
+        Some((base, skin)) if !base.is_empty() && skin.chars().all(|c| c.is_ascii_digit()) => {
+            (base, Some(skin))
+        }
+        _ => (char_id, None),
+    };
+    let name = KNOWN_FMODEL_NAMES
+        .iter()
+        .find(|(_, (cid, _))| *cid == base)
+        .map(|(_, (_, name))| *name)?;
+    Some(match skin {
+        Some(skin) => format!("{name}（外觀 {skin}）"),
+        None => name.to_string(),
+    })
 }
 
 /// Neutral non-emissive opaque diffuse alpha in Wuthering Waves character shaders (~0.40).
@@ -2095,6 +2130,55 @@ pub fn import_fmodel_glb(
         None,
         converted_textures.len(),
     )
+}
+
+#[cfg(test)]
+mod role_codename_tests {
+    use super::*;
+
+    #[test]
+    fn game_mesh_stems_use_official_character_names() {
+        // Direct read names characters from the mesh stem, which often differs from the
+        // playable name. These stems are the current official models.
+        let cases = [
+            ("Taidaonv", "10011", "taidaonv", "緋雪"),
+            ("Taidaonv", "20011", "taidaonv_skin2", "緋雪（外觀 2）"),
+            ("Micai", "10011", "micai", "丹瑾"),
+            ("Baer", "10011", "baer", "莫特斐"),
+            ("Maxiaofang", "10011", "maxiaofang", "熾霞"),
+            ("Kamola", "10011", "kamola", "珂萊塔"),
+            ("BaiLian", "10011", "bailian", "白芷"),
+            ("Jueyuan", "10011", "jueyuan", "維里奈"),
+            ("Taohua", "10011", "taohua", "桃祈"),
+            ("Daniya", "10011", "daniya", "達妮婭"),
+            ("QianXia", "10011", "qianxia", "千咲"),
+            ("Luosela", "10011", "luosela", "洛瑟菈"),
+            ("Qingxiao", "10011", "qingxiao", "清宵"),
+            ("Jingran", "10011", "jingran", "景燃"),
+            ("Luhesi", "10011", "luhesi", "陸·赫斯"),
+            ("Luxier", "10011", "luxier", "露希爾"),
+            ("Xuanling", "10011", "xuanling", "秧秧·玄翎"),
+        ];
+        for (stem, code, id, name) in cases {
+            assert_eq!(
+                resolve_role_codename(stem, code),
+                (id.to_string(), name.to_string()),
+                "{stem} Md{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn saved_ids_refresh_to_official_names() {
+        assert_eq!(official_character_name("taidaonv").as_deref(), Some("緋雪"));
+        assert_eq!(
+            official_character_name("taidaonv_skin2").as_deref(),
+            Some("緋雪（外觀 2）")
+        );
+        assert_eq!(official_character_name("micai").as_deref(), Some("丹瑾"));
+        assert_eq!(official_character_name("baer").as_deref(), Some("莫特斐"));
+        assert_eq!(official_character_name("rover_male"), None);
+    }
 }
 
 #[cfg(test)]

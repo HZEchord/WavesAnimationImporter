@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
-<title>鳴潮動畫匯入器 1.3.2</title>
+<title>鳴潮動畫匯入器 1.3.3</title>
 <link rel="icon" type="image/png" href="/icon.png" />
 <style>
   :root {
@@ -463,7 +463,7 @@
         <span class="brand-dot"></span>
         <img src="/icon.png" alt="WAI" style="width:24px;height:24px;border-radius:6px;flex-shrink:0" />
         <b style="font-size:15px;letter-spacing:0.3px">WAI</b>
-        <span class="ver-pill">v1.3.2</span>
+        <span class="ver-pill">v1.3.3</span>
         <span class="muted" style="font-size:11.5px">(Alt+Num0)</span>
         <div id="wwmiStatusText" class="muted one-line grow" style="margin-left:4px">載入器檢測中…</div>
       </div>
@@ -1991,7 +1991,7 @@ function renderPartnerControls() {
   pChar.add(new Option('(不在此欄位生成)', ''));
   for (const c of APP.characters) {
     if (c.custom_mesh && c.id !== s.character) {
-      if (!filter || c.id === DRAFT_PARTNERS[ACTIVE_P_IDX]?.character || [c.name, tr(c.name), c.id].some(x => x.toLowerCase().includes(filter))) {
+      if (!filter || c.id === DRAFT_PARTNERS[ACTIVE_P_IDX]?.character || [c.name, tr(c.name), c.id].some(x => nameMatchesQuery(x, filter))) {
         const star = partnerHasSavedCalib(s.character, c.id) ? ' *' : '';
         pChar.add(new Option(c.name + star, c.id));
       }
@@ -3048,9 +3048,11 @@ async function openPakModal() {
       }}
     ]);
     document.getElementById('pakSearch').oninput = (e) => {
-      const q = e.target.value.trim().toLowerCase();
-      document.querySelectorAll('#pakList label').forEach(lbl => {
-        lbl.classList.toggle('hidden', q && !lbl.textContent.toLowerCase().includes(q));
+      const q = e.target.value;
+      document.querySelectorAll('#pakList label').forEach((lbl, idx) => {
+        const c = cands[idx];
+        const hay = [lbl.textContent, c?.name, c?.char_id, tr(c?.name || '')].join(' ');
+        lbl.classList.toggle('hidden', !nameMatchesQuery(hay, q));
       });
     };
   } catch (err) {

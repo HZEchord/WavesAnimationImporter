@@ -63,6 +63,18 @@ I18N_TABLES.push(String.raw`
 散華¦Sanhua¦散華
 桃祈¦Taoqi¦桃祈
 丹瑾¦Danjin¦丹瑾
+緋雪¦Hiyuki¦緋雪
+達妮婭¦Denia¦ダーニャ
+蕾貝卡¦Rebecca¦レベッカ
+露西¦Lucy¦ルーシー
+安娜¦Anna¦アンナ
+穗穗¦Suisui¦穂穂
+洛瑟菈¦Lucilla¦ルシラー
+清宵¦Qingxiao¦清宵
+景燃¦Jingran¦景燃
+陸·赫斯¦Luuk Herssen¦リューク・ヘルセン
+露希爾¦Lucielle¦ルシェル
+秧秧·玄翎¦Yangyang: Xuanling¦秧秧・玄翎
 珂萊塔¦Carlotta¦カルロッタ
 布蘭特¦Brant¦ブラント
 洛可可¦Roccia¦ロココ
