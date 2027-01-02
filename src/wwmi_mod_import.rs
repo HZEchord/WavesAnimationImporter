@@ -17,7 +17,6 @@ use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
@@ -4167,22 +4166,6 @@ pub struct WwmiImportMeta {
     pub host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub forms: Vec<WwmiFormMeta>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub form_switch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub form_index: Option<usize>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WwmiFormMeta {
-    pub name: String,
-    pub index: usize,
-    pub height_z: f64,
-    pub vertices: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_character: Option<String>,
 }
 
 pub fn wwmi_import_meta_path(skeleton_dir: &Path, char_id: &str) -> PathBuf {
@@ -4241,9 +4224,6 @@ pub fn load_wwmi_import_meta(
                             .get("display_name")
                             .and_then(|v| v.as_str())
                             .map(|s| s.to_string()),
-                        forms: Vec::new(),
-                        form_switch: None,
-                        form_index: None,
                     };
                     let _ = write_wwmi_import_meta(skeleton_dir, &meta);
                     return Ok(meta);
@@ -5891,198 +5871,10 @@ pub fn import_wwmi_mod(
             base_character: Some(base_char_id.clone()),
             host: Some(host_id.to_string()),
             name: Some(display_name.clone()),
-            forms: Vec::new(),
-            form_switch: None,
-            form_index: None,
         },
     );
 
-    store_sibling_form_meshes(
-        &mod_root,
-        mod_source,
-        skeleton_dir,
-        &char_id,
-        &display_name,
-        &host_id,
-        pak,
-        var_overrides,
-        &base_char_id,
-        progress,
-    )?;
-
     Ok(summary)
-}
-
-thread_local! {
-    static STORING_FORM_MESHES: Cell<bool> = const { Cell::new(false) };
-}
-
-fn position_span_z(path: &Path) -> (f64, usize) {
-    let Ok(bytes) = fs::read(path) else {
-        return (0.0, 0);
-    };
-    let verts = bytes.len() / 12;
-    let mut min_z = f32::INFINITY;
-    let mut max_z = f32::NEG_INFINITY;
-    for v in 0..verts {
-        let o = v * 12 + 8;
-        let z = f32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
-        if z.is_finite() {
-            min_z = min_z.min(z);
-            max_z = max_z.max(z);
-        }
-    }
-    if verts == 0 || !min_z.is_finite() {
-        (0.0, verts)
-    } else {
-        ((max_z - min_z) as f64, verts)
-    }
-}
-
-fn copy_dir_contents(src: &Path, dst: &Path) -> Result<()> {
-    fs::create_dir_all(dst)?;
-    for ent in fs::read_dir(src)? {
-        let ent = ent?;
-        if ent.file_name() == "forms" {
-            continue;
-        }
-        let from = ent.path();
-        let to = dst.join(ent.file_name());
-        if from.is_dir() {
-            copy_dir_contents(&from, &to)?;
-        } else {
-            fs::copy(&from, &to)?;
-        }
-    }
-    Ok(())
-}
-
-fn remove_side_character(skeleton_dir: &Path, char_id: &str) {
-    let chars_path = skeleton_dir.join("characters.json");
-    if let Ok(raw) = fs::read_to_string(&chars_path) {
-        if let Ok(mut chars) = serde_json::from_str::<CharactersFile>(&raw) {
-            chars.characters.retain(|c| c.id != char_id);
-            let _ = fs::write(&chars_path, serde_json::to_string_pretty(&chars).unwrap_or(raw));
-        }
-    }
-    for name in [
-        format!("{char_id}_bone_map.json"),
-        format!("{char_id}_bone_map.colliders.json"),
-        format!("{char_id}_bone_map.props.json"),
-        format!("{char_id}.wwmi_import.json"),
-    ] {
-        let _ = fs::remove_file(skeleton_dir.join(name));
-    }
-    let _ = fs::remove_dir_all(skeleton_dir.join("meshes").join(char_id));
-}
-
-fn vars_without_form_switch(
-    vars: Option<&HashMap<String, f64>>,
-    switch: &str,
-) -> Option<HashMap<String, f64>> {
-    let vars = vars?;
-    let mut out = vars.clone();
-    out.retain(|k, _| {
-        let key = k.to_ascii_lowercase();
-        let want = switch.to_ascii_lowercase();
-        key != want && key.trim_start_matches('$') != want.trim_start_matches('$')
-    });
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn store_sibling_form_meshes(
-    mod_root: &Path,
-    mod_source: &Path,
-    skeleton_dir: &Path,
-    char_id: &str,
-    display_name: &str,
-    host_id: &str,
-    pak: Option<&PakSource>,
-    var_overrides: Option<&HashMap<String, f64>>,
-    active_base: &str,
-    progress: &dyn Fn(&str),
-) -> Result<()> {
-    if STORING_FORM_MESHES.with(|c| c.get()) {
-        return Ok(());
-    }
-    let forms = form_mesh_group(mod_root);
-    if forms.len() < 2 {
-        return Ok(());
-    }
-    let switch = form_switch_var(&forms);
-    let active = chosen_form_index(&forms, var_overrides, &switch);
-    let forms_dir = skeleton_dir.join("meshes").join(char_id).join("forms");
-    let _ = fs::remove_dir_all(&forms_dir);
-    let side_vars = vars_without_form_switch(var_overrides, &switch);
-    let mut records = Vec::new();
-
-    STORING_FORM_MESHES.with(|c| c.set(true));
-    let stored = (|| -> Result<()> {
-        for (index, form) in forms.iter().enumerate() {
-            let dest = forms_dir.join(&form.name);
-            let (height_z, vertices, base_character) = if index == active {
-                copy_dir_contents(&skeleton_dir.join("meshes").join(char_id), &dest)?;
-                let _ = fs::remove_dir_all(dest.join("forms"));
-                let (height_z, vertices) =
-                    position_span_z(&skeleton_dir.join("meshes").join(char_id).join("Position.buf"));
-                (height_z, vertices, Some(active_base.to_string()))
-            } else {
-                progress(&format!("保留形態網格：{}…", form.name));
-                let side_id = format!("{char_id}__form_{}", slugify(&form.name));
-                let summary = import_wwmi_mod(
-                    &form.dir,
-                    None,
-                    skeleton_dir,
-                    Some(&side_id),
-                    Some(display_name),
-                    Some(host_id),
-                    pak,
-                    side_vars.as_ref(),
-                    progress,
-                )?;
-                copy_dir_contents(&skeleton_dir.join("meshes").join(&side_id), &dest)?;
-                let measured = position_span_z(&dest.join("Position.buf"));
-                let base = summary.character.base_character.clone();
-                remove_side_character(skeleton_dir, &side_id);
-                (measured.0, measured.1, base)
-            };
-            records.push(WwmiFormMeta {
-                name: form.name.clone(),
-                index,
-                height_z,
-                vertices,
-                base_character,
-            });
-        }
-        Ok(())
-    })();
-    STORING_FORM_MESHES.with(|c| c.set(false));
-    stored?;
-
-    let bmap_path = skeleton_dir.join(format!("{char_id}_bone_map.json"));
-    if let Ok(raw) = fs::read_to_string(&bmap_path) {
-        if let Ok(mut bmap) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if let Some(obj) = bmap.as_object_mut() {
-                obj.insert("forms".into(), serde_json::to_value(&records)?);
-                obj.insert("form_switch".into(), serde_json::json!(switch));
-                obj.insert("form_index".into(), serde_json::json!(active));
-            }
-            crate::bake::write_atomic(&bmap_path, serde_json::to_string_pretty(&bmap)?.as_bytes())?;
-        }
-    }
-    if let Some(mut meta) = read_wwmi_import_meta(skeleton_dir, char_id) {
-        meta.source = mod_source.to_string_lossy().into_owned();
-        meta.forms = records;
-        meta.form_switch = Some(switch);
-        meta.form_index = Some(active);
-        write_wwmi_import_meta(skeleton_dir, &meta)?;
-    }
-    Ok(())
 }
 
 /// Automatically upgrades a Ryu Endmin character bundle (23,962 vertices, 111,060 indices,

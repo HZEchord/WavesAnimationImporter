@@ -1590,7 +1590,7 @@ impl Library {
             var_overrides,
             progress,
         )?;
-        // Import already stored the source, vars, detected base, and any kept form meshes.
+        // Import already stored the source, vars, and detected base.
         if read_wwmi_import_meta(&sdir, char_id).is_none() {
             let _ = write_wwmi_import_meta(
                 &sdir,
@@ -1601,9 +1601,6 @@ impl Library {
                     base_character: base.map(|s| s.to_string()),
                     host: Some(host.to_string()).filter(|s| !s.is_empty()),
                     name: Some(name.to_string()),
-                    forms: Vec::new(),
-                    form_switch: None,
-                    form_index: None,
                 },
             );
         }
