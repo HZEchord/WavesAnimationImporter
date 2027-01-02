@@ -2317,7 +2317,7 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
         let label = labels.get(&low_key).cloned().unwrap_or_default();
         let hotkey = hotkeys.get(&low_key).cloned().unwrap_or_default();
         let needs = Some(others[k].clone());
-        let mut shown_value = if values.len() == 2 {
+        let shown_value = if values.len() == 2 {
             let other_v = values.iter().copied().find(|v| (*v - default).abs() > 1e-6);
             other_v.and_then(|ov| {
                 let (other_name, other_w) = &others[k];
@@ -2328,40 +2328,6 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
         } else {
             None
         };
-        if !nude_preset_keeps_name(&name) {
-            let (other_name, other_w) = &others[k];
-            let mut idle_looks: Vec<(f64, BTreeMap<(usize, usize), (String, i32)>)> = Vec::new();
-            for &v in &values {
-                if let Ok(lk) = look(&[(other_name, *other_w), (&name, v)]) {
-                    idle_looks.push((v, lk.0));
-                }
-            }
-            let cloth_keys = varying_clothing_draw_keys(&idle_looks);
-            let already_hides = idle_looks
-                .iter()
-                .any(|(_, lk)| clothing_remaining(lk, &cloth_keys).0 == 0);
-            if !cloth_keys.is_empty() && !already_hides {
-                for cand in unused_toggle_values(&values) {
-                    let Ok(r) = look(&[(other_name, *other_w), (&name, cand)]) else {
-                        continue;
-                    };
-                    if r.0.is_empty() || idle_looks.iter().all(|(_, lk)| lk == &r.0) {
-                        continue;
-                    }
-                    if clothing_remaining(&r.0, &cloth_keys).0 != 0 {
-                        continue;
-                    }
-                    if idle_looks.first().is_some_and(|(_, base_lk)| !look_keeps_body_pieces(base_lk, &r.0))
-                    {
-                        continue;
-                    }
-                    values.push(cand);
-                    values.sort_by(f64::total_cmp);
-                    shown_value = None;
-                    break;
-                }
-            }
-        }
         out.options.push(ModOption {
             name,
             label,
@@ -7891,153 +7857,5 @@ drawindexed = 3, 3, 0
         assert!(!stuck_labels.iter().any(|l| l.contains("lingerie")));
 
         let _ = fs::remove_dir_all(&tmp);
-    }
-
-    fn assert_toggle_mod_polarity(source: &Path, clothing: &[&str]) {
-        let found = mod_options_from_source(source).unwrap();
-        assert!(
-            !found.options.is_empty(),
-            "{} should expose clothing toggles",
-            source.display()
-        );
-        for name in clothing {
-            let opt = found
-                .options
-                .iter()
-                .find(|o| o.name.eq_ignore_ascii_case(name))
-                .unwrap_or_else(|| panic!("{} missing {name} in {:?}", source.display(), found.options.iter().map(|o| &o.name).collect::<Vec<_>>()));
-            let nude = found.nude_preset.get(&opt.name).copied().unwrap_or(opt.default);
-            if let Some(shown) = opt.shown_value {
-                assert!(
-                    (nude - shown).abs() > 1e-6,
-                    "{name}: nude preset {nude} should hide the piece (shown_value {shown})"
-                );
-            } else {
-                assert!(
-                    opt.values.iter().any(|v| (*v - nude).abs() < 1e-6),
-                    "{name}: swap nude value {nude} should be one of {:?}",
-                    opt.values
-                );
-            }
-        }
-        let (root, _guard) = open_mod(source).unwrap();
-        let defaults = parse_wwmi_mod_folder(&root, None).unwrap();
-        let nude_vars: HashMap<String, f64> = found.nude_preset.clone().into_iter().collect();
-        let nude = parse_wwmi_mod_folder(&root, Some(&nude_vars)).unwrap();
-        assert!(
-            nude.draws.len() < defaults.draws.len(),
-            "{} nude preset should drop clothing draws ({} -> {})",
-            source.display(),
-            defaults.draws.len(),
-            nude.draws.len()
-        );
-        // Putting a clothing switch back to its shown value restores that piece.
-        // Skip swaps such as `$top` (outfit <-> lingerie), which change the mesh without
-        // changing the draw count.
-        for opt in found.options.iter().filter(|o| {
-            clothing.iter().any(|n| o.name.eq_ignore_ascii_case(n))
-        }) {
-            let Some(shown) = opt.shown_value else { continue };
-            let mut restored = nude_vars.clone();
-            restored.insert(opt.name.clone(), shown);
-            let back = parse_wwmi_mod_folder(&root, Some(&restored)).unwrap();
-            if back.draws.len() > nude.draws.len() {
-                return;
-            }
-        }
-        panic!(
-            "{} restoring a clothing toggle to its shown value should restore draws",
-            source.display()
-        );
-    }
-
-    #[test]
-    fn cartethyia_and_denia_toggle_menus_match_visible_clothing() {
-        let cart = PathBuf::from(r"X:\Downloads\models\daisymeow_cartethyia_nyx_-_simple_toggle.zip");
-        if cart.is_file() {
-            assert_toggle_mod_polarity(
-                &cart,
-                &[
-                    "$dress",
-                    "$top",
-                    "$stockings",
-                    "$cape",
-                    "$shoulder",
-                    "$anklet",
-                    "$back",
-                    "$front",
-                    "$panty",
-                    "$heels",
-                    "$armor",
-                    "$dressacc",
-                ],
-            );
-            let found = mod_options_from_source(&cart).unwrap();
-            for keep in ["$hair", "$makeup"] {
-                let opt = found
-                    .options
-                    .iter()
-                    .find(|o| o.name.eq_ignore_ascii_case(keep))
-                    .unwrap_or_else(|| panic!("Cartethyia missing {keep}"));
-                let nude = found.nude_preset.get(&opt.name).copied().unwrap_or(opt.default);
-                assert_eq!(
-                    nude, opt.default,
-                    "{keep} should stay at the author default in the nude preset"
-                );
-            }
-            assert!(
-                found.options.iter().any(|o| o.name.eq_ignore_ascii_case("$panty")),
-                "Cartethyia panty is gated by an undeclared var and should still appear"
-            );
-            assert!(
-                found.options.iter().any(|o| o.name.eq_ignore_ascii_case("$heels")),
-                "Cartethyia heels are gated by an undeclared var and should still appear"
-            );
-            let top = found
-                .options
-                .iter()
-                .find(|o| o.name.eq_ignore_ascii_case("$top"))
-                .expect("Cartethyia $top");
-            let nude_top = found.nude_preset.get("$top").copied().unwrap_or(top.default);
-            let (root, _guard) = open_mod(&cart).unwrap();
-            let nude_vars: HashMap<String, f64> = found.nude_preset.clone().into_iter().collect();
-            let nude = parse_wwmi_mod_folder(&root, Some(&nude_vars)).unwrap();
-            let labels: Vec<String> = nude
-                .draws
-                .iter()
-                .map(|d| d.mesh_label.to_ascii_lowercase())
-                .collect();
-            let top_on = labels.iter().any(|l| l.contains("top") && !l.contains("stocking"));
-            let lingerie_on = labels.iter().any(|l| l.contains("lingerie"));
-            assert_eq!(nude_top, 2.0, "Cartethyia $top==0 draws the top and $top==1 draws lingerie; nude uses 2 to hide both");
-            assert!(
-                !top_on && !lingerie_on,
-                "Cartethyia nude $top={nude_top} left top={top_on} lingerie={lingerie_on}; labels={labels:?}"
-            );
-            assert!(
-                labels.iter().any(|l| l.contains("hair")),
-                "Cartethyia nude should keep hair"
-            );
-            assert!(
-                labels.iter().any(|l| l.contains("body")),
-                "Cartethyia nude should keep body"
-            );
-        }
-        let denia = PathBuf::from(r"X:\Downloads\models\monsoon-deniamodtoggle.zip");
-        if denia.is_file() {
-            assert_toggle_mod_polarity(&denia, &["$dress", "$shoe", "$bra", "$pants", "$glove"]);
-            let found = mod_options_from_source(&denia).unwrap();
-            for keep in ["$hand", "$foot"] {
-                if let Some(opt) = found.options.iter().find(|o| o.name.eq_ignore_ascii_case(keep)) {
-                    let nude = found.nude_preset.get(&opt.name).copied().unwrap_or(opt.default);
-                    if let Some(shown) = opt.shown_value {
-                        assert_eq!(
-                            nude, shown,
-                            "{keep} is body and should stay visible in the nude preset"
-                        );
-                    }
-                }
-            }
-        }
     }
 }
