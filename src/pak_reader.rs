@@ -3706,6 +3706,11 @@ pub fn import_character_from_store(
             ue4_bone_map: sec.bone_map.iter().map(|&x| x as usize).collect(),
             local_to_skeleton: local_to_skel,
             textures: role_dds,
+            show_if: String::new(),
+            dyes: Vec::new(),
+            wwmi_first_index: None,
+            wwmi_index_count: None,
+            wwmi_base_vertex: None,
         });
         vertex_offset += nv as i64;
         index_offset += ic;

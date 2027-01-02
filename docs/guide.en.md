@@ -199,7 +199,7 @@ If "Outfit / part toggles" appears, leaving it untouched keeps the mod author's 
 
 After import, click "**Adjust Outfit Toggles…**" next to that character, change the switches, then click "Apply Toggles". The program rebakes from the original appearance file. If she is already on the stage, the stage is applied again. Press F10 in the game.
 
-Stage and multi-character mode cannot use the original mod's outfit hotkeys in the game. Keep the original archive or folder; do not delete or move it.
+After the stage is applied, the original mod hotkeys can switch parts, dyes and sliders in the game. Keep the original archive or folder; do not delete or move it.
 
 If an appearance texture uses the game's native shading alpha (about 102), it is no longer drawn as 40% transparent. Real veils still follow coverage alpha or the author's blend value.
 

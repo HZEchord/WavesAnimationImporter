@@ -52,7 +52,10 @@ fn embed_windows_icon(out_dir: &Path) {
     fs::write(&rc_path, format!("1 ICON \"{ico_escaped}\"\n"))
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", rc_path.display()));
 
-    let rc_exe = find_windows_rc_exe().expect("Windows SDK rc.exe not found");
+    let Some(rc_exe) = find_windows_rc_exe() else {
+        println!("cargo:warning=Windows SDK rc.exe not found; skipping icon embed");
+        return;
+    };
     let status = Command::new(&rc_exe)
         .args(["/nologo", "/fo"])
         .arg(&res_path)
@@ -70,6 +73,7 @@ fn main() {
     let assets = [
         ("mod/WuWaBodyAnim/Shaders/BodyPoseOverride.hlsl", "BodyPoseOverride.hlsl.gz"),
         ("mod/WuWaBodyAnim/Shaders/FaceMorphOverride.hlsl", "FaceMorphOverride.hlsl.gz"),
+        ("mod/WuWaBodyAnim/Shaders/WardrobeShapeOverride.hlsl", "WardrobeShapeOverride.hlsl.gz"),
         ("mod/WuWaBodyAnim/Shaders/LiquidOverride.hlsl", "LiquidOverride.hlsl.gz"),
         ("skeletons/hosts.json", "hosts.json.gz"),
         ("skeletons/wuwa_keys.json", "wuwa_keys.json.gz"),

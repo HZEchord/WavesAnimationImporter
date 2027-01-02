@@ -21,7 +21,23 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::cell::Cell;
 use zip::ZipArchive;
+
+thread_local! {
+    static WARDROBE_COLLECT_ALL: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn wardrobe_collect_all() -> bool {
+    WARDROBE_COLLECT_ALL.with(|c| c.get())
+}
+
+pub(crate) fn with_wardrobe_collect_all<T>(f: impl FnOnce() -> T) -> T {
+    WARDROBE_COLLECT_ALL.with(|c| c.set(true));
+    let out = f();
+    WARDROBE_COLLECT_ALL.with(|c| c.set(false));
+    out
+}
 
 pub fn slugify(text: &str) -> String {
     let mut out = String::new();
@@ -2490,6 +2506,8 @@ pub struct WwmiDrawCall {
     pub custom_mesh_scale: f64,
     pub opacity: Option<f32>,
     pub textures: BTreeMap<String, IniResource>,
+    /// User-toggle condition that showed this draw, empty when the piece is always on.
+    pub show_if: String,
 }
 
 #[derive(Debug, Clone)]
@@ -2504,11 +2522,131 @@ pub struct ParsedWwmiMod {
     /// Every file referenced by a `[TextureOverride*]` section (including unchosen toggle branches)
     /// mapped to that section's current `hash`, so unchosen variants stay grouped with the chosen one.
     pub variant_hashes: HashMap<PathBuf, u32>,
+    /// Every toggle branch, including hidden pieces and dye variants. Empty unless collected.
+    pub wardrobe_draws: Vec<WwmiDrawCall>,
+}
+
+fn wardrobe_user_vars(inis: &[PathBuf]) -> HashSet<String> {
+    let mut vars = HashSet::new();
+    for ini in inis {
+        let Ok(raw) = fs::read(ini) else { continue };
+        let text = String::from_utf8_lossy(&raw);
+        let mut switches = Vec::new();
+        parse_toggles_from_ini_text(&text, &mut switches);
+        for t in switches {
+            vars.insert(t.name.to_ascii_lowercase());
+        }
+        let mut hotkeys = HashMap::new();
+        key_bindings_by_var(&text, &mut hotkeys);
+        vars.extend(hotkeys.into_keys());
+        for line in text.lines() {
+            let s = line.trim();
+            if let Some(caps) = Regex::new(r"(?i)shapekey_value\s*=\s*(\$[A-Za-z0-9_]+)")
+                .ok()
+                .and_then(|re| re.captures(s))
+            {
+                vars.insert(caps[1].to_ascii_lowercase());
+            }
+            if let Some((k, _)) = s.split_once('=') {
+                let name = k.trim().to_ascii_lowercase();
+                if name.starts_with('$') && !is_internal_wwmi_var(&name) {
+                    vars.insert(name);
+                }
+            }
+        }
+    }
+    vars
+}
+
+fn cond_mentions_user_var(expr: &str, user_vars: &HashSet<String>) -> bool {
+    let re = Regex::new(r"\$[A-Za-z0-9_]+").unwrap();
+    let found = re.find_iter(expr).any(|m| {
+        let name = m.as_str().to_ascii_lowercase();
+        user_vars.contains(&name) && !is_internal_wwmi_var(&name)
+    });
+    found
+}
+
+fn and_show_if(parent: &str, child: &str) -> String {
+    match (parent.is_empty(), child.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => child.to_string(),
+        (false, true) => parent.to_string(),
+        (false, false) => format!("({parent}) && ({child})"),
+    }
+}
+
+fn show_if_matches(show_if: &str, env: &HashMap<String, f64>) -> bool {
+    show_if.is_empty() || eval_ini_cond(show_if, env)
+}
+
+fn split_user_if_chain(lines: &[String], start: usize) -> (usize, Vec<(String, Vec<String>)>) {
+    let mut branches = Vec::new();
+    let mut depth = 0i32;
+    let mut cur_cond = String::new();
+    let mut body: Vec<String> = Vec::new();
+    let mut prev_conds: Vec<String> = Vec::new();
+    let mut i = start;
+    while i < lines.len() {
+        let ln = &lines[i];
+        let low = ln.to_ascii_lowercase();
+        if low.starts_with("if ") {
+            if depth == 0 && i == start {
+                cur_cond = ln[3..].trim().to_string();
+                depth = 1;
+                i += 1;
+                continue;
+            }
+            depth += 1;
+            body.push(ln.clone());
+        } else if depth == 1 && (low.starts_with("elif ") || low.starts_with("else if ")) {
+            branches.push((cur_cond.clone(), std::mem::take(&mut body)));
+            prev_conds.push(cur_cond.clone());
+            let expr = if low.starts_with("elif ") { ln[5..].trim() } else { ln[8..].trim() };
+            let negated = prev_conds
+                .iter()
+                .map(|c| format!("!({c})"))
+                .collect::<Vec<_>>()
+                .join(" && ");
+            cur_cond = if negated.is_empty() {
+                expr.to_string()
+            } else {
+                format!("{negated} && ({expr})")
+            };
+        } else if depth == 1 && low == "else" {
+            branches.push((cur_cond.clone(), std::mem::take(&mut body)));
+            prev_conds.push(cur_cond.clone());
+            cur_cond = prev_conds
+                .iter()
+                .map(|c| format!("!({c})"))
+                .collect::<Vec<_>>()
+                .join(" && ");
+        } else if low == "endif" {
+            depth -= 1;
+            if depth == 0 {
+                branches.push((cur_cond, body));
+                return (i + 1, branches);
+            }
+            body.push(ln.clone());
+        } else if depth >= 1 {
+            body.push(ln.clone());
+        }
+        i += 1;
+    }
+    (lines.len(), branches)
 }
 
 pub fn parse_wwmi_mod_folder(
     mod_root: &Path,
     var_overrides: Option<&HashMap<String, f64>>,
+) -> Result<ParsedWwmiMod> {
+    parse_wwmi_mod_folder_ex(mod_root, var_overrides, false)
+}
+
+pub fn parse_wwmi_mod_folder_ex(
+    mod_root: &Path,
+    var_overrides: Option<&HashMap<String, f64>>,
+    collect_all: bool,
 ) -> Result<ParsedWwmiMod> {
     let (active_root, inis) = select_active_mod_root_and_inis(mod_root);
     if inis.is_empty() {
@@ -2806,6 +2944,9 @@ pub fn parse_wwmi_mod_folder(
         textures: BTreeMap<String, IniResource>,
         blend_enabled: bool,
         draw_opacity: Option<f32>,
+        collect_all: bool,
+        user_vars: HashSet<String>,
+        show_if: String,
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2830,7 +2971,9 @@ pub fn parse_wwmi_mod_folder(
         let mut cond_stack: Vec<(bool, bool, bool)> = Vec::new();
         let is_active = |st: &[(bool, bool, bool)]| st.iter().all(|&(pa, cur, _)| pa && cur);
 
-        for ln in lines {
+        let mut i = 0usize;
+        while i < lines.len() {
+            let ln = &lines[i];
             if ln.starts_with(';') {
                 if is_active(&cond_stack) {
                     if let Some(caps) = re_mesh.captures(ln) {
@@ -2839,9 +2982,38 @@ pub fn parse_wwmi_mod_folder(
                         state.mesh_label = caps[1].trim().to_string();
                     }
                 }
+                i += 1;
                 continue;
             }
             let low = ln.to_ascii_lowercase();
+            if state.collect_all
+                && is_active(&cond_stack)
+                && low.starts_with("if ")
+                && cond_mentions_user_var(&ln[3..], &state.user_vars)
+            {
+                let (end, branches) = split_user_if_chain(lines, i);
+                let saved = state.show_if.clone();
+                for (cond, body) in branches {
+                    state.show_if = and_show_if(&saved, &cond);
+                    walk_lines(
+                        &body,
+                        state,
+                        section_map,
+                        resources,
+                        remap_buf_to_id,
+                        vg_merges,
+                        draws,
+                        active_dds,
+                        re_mesh,
+                        re_draw_comment,
+                        re_ref_prefix,
+                        depth + 1,
+                    );
+                }
+                state.show_if = saved;
+                i = end;
+                continue;
+            }
             if low.starts_with("if ") {
                 let pa = is_active(&cond_stack);
                 let res = if pa {
@@ -2850,6 +3022,7 @@ pub fn parse_wwmi_mod_folder(
                     false
                 };
                 cond_stack.push((pa, res, res));
+                i += 1;
                 continue;
             }
             if low.starts_with("elif ") || low.starts_with("else if ") {
@@ -2863,6 +3036,7 @@ pub fn parse_wwmi_mod_folder(
                     let len = cond_stack.len();
                     cond_stack[len - 1] = (pa, res, taken || res);
                 }
+                i += 1;
                 continue;
             }
             if low == "else" {
@@ -2870,17 +3044,21 @@ pub fn parse_wwmi_mod_folder(
                     let len = cond_stack.len();
                     cond_stack[len - 1] = (pa, pa && !taken, true);
                 }
+                i += 1;
                 continue;
             }
             if low == "endif" {
                 cond_stack.pop();
+                i += 1;
                 continue;
             }
 
             if !is_active(&cond_stack) {
+                i += 1;
                 continue;
             }
             let Some((k_raw, v_raw)) = ln.split_once('=') else {
+                i += 1;
                 continue;
             };
             let kl = k_raw.trim().to_ascii_lowercase();
@@ -3074,12 +3252,14 @@ pub fn parse_wwmi_mod_folder(
                                     None
                                 },
                                 textures: state.textures.clone(),
+                                show_if: state.show_if.clone(),
                             });
                             state.mesh_label.clear();
                         }
                     }
                 }
             }
+            i += 1;
         }
     }
 
@@ -3097,6 +3277,9 @@ pub fn parse_wwmi_mod_folder(
         textures: BTreeMap::new(),
         blend_enabled: false,
         draw_opacity: None,
+        collect_all,
+        user_vars: wardrobe_user_vars(&inis),
+        show_if: String::new(),
     };
     for (_, _, lines) in sections_raw.iter().filter(|(_, n, _)| n.eq_ignore_ascii_case("present")) {
         walk_lines(
@@ -3133,6 +3316,9 @@ pub fn parse_wwmi_mod_folder(
                 textures: BTreeMap::new(),
                 blend_enabled: false,
                 draw_opacity: None,
+                collect_all,
+                user_vars: frame.user_vars.clone(),
+                show_if: String::new(),
             };
             walk_lines(
                 lines,
@@ -3185,12 +3371,20 @@ pub fn parse_wwmi_mod_folder(
         bail!("在此 WWMI Mod 的 .ini 內找不到任何有效的 drawindexed 繪製區段");
     }
 
-    let mut unique_draws = Vec::new();
-    let mut seen_ranges: HashSet<(usize, usize, usize)> = HashSet::new();
+    let wardrobe_draws = if collect_all { draws.clone() } else { Vec::new() };
+    let mut unique_draws: Vec<WwmiDrawCall> = Vec::new();
+    let mut seen_ranges: HashMap<(usize, usize, usize), usize> = HashMap::new();
     for d in draws {
-        if seen_ranges.insert((d.first_index, d.index_count, d.base_vertex)) {
-            unique_draws.push(d);
+        let key = (d.first_index, d.index_count, d.base_vertex);
+        if let Some(&idx) = seen_ranges.get(&key) {
+            if collect_all && show_if_matches(&d.show_if, &constants) && !show_if_matches(&unique_draws[idx].show_if, &constants)
+            {
+                unique_draws[idx] = d;
+            }
+            continue;
         }
+        seen_ranges.insert(key, unique_draws.len());
+        unique_draws.push(d);
     }
 
     let mut all_dds = Vec::new();
@@ -3232,6 +3426,7 @@ pub fn parse_wwmi_mod_folder(
         active_dds,
         hash_files,
         variant_hashes,
+        wardrobe_draws,
     })
 }
 
@@ -4189,7 +4384,7 @@ pub fn import_wwmi_mod(
         .unwrap_or("yangyang");
 
     progress(&format!("解析 WWMI 外觀設定與網格緩衝區：{mod_label}…"));
-    let mut parsed = parse_wwmi_mod_folder(&mod_root, var_overrides)?;
+    let mut parsed = parse_wwmi_mod_folder_ex(&mod_root, var_overrides, wardrobe_collect_all())?;
     for first in parsed
         .draws
         .iter_mut()
@@ -4689,7 +4884,7 @@ pub fn import_wwmi_mod(
     let mut sections_meta = Vec::new();
     let mut vertex_offset = 0u32;
     let mut index_offset = 0usize;
-
+    let mut wardrobe_vmap: Vec<(u32, u32)> = Vec::new();
 
     for (di, d) in parsed.draws.iter().enumerate() {
         let (fidx, icnt, bvert) = (d.first_index, d.index_count, d.base_vertex);
@@ -4722,6 +4917,9 @@ pub fn import_wwmi_mod(
         };
         let mut pos_cm = Vec::with_capacity(nv);
         for v in v_min..=v_max {
+            if wardrobe_collect_all() {
+                wardrobe_vmap.push((v as u32, vertex_offset + (v - v_min) as u32));
+            }
             let p = [
                 positions[v][0] * scale,
                 positions[v][1] * scale,
@@ -5399,6 +5597,11 @@ pub fn import_wwmi_mod(
             ue4_bone_map: Vec::new(),
             local_to_skeleton: local_to_skel,
             textures: role_dds,
+            show_if: d.show_if.clone(),
+            dyes: Vec::new(),
+            wwmi_first_index: Some(d.first_index),
+            wwmi_index_count: Some(d.index_count),
+            wwmi_base_vertex: Some(d.base_vertex),
         });
         vertex_offset += nv as u32;
         index_offset += icnt;
@@ -5541,17 +5744,51 @@ pub fn import_wwmi_mod(
         }
     }
 
-    let _ = write_wwmi_import_meta(
-        skeleton_dir,
-        &WwmiImportMeta {
-            char_id: char_id.clone(),
-            source: mod_source.to_string_lossy().into_owned(),
-            vars: var_overrides.cloned().unwrap_or_default(),
-            base_character: Some(base_char_id.clone()),
-            host: Some(host_id.to_string()),
-            name: Some(display_name.clone()),
-        },
-    );
+    if wardrobe_collect_all() {
+        let mesh_dir = skeleton_dir.join("meshes").join(&char_id);
+        let _ = fs::write(
+            mesh_dir.join("wwmi_vmap.json"),
+            serde_json::to_vec(&wardrobe_vmap).unwrap_or_default(),
+        );
+        let _ = fs::write(
+            mesh_dir.join("wwmi_wardrobe_draws.json"),
+            serde_json::to_vec(&parsed.wardrobe_draws.iter().map(|d| {
+                serde_json::json!({
+                    "first_index": d.first_index,
+                    "index_count": d.index_count,
+                    "base_vertex": d.base_vertex,
+                    "show_if": d.show_if,
+                    "textures": d.textures.iter().map(|(k, r)| (k.clone(), r.abs_path.to_string_lossy().into_owned())).collect::<BTreeMap<_, _>>(),
+                })
+            }).collect::<Vec<_>>()).unwrap_or_default(),
+        );
+    }
+
+    if !wardrobe_collect_all() {
+        let _ = write_wwmi_import_meta(
+            skeleton_dir,
+            &WwmiImportMeta {
+                char_id: char_id.clone(),
+                source: mod_source.to_string_lossy().into_owned(),
+                vars: var_overrides.cloned().unwrap_or_default(),
+                base_character: Some(base_char_id.clone()),
+                host: Some(host_id.to_string()),
+                name: Some(display_name.clone()),
+            },
+        );
+        if let Err(e) = crate::wwmi_wardrobe::write_wardrobe_sidecar(
+            mod_source,
+            Some(&base_char_id),
+            &char_id,
+            Some(host_id),
+            skeleton_dir,
+            var_overrides,
+            pak,
+            progress,
+        ) {
+            crate::diag::warn("WWMI_WARDROBE", &format!("wardrobe sidecar skipped: {e:#}"));
+        }
+    }
 
     Ok(summary)
 }
@@ -7026,6 +7263,16 @@ filename = Meshes/Index.buf
         assert_eq!(opts.options[2].hotkey, "Alt+1");
 
         // When importing with `$shoetoggle = 1`, Component3 must draw `barefeet`!
+        let all = parse_wwmi_mod_folder_ex(&tmp, None, true).unwrap();
+        let labels: Vec<&str> = all.wardrobe_draws.iter().map(|d| d.mesh_label.as_str()).collect();
+        assert!(labels.iter().any(|l| l.contains("shoes")), "{labels:?}");
+        assert!(labels.iter().any(|l| l.contains("barefeet")), "{labels:?}");
+        assert!(
+            all.wardrobe_draws.iter().any(|d| d.show_if.contains("shoetoggle") || d.show_if.contains("barefeet") || d.show_if.contains("shoesL")),
+            "{:?}",
+            all.wardrobe_draws.iter().map(|d| &d.show_if).collect::<Vec<_>>()
+        );
+
         let ov = HashMap::from([("$shoetoggle".to_string(), 1.0)]);
         let parsed = parse_wwmi_mod_folder(&tmp, Some(&ov)).unwrap();
         let drawn_labels: Vec<&str> = parsed.draws.iter().map(|d| d.mesh_label.as_str()).collect();

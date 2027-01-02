@@ -2054,6 +2054,11 @@ pub fn import_fmodel_glb(
             ue4_bone_map: Vec::new(),
             local_to_skeleton: local_to_skel,
             textures: role_dds,
+            show_if: String::new(),
+            dyes: Vec::new(),
+            wwmi_first_index: None,
+            wwmi_index_count: None,
+            wwmi_base_vertex: None,
         });
         vertex_offset += vcount as u32;
         index_offset += icount;
@@ -2139,6 +2144,11 @@ mod native_shading_alpha_tests {
             ue4_bone_map: Vec::new(),
             local_to_skeleton: BTreeMap::new(),
             textures: HashMap::from([("diffuse".into(), "body.dds".into())]),
+            show_if: String::new(),
+            dyes: Vec::new(),
+            wwmi_first_index: None,
+            wwmi_index_count: None,
+            wwmi_base_vertex: None,
         };
         let mut authored = inferred.clone();
         authored.opacity_from_blend = true;

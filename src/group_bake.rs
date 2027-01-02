@@ -907,6 +907,19 @@ vb6 = null
                         texture_res(dds_name, role, &mut decl)?
                     };
                     block.push(format!("    ps-t[FilterG_H{hs}_T{ti}] = ref {res}"));
+                    for dye in p.dyes.iter().filter(|d| d.role == *role || (d.role == "diffuse" && *role == "diffuse")) {
+                        let dye_name = format!("P{n}_{}", dye.file);
+                        if mesh_dir.join("Textures").join(&dye.file).is_file() {
+                            let dye_res = texture_res(&dye.file, role, &mut decl)?;
+                            let _ = dye_name;
+                            block.push(format!("    if {}", dye.cond));
+                            block.push(format!("        ps-t[FilterG_H{hs}_T{ti}] = ref {dye_res}"));
+                            block.push("    endif".to_string());
+                        }
+                    }
+                }
+                if !p.show_if.is_empty() {
+                    block.push(format!("    if {}", p.show_if));
                 }
                 block.push(format!("    $override_count = {}", layouts[&pid].len()));
                 block.push(format!(
@@ -933,6 +946,9 @@ vb6 = null
                 }
                 block.push("    run = CommandList_RestoreBodyCBs".to_string());
                 block.push("    $pose_actor = 0".to_string());
+                if !p.show_if.is_empty() {
+                    block.push("    endif".to_string());
+                }
             }
 
             let liq_partner_n = attached_partner.unwrap_or(1);

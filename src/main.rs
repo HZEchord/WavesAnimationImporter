@@ -29,6 +29,7 @@ mod vmd;
 mod wwmi_base;
 mod wwmi_loader;
 mod wwmi_mod_import;
+mod wwmi_wardrobe;
 
 use anyhow::{anyhow, bail, Context, Result};
 use group_bake::{PartnerMode, PartnerSpec};
@@ -1676,6 +1677,7 @@ mod tests {
             ("BodyPoseOverride.hlsl\0", embedded::body_pose_hlsl().unwrap()),
             ("FaceMorphOverride.hlsl\0", embedded::face_morph_hlsl().unwrap()),
             ("LiquidOverride.hlsl\0", embedded::liquid_hlsl().unwrap()),
+            ("WardrobeShapeOverride.hlsl\0", embedded::wardrobe_shape_hlsl().unwrap()),
         ] {
             let mut code: *mut c_void = std::ptr::null_mut();
             let mut err: *mut c_void = std::ptr::null_mut();

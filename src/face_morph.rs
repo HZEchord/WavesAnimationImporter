@@ -1291,6 +1291,11 @@ mod tests {
                 ("2".to_string(), rth_i),
             ]),
             textures: std::collections::HashMap::new(),
+            show_if: String::new(),
+            dyes: Vec::new(),
+            wwmi_first_index: None,
+            wwmi_index_count: None,
+            wwmi_base_vertex: None,
         }];
 
         let tmp = std::env::temp_dir().join(format!("wai_vulva_morph_{}", std::process::id()));

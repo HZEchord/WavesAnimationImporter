@@ -50,6 +50,26 @@ pub struct SectionDef {
     pub local_to_skeleton: BTreeMap<String, usize>,
     #[serde(default)]
     pub textures: HashMap<String, String>,
+    /// Runtime 3DMigoto condition that must be true before this piece is drawn.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub show_if: String,
+    /// Texture swaps driven by wardrobe vars, applied after the default bind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dyes: Vec<SectionDye>,
+    /// Original WWMI draw range, used to match wardrobe metadata after packing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wwmi_first_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wwmi_index_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wwmi_base_vertex: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct SectionDye {
+    pub cond: String,
+    pub role: String,
+    pub file: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1041,6 +1061,11 @@ mod tests {
             ue4_bone_map: Vec::new(),
             local_to_skeleton: BTreeMap::new(),
             textures: HashMap::new(),
+            show_if: String::new(),
+            dyes: Vec::new(),
+            wwmi_first_index: None,
+            wwmi_index_count: None,
+            wwmi_base_vertex: None,
         }];
 
         let tmp = std::env::temp_dir().join(format!("wai_calf_align_{}", std::process::id()));
