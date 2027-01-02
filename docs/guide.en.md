@@ -6,7 +6,7 @@
 > If something is unstable or does not look right, it is most likely an area we are still improving. Thank you for bearing with us.
 > Reports with a diagnostic log are welcome. Fixes may take some time, and we appreciate your patience and support.
 
-Current version: 1.3.2. Version history: [updateInfo.md](updateInfo.md).
+Current version: 1.3.3. Version history: [updateInfo.md](updateInfo.md).
 
 By the end of this guide, another Wuthering Waves character will be standing in front of your Rover and performing a motion, on your own screen.
 

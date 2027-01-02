@@ -1,6 +1,6 @@
 # 鳴潮動畫匯入器：交接文件
 
-更新日期：2026-12-31。目前工作樹版本：**1.3.2**。版本時間軸見 [updateInfo.md](updateInfo.md)。這份文件寫給接手的 AI 或開發者，讀完應能直接繼續工作。
+更新日期：2027-01-02。目前工作樹版本：**1.3.3**。版本時間軸見 [updateInfo.md](updateInfo.md)。這份文件寫給接手的 AI 或開發者，讀完應能直接繼續工作。
 
 使用者操作見 [README.md](../README.md) 與 [新手教學.md](新手教學.md)。排錯見 [AI排錯與架構指南.md](AI排錯與架構指南.md)。
 
@@ -38,7 +38,7 @@
 |---|---|
 | 專案根目錄 | `D:\Dev\WavesAnimationImporter` |
 | Rust 工具鏈 | `stable-x86_64-pc-windows-msvc`（`.cargo/config.toml` 設定 `+crt-static`） |
-| 版本號 | `Cargo.toml`、`module.json`、`ui/index.html` 目前都是 `1.3.2` |
+| 版本號 | `Cargo.toml`、`module.json`、`ui/index.html` 目前都是 `1.3.3` |
 | 內嵌資源 | `build.rs` 於編譯期 gzip 壓縮 UI、HLSL、宿主與金鑰等 |
 | 使用者資料 | `userdata/`、`motions/`。發布包升級時保留 |
 

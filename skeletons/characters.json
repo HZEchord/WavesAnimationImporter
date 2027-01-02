@@ -38,7 +38,7 @@
   },
   {
    "id": "katixiya",
-   "name": "卡提希亞",
+   "name": "卡提希婭",
    "bone_map": "katixiya_bone_map.json",
    "mod_name": "WuWaBodyAnim_katixiya",
    "custom_mesh": true,
@@ -126,7 +126,7 @@
   },
   {
    "id": "lucy",
-   "name": "Lucy",
+   "name": "露西",
    "bone_map": "lucy_bone_map.json",
    "mod_name": "WuWaBodyAnim_lucy",
    "custom_mesh": true,
@@ -142,7 +142,7 @@
   },
   {
    "id": "maxiaofang",
-   "name": "Maxiaofang",
+   "name": "熾霞",
    "bone_map": "maxiaofang_bone_map.json",
    "mod_name": "WuWaBodyAnim_maxiaofang",
    "custom_mesh": true,
@@ -150,7 +150,7 @@
   },
   {
    "id": "micai",
-   "name": "Micai",
+   "name": "丹瑾",
    "bone_map": "micai_bone_map.json",
    "mod_name": "WuWaBodyAnim_micai",
    "custom_mesh": true,
@@ -206,7 +206,7 @@
   },
   {
    "id": "suisui",
-   "name": "Suisui",
+   "name": "穗穗",
    "bone_map": "suisui_bone_map.json",
    "mod_name": "WuWaBodyAnim_suisui",
    "custom_mesh": true,
@@ -214,7 +214,7 @@
   },
   {
    "id": "taohua",
-   "name": "Taohua",
+   "name": "桃祈",
    "bone_map": "taohua_bone_map.json",
    "mod_name": "WuWaBodyAnim_taohua",
    "custom_mesh": true,
@@ -230,7 +230,7 @@
   },
   {
    "id": "xuanling",
-   "name": "Xuanling",
+   "name": "秧秧·玄翎",
    "bone_map": "xuanling_bone_map.json",
    "mod_name": "WuWaBodyAnim_xuanling",
    "custom_mesh": true,
@@ -238,7 +238,7 @@
   },
   {
    "id": "yangyangwumao",
-   "name": "Yangyangwumao",
+   "name": "秧秧（無帽）",
    "bone_map": "yangyangwumao_bone_map.json",
    "mod_name": "WuWaBodyAnim_yangyangwumao",
    "custom_mesh": true,
@@ -278,7 +278,7 @@
   },
   {
    "id": "daniya",
-   "name": "Daniya",
+   "name": "達妮婭",
    "bone_map": "daniya_bone_map.json",
    "mod_name": "WuWaBodyAnim_daniya",
    "custom_mesh": true,
@@ -302,7 +302,7 @@
   },
   {
    "id": "kamola",
-   "name": "Kamola",
+   "name": "珂萊塔",
    "bone_map": "kamola_bone_map.json",
    "mod_name": "WuWaBodyAnim_kamola",
    "custom_mesh": true,
@@ -310,7 +310,7 @@
   },
   {
    "id": "kamola_skin2",
-   "name": "Kamola（外觀 2）",
+   "name": "珂萊塔（外觀 2）",
    "bone_map": "kamola_skin2_bone_map.json",
    "mod_name": "WuWaBodyAnim_kamola_skin2",
    "custom_mesh": true,
@@ -318,7 +318,7 @@
   },
   {
    "id": "mone",
-   "name": "Mone",
+   "name": "莫寧",
    "bone_map": "mone_bone_map.json",
    "mod_name": "WuWaBodyAnim_mone",
    "custom_mesh": true,
@@ -326,7 +326,7 @@
   },
   {
    "id": "mone_skin2",
-   "name": "Mone（外觀 2）",
+   "name": "莫寧（外觀 2）",
    "bone_map": "mone_skin2_bone_map.json",
    "mod_name": "WuWaBodyAnim_mone_skin2",
    "custom_mesh": true,
@@ -334,7 +334,7 @@
   },
   {
    "id": "rebecca",
-   "name": "Rebecca",
+   "name": "蕾貝卡",
    "bone_map": "rebecca_bone_map.json",
    "mod_name": "WuWaBodyAnim_rebecca",
    "custom_mesh": true,
@@ -342,7 +342,7 @@
   },
   {
    "id": "xigelika",
-   "name": "Xigelika",
+   "name": "西格莉卡",
    "bone_map": "xigelika_bone_map.json",
    "mod_name": "WuWaBodyAnim_xigelika",
    "custom_mesh": true,
@@ -358,7 +358,7 @@
   },
   {
    "id": "jueyuan",
-   "name": "Jueyuan",
+   "name": "維里奈",
    "bone_map": "jueyuan_bone_map.json",
    "mod_name": "WuWaBodyAnim_jueyuan",
    "custom_mesh": true,
@@ -374,7 +374,7 @@
   },
   {
    "id": "suoming",
-   "name": "Suoming",
+   "name": "鎖暝",
    "bone_map": "suoming_bone_map.json",
    "mod_name": "WuWaBodyAnim_suoming",
    "custom_mesh": true,
@@ -382,7 +382,7 @@
   },
   {
    "id": "youhu",
-   "name": "Youhu",
+   "name": "釉瑚",
    "bone_map": "youhu_bone_map.json",
    "mod_name": "WuWaBodyAnim_youhu",
    "custom_mesh": true,
@@ -390,7 +390,7 @@
   },
   {
    "id": "anna",
-   "name": "Anna",
+   "name": "安娜",
    "bone_map": "anna_bone_map.json",
    "mod_name": "WuWaBodyAnim_anna",
    "custom_mesh": true,
@@ -398,7 +398,7 @@
   },
   {
    "id": "aogusita",
-   "name": "Aogusita",
+   "name": "奧古斯塔",
    "bone_map": "aogusita_bone_map.json",
    "mod_name": "WuWaBodyAnim_aogusita",
    "custom_mesh": true,
@@ -406,7 +406,7 @@
   },
   {
    "id": "bailian",
-   "name": "Bailian",
+   "name": "白芷",
    "bone_map": "bailian_bone_map.json",
    "mod_name": "WuWaBodyAnim_bailian",
    "custom_mesh": true,
@@ -422,7 +422,7 @@
   },
   {
    "id": "calbrena",
-   "name": "Calbrena",
+   "name": "嘉貝莉娜",
    "bone_map": "calbrena_bone_map.json",
    "mod_name": "WuWaBodyAnim_calbrena",
    "custom_mesh": true,
@@ -430,7 +430,7 @@
   },
   {
    "id": "kanteleila",
-   "name": "Kanteleila",
+   "name": "坎特蕾拉",
    "bone_map": "kanteleila_bone_map.json",
    "mod_name": "WuWaBodyAnim_kanteleila",
    "custom_mesh": true,
@@ -438,7 +438,7 @@
   },
   {
    "id": "luosela",
-   "name": "Luosela",
+   "name": "洛瑟菈",
    "bone_map": "luosela_bone_map.json",
    "mod_name": "WuWaBodyAnim_luosela",
    "custom_mesh": true,
@@ -446,7 +446,7 @@
   },
   {
    "id": "qingxiao",
-   "name": "Qingxiao",
+   "name": "清宵",
    "bone_map": "qingxiao_bone_map.json",
    "mod_name": "WuWaBodyAnim_qingxiao",
    "custom_mesh": true,
@@ -454,7 +454,7 @@
   },
   {
    "id": "taidaonv",
-   "name": "Taidaonv",
+   "name": "緋雪",
    "bone_map": "taidaonv_bone_map.json",
    "mod_name": "WuWaBodyAnim_taidaonv",
    "custom_mesh": true,
@@ -462,7 +462,7 @@
   },
   {
    "id": "taidaonv_skin2",
-   "name": "Taidaonv（外觀 2）",
+   "name": "緋雪（外觀 2）",
    "bone_map": "taidaonv_skin2_bone_map.json",
    "mod_name": "WuWaBodyAnim_taidaonv_skin2",
    "custom_mesh": true,
@@ -470,7 +470,7 @@
   },
   {
    "id": "xin",
-   "name": "Xin",
+   "name": "心",
    "bone_map": "xin_bone_map.json",
    "mod_name": "WuWaBodyAnim_xin",
    "custom_mesh": true,
@@ -502,7 +502,7 @@
   },
   {
    "id": "fuludelisi",
-   "name": "Fuludelisi",
+   "name": "芙露德莉斯",
    "bone_map": "fuludelisi_bone_map.json",
    "mod_name": "WuWaBodyAnim_fuludelisi",
    "custom_mesh": true,
@@ -510,7 +510,7 @@
   },
   {
    "id": "aimisigd",
-   "name": "Aimisigd",
+   "name": "愛彌斯（機兵）",
    "bone_map": "aimisigd_bone_map.json",
    "mod_name": "WuWaBodyAnim_aimisigd",
    "custom_mesh": true,

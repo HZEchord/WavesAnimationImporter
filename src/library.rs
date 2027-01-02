@@ -5,8 +5,8 @@ use crate::deps::{app_root_dir, find_game, game_root_of};
 use crate::face_morph::{inspect_character_active_morphs, shared_emotion_presets};
 use crate::fbx::load_fbx_motions;
 use crate::fmodel_char::{
-    import_fmodel_glb, switch_character_host, BundleSummary, CharacterEntry, CharactersFile,
-    PART_KINDS,
+    import_fmodel_glb, official_character_name, switch_character_host, BundleSummary, CharacterEntry,
+    CharactersFile, PART_KINDS,
 };
 use crate::gltf_anim::load_gltf_motions;
 use crate::group_bake::{
@@ -557,6 +557,13 @@ pub fn load_characters(
         };
         for mut c in parsed.characters {
             c.skeleton_dir = sdir.to_string_lossy().into_owned();
+            // Pak imports keep the mesh-stem id. Refresh the label so a corrected
+            // official name shows up without asking the player to import again.
+            if c.source_kind.as_deref() != Some("wwmi_mod") {
+                if let Some(name) = official_character_name(&c.id) {
+                    c.name = name;
+                }
+            }
             if !by_id.contains_key(&c.id) {
                 order.push(c.id.clone());
             }

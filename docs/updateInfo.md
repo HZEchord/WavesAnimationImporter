@@ -1,6 +1,11 @@
 # 版本更新紀錄
 
-這份檔案是 WavesAnimationImporter 的版本時間軸。目前工作樹版本是 **1.3.2**。操作說明見 [README.md](../README.md)、[新手教學.md](新手教學.md)、[guide.en.md](guide.en.md)、[guide.ja.md](guide.ja.md)；開發交接見 [HANDOFF.md](HANDOFF.md)。
+這份檔案是 WavesAnimationImporter 的版本時間軸。目前工作樹版本是 **1.3.3**。操作說明見 [README.md](../README.md)、[新手教學.md](新手教學.md)、[guide.en.md](guide.en.md)、[guide.ja.md](guide.ja.md)；開發交接見 [HANDOFF.md](HANDOFF.md)。
+
+## 1.3.3（2027-01-02）
+
+- **直讀角色改用官方名稱**（`src/fmodel_char.rs`、`src/pak_reader.rs`、`src/library.rs`、`src/wwmi_mod_import.rs`、`ui/index.html`、`ui/i18n.js`）：遊戲模型檔名常常不是角色本名。先前 `Taidaonv` 被標成丹瑾，丹瑾自己的模型 `Micai`、莫特斐的模型 `Baer` 則只顯示拼音，所以在「從遊戲直讀角色」搜尋緋雪會找不到。卡提希婭先前寫成卡提希亞；心、鎖暝沒有對到官方名稱。現在依遊戲用戶端 4.0 文本與造型表，把模型代號對到官方繁中名稱；已匯入、仍用舊標籤的官方角色，重新開啟後也會改過來。搜尋同時接受繁體、簡體、英文與日文名稱。需要重新開啟啟動器；已經匯入的模型不用重讀。
+- **實測**：以單元測試核對模型代號與官方名稱。這台環境沒有《鳴潮》遊戲檔，沒有重跑直讀清單。
 
 ## 1.3.2（2026-12-31）
 

@@ -759,8 +759,8 @@ const CN_TERMS = [
   ['智慧', '智能'], ['相容', '兼容'], ['權限', '权限'], ['模組', '模组'], ['循環', '循环'], ['摺疊', '折叠'], ['位址', '地址'], ['裡', '里'],
   ['導入', '导入'], ['聲線', '声线'], ['陰莖', '阴茎'], ['噴發', '喷发'], ['肌膚', '肌肤'], ['後髮', '后发']
 ];
-const CN_FROM = '並亞來係個側偵備傳僅儲內冊刪動勢匯區參員啟單嘗圍圖執報場塊壓夾奧嬌實寧寫專尋對屬帳幀庫張強彌徑從復悅愛態慍憤憶應懸戲捨掃掛換摟擁擇擊擴擷擺攜攬敗數斷時暫會桿條棄構樂標機檔檢檻欄權歸氣決沒淪淵測湊準溫滾瀏為無熾燈牽狀獨現環產畫當疊發盤確碼稱積筆節範篩紀約納紗組結絕給統綁經綠維網緒線緩縮繪羅義聲腳膠臉與舊華萊著蓋蘆蘭號螢衝裝裡製襬見視覽觀觸訂計訊記訝設許診註評試該誌認誤說調請諾證議讀變讓貝貼資質贊軌軟軸載輕輪輸轉這連進遊過遠選還邊鈕錄錯鍵鎖鏡鑒鑰長門閉開間關陽階隨隱雙雜離電靈頁頂順須預頭類顯駐驅驗驚體髮鬆鳴點';
-const CN_TO = '并亚来系个侧侦备传仅储内册删动势汇区参员启单尝围图执报场块压夹奥娇实宁写专寻对属帐帧库张强弥径从复悦爱态愠愤忆应悬戏舍扫挂换搂拥择击扩撷摆携揽败数断时暂会杆条弃构乐标机档检槛栏权归气决没沦渊测凑准温滚浏为无炽灯牵状独现环产画当叠发盘确码称积笔节范筛纪约纳纱组结绝给统绑经绿维网绪线缓缩绘罗义声脚胶脸与旧华莱着盖芦兰号萤冲装里制摆见视览观触订计讯记讶设许诊注评试该志认误说调请诺证议读变让贝贴资质赞轨软轴载轻轮输转这连进游过远选还边钮录错键锁镜鉴钥长门闭开间关阳阶随隐双杂离电灵页顶顺须预头类显驻驱验惊体发松鸣点';
+const CN_FROM = '並亞來係個側偵備傳僅儲內冊刪動勢匯區參員啟單嘗圍圖執報場塊壓夾奧嬌實寧寫專尋對屬帳幀庫張強彌徑從復悅愛態慍憤憶應懸戲捨掃掛換摟擁擇擊擴擷擺攜攬敗數斷時暫會桿條棄構樂標機檔檢檻欄權歸氣決沒淪淵測湊準溫滾瀏為無熾燈牽狀獨現環產畫當疊發盤確碼稱積筆節範篩紀約納紗組結絕給統綁經綠維網緒線緩縮繪羅義聲腳膠臉與舊華萊著蓋蘆蘭號螢衝裝裡製襬見視覽觀觸訂計訊記訝設許診註評試該誌認誤說調請諾證議讀變讓貝貼資質贊軌軟軸載輕輪輸轉這連進遊過遠選還邊鈕錄錯鍵鎖鏡鑒鑰長門閉開間關陽階隨隱雙雜離電靈頁頂順須預頭類顯駐驅驗驚體髮鬆鳴點緋陸爾達婭';
+const CN_TO = '并亚来系个侧侦备传仅储内册删动势汇区参员启单尝围图执报场块压夹奥娇实宁写专寻对属帐帧库张强弥径从复悦爱态愠愤忆应悬戏舍扫挂换搂拥择击扩撷摆携揽败数断时暂会杆条弃构乐标机档检槛栏权归气决没沦渊测凑准温滚浏为无炽灯牵状独现环产画当叠发盘确码称积笔节范筛纪约纳纱组结绝给统绑经绿维网绪线缓缩绘罗义声脚胶脸与旧华莱着盖芦兰号萤冲装里制摆见视览观触订计讯记讶设许诊注评试该志认误说调请诺证议读变让贝贴资质赞轨软轴载轻轮输转这连进游过远选还边钮录错键锁镜鉴钥长门闭开间关阳阶随隐双杂离电灵页顶顺须预头类显驻驱验惊体发松鸣点绯陆尔达娅';
 const CN_CHARS = Object.fromEntries([...CN_FROM].map((c, i) => [c, CN_TO[i]]));
 function toSimplified(s) {
   let out = s;
@@ -864,6 +864,31 @@ function tr(text) {
     TR_CACHE.set(s, out);
   }
   return out;
+}
+
+/// Official Traditional, Simplified, English, and Japanese names for a character label.
+function officialNameAliases(name) {
+  const raw = String(name ?? '');
+  const base = raw.split('（')[0];
+  const out = [raw, toSimplified(raw)];
+  for (const table of I18N_TABLES) {
+    for (const line of table.split('\n')) {
+      const row = line.split('\u00a6');
+      if (row.length !== 3) continue;
+      if (row[0] === raw || row[0] === base) {
+        out.push(row[0], toSimplified(row[0]), row[1], row[2]);
+      }
+    }
+  }
+  return out;
+}
+
+/// Match a typed query against a character label in Traditional, Simplified, English, or Japanese.
+function nameMatchesQuery(label, query) {
+  const q = toSimplified(String(query ?? '').trim()).toLowerCase();
+  if (!q) return true;
+  const raw = String(label ?? '');
+  return [raw, tr(raw), toSimplified(raw), ...officialNameAliases(raw)].some(x => String(x).toLowerCase().includes(q) || toSimplified(String(x)).toLowerCase().includes(q));
 }
 
 // ---------- Screen ----------

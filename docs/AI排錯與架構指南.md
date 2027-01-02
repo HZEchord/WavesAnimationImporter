@@ -1,6 +1,6 @@
-# WavesAnimationImporter (WAI v1.3.2) AI 輔助排錯與架構指南
+# WavesAnimationImporter (WAI v1.3.3) AI 輔助排錯與架構指南
 
-版本時間軸見 [updateInfo.md](updateInfo.md)。目前工作樹版本是 1.3.2。
+版本時間軸見 [updateInfo.md](updateInfo.md)。目前工作樹版本是 1.3.3。
 
 > **給使用者的話**：遇到問題時，請在 WAI 啟動器點擊頂部「診斷 Log」、底部狀態列或「系統」頁裡的匯出診斷 Log（會產生已自動遮罩個人帳號名稱的 `.log` 診斷報告），然後**連同本檔案（`AI排錯與架構指南.md`）與匯出的診斷報告**一起丟給任何你慣用的 AI 助手（ChatGPT / Claude / Gemini 等），即可快速精準定位原因。
 
@@ -9,7 +9,7 @@
 ## 一、給使用者的一鍵複製提問範本
 
 ```text
-我使用《鳴潮》動作工具 WavesAnimationImporter (v1.3.2) 時遇到問題。
+我使用《鳴潮》動作工具 WavesAnimationImporter (v1.3.3) 時遇到問題。
 隨附檔案為官方隨附的「AI排錯與架構指南.md」以及從啟動器匯出的診斷報告「.log」。
 請先閱讀指南中的安全邊界、設定與三大日誌區塊判讀方式，再結合報告幫我判斷原因與解決步驟：
 
