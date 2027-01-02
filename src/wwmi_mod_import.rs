@@ -1286,217 +1286,6 @@ fn present_clock_vars_from_ini(text: &str) -> HashSet<String> {
     out
 }
 
-fn clock_vars_from_sections(sections_raw: &[(PathBuf, String, Vec<String>)]) -> HashSet<String> {
-    let mut text = String::new();
-    for (_, name, lines) in sections_raw {
-        if name.eq_ignore_ascii_case("present") {
-            text.push_str("[Present]\n");
-            for ln in lines {
-                text.push_str(ln);
-                text.push('\n');
-            }
-        }
-    }
-    present_clock_vars_from_ini(&text)
-}
-
-fn condition_mentions_clock(expr: &str, clock_vars: &HashSet<String>) -> bool {
-    let low = expr.to_ascii_lowercase();
-    clock_vars.iter().any(|v| low.contains(v))
-}
-
-/// `drawindexed` calls written in one override, including branches the current switches skip
-/// and command lists those branches run.
-fn scan_section_draw_calls(
-    section_name: &str,
-    lines: &[String],
-    re_draw_comment: &Regex,
-    clock_vars: &HashSet<String>,
-    section_map: &HashMap<String, Vec<String>>,
-    visiting: &mut HashSet<String>,
-    parent_clock: bool,
-    depth: usize,
-) -> Vec<(WwmiDrawCall, bool)> {
-    let mut match_first_index = -1i64;
-    let mut mesh_label = String::new();
-    let mut cond_clock: Vec<bool> = Vec::new();
-    let mut out = Vec::new();
-    if depth > 16 {
-        return out;
-    }
-    for ln in lines {
-        let low = ln.to_ascii_lowercase();
-        if ln.starts_with(';') {
-            if let Some(caps) = re_draw_comment.captures(ln) {
-                mesh_label = caps[1].trim().to_string();
-            }
-            continue;
-        }
-        if low.starts_with("if ") {
-            cond_clock.push(condition_mentions_clock(&ln[3..], clock_vars));
-            continue;
-        }
-        if low.starts_with("elif ") || low.starts_with("else if ") {
-            let expr = if low.starts_with("elif ") { &ln[5..] } else { &ln[8..] };
-            if let Some(last) = cond_clock.last_mut() {
-                *last = condition_mentions_clock(expr, clock_vars);
-            }
-            continue;
-        }
-        if low == "else" {
-            if let Some(last) = cond_clock.last_mut() {
-                *last = false;
-            }
-            continue;
-        }
-        if low == "endif" {
-            cond_clock.pop();
-            continue;
-        }
-        let Some((k, v)) = ln.split_once('=') else {
-            continue;
-        };
-        let kl = k.trim().to_ascii_lowercase();
-        if kl == "match_first_index" {
-            if let Ok(mfi) = v.trim().parse::<i64>() {
-                match_first_index = mfi;
-            }
-            continue;
-        }
-        if kl == "run" {
-            let target = v.trim().to_ascii_lowercase();
-            if visiting.insert(target.clone()) {
-                if let Some(sub_lines) = section_map.get(&target) {
-                    out.extend(scan_section_draw_calls(
-                        section_name,
-                        sub_lines,
-                        re_draw_comment,
-                        clock_vars,
-                        section_map,
-                        visiting,
-                        parent_clock || cond_clock.iter().any(|&c| c),
-                        depth + 1,
-                    ));
-                }
-                visiting.remove(&target);
-            }
-            continue;
-        }
-        if kl != "drawindexed" {
-            continue;
-        }
-        let parts: Vec<&str> = v.split(',').map(|p| p.trim()).collect();
-        if parts.len() < 3 {
-            continue;
-        }
-        let (Ok(index_count), Ok(first_index), Ok(base_vertex)) = (
-            parts[0].parse::<usize>(),
-            parts[1].parse::<usize>(),
-            parts[2].parse::<usize>(),
-        ) else {
-            continue;
-        };
-        if index_count == 0 {
-            continue;
-        }
-        out.push((
-            WwmiDrawCall {
-                index_count,
-                first_index,
-                base_vertex,
-                match_first_index,
-                mesh_label: if mesh_label.is_empty() {
-                    section_name.to_string()
-                } else {
-                    mesh_label.clone()
-                },
-                section_name: section_name.to_string(),
-                blend_remap_id: None,
-                custom_mesh_scale: 1.0,
-                opacity: None,
-                textures: BTreeMap::new(),
-            },
-            parent_clock || cond_clock.iter().any(|&c| c),
-        ));
-        mesh_label.clear();
-    }
-    out
-}
-
-/// Vertex-animation mods often draw a 3-index placeholder while `$animation` is 0, then the
-/// real mesh on later frames. If a part only kept those placeholders, take its first real draw.
-fn restore_placeholder_component_draws(
-    sections_raw: &[(PathBuf, String, Vec<String>)],
-    draws: &mut Vec<WwmiDrawCall>,
-    re_draw_comment: &Regex,
-) {
-    let mut active: HashMap<String, Vec<usize>> = HashMap::new();
-    for (i, d) in draws.iter().enumerate() {
-        active
-            .entry(d.section_name.to_ascii_lowercase())
-            .or_default()
-            .push(i);
-    }
-    let clock_vars = clock_vars_from_sections(sections_raw);
-    if clock_vars.is_empty() {
-        return;
-    }
-    let mut section_map: HashMap<String, Vec<String>> = HashMap::new();
-    for (_, sname, lines) in sections_raw {
-        section_map.insert(sname.to_ascii_lowercase(), lines.clone());
-    }
-    let mut replacements = Vec::new();
-    let mut stub_sections = HashSet::new();
-    for (_, sname, lines) in sections_raw {
-        if !sname.to_ascii_lowercase().starts_with("textureoverride") {
-            continue;
-        }
-        let key = sname.to_ascii_lowercase();
-        let Some(idxs) = active.get(&key) else {
-            continue;
-        };
-        if idxs.iter().any(|&i| draws[i].index_count > 3) {
-            continue;
-        }
-        let mut visiting = HashSet::from([key.clone()]);
-        let Some(mut full) = scan_section_draw_calls(
-            sname,
-            lines,
-            re_draw_comment,
-            &clock_vars,
-            &section_map,
-            &mut visiting,
-            false,
-            0,
-        )
-        .into_iter()
-        .find(|(d, clock_gated)| *clock_gated && d.index_count > 3)
-        .map(|(d, _)| d)
-        else {
-            continue;
-        };
-        if let Some(&i) = idxs.first() {
-            full.match_first_index = draws[i].match_first_index;
-            full.custom_mesh_scale = draws[i].custom_mesh_scale;
-            full.blend_remap_id = draws[i].blend_remap_id;
-            full.opacity = draws[i].opacity;
-            full.textures = draws[i].textures.clone();
-            if full.mesh_label.is_empty() {
-                full.mesh_label = draws[i].mesh_label.clone();
-            }
-        }
-        replacements.push(full);
-        stub_sections.insert(key);
-    }
-    if stub_sections.is_empty() {
-        return;
-    }
-    draws.retain(|d| {
-        !(stub_sections.contains(&d.section_name.to_ascii_lowercase()) && d.index_count <= 3)
-    });
-    draws.extend(replacements);
-}
-
 fn is_internal_wwmi_var(name_low: &str) -> bool {
     matches!(
         name_low,
@@ -3437,7 +3226,100 @@ pub fn parse_wwmi_mod_folder(
         }
     }
 
-    restore_placeholder_component_draws(&sections_raw, &mut draws, &re_draw_comment);
+    // Vertex-animation mods often draw a 3-index placeholder while `$animation` is 0, then the
+    // real mesh on later frames. If a part only kept those placeholders, take its first real draw.
+    {
+        let mut present_text = String::from("[Present]\n");
+        for (_, name, lines) in &sections_raw {
+            if name.eq_ignore_ascii_case("present") {
+                for ln in lines {
+                    present_text.push_str(ln);
+                    present_text.push('\n');
+                }
+            }
+        }
+        let clock_vars = present_clock_vars_from_ini(&present_text);
+        if !clock_vars.is_empty() {
+            let mut active: HashMap<String, Vec<usize>> = HashMap::new();
+            for (i, d) in draws.iter().enumerate() {
+                active
+                    .entry(d.section_name.to_ascii_lowercase())
+                    .or_default()
+                    .push(i);
+            }
+            let mut replacements = Vec::new();
+            let mut stub_sections = HashSet::new();
+            for (_, sname, lines) in &sections_raw {
+                if !sname.to_ascii_lowercase().starts_with("textureoverride") {
+                    continue;
+                }
+                let key = sname.to_ascii_lowercase();
+                let Some(idxs) = active.get(&key) else {
+                    continue;
+                };
+                if idxs.iter().any(|&i| draws[i].index_count > 3) {
+                    continue;
+                }
+                let mut full = None;
+                for frame in 1..=8 {
+                    let mut env = constants.clone();
+                    for name in &clock_vars {
+                        env.insert(name.clone(), frame as f64);
+                    }
+                    let mut trial = Vec::new();
+                    let mut st = WalkState {
+                        section_name: sname.clone(),
+                        mesh_label: String::new(),
+                        match_first_index: -1,
+                        env,
+                        textures: BTreeMap::new(),
+                        blend_enabled: false,
+                        draw_opacity: None,
+                    };
+                    walk_lines(
+                        lines,
+                        &mut st,
+                        &section_map,
+                        &resources,
+                        &remap_buf_to_id,
+                        &mut Vec::new(),
+                        &mut trial,
+                        &mut HashSet::new(),
+                        &re_mesh,
+                        &re_draw_comment,
+                        &re_ref_prefix,
+                        0,
+                    );
+                    if let Some(found) = trial.into_iter().find(|d| d.index_count > 3) {
+                        full = Some(found);
+                        break;
+                    }
+                }
+                let Some(mut full) = full else {
+                    continue;
+                };
+                if let Some(&i) = idxs.first() {
+                    full.match_first_index = draws[i].match_first_index;
+                    full.custom_mesh_scale = draws[i].custom_mesh_scale;
+                    full.blend_remap_id = draws[i].blend_remap_id;
+                    full.opacity = draws[i].opacity;
+                    full.textures = draws[i].textures.clone();
+                    if full.mesh_label.is_empty() {
+                        full.mesh_label = draws[i].mesh_label.clone();
+                    }
+                }
+                replacements.push(full);
+                stub_sections.insert(key);
+            }
+            if !stub_sections.is_empty() {
+                draws.retain(|d| {
+                    !(stub_sections.contains(&d.section_name.to_ascii_lowercase())
+                        && d.index_count <= 3)
+                });
+                draws.extend(replacements);
+            }
+        }
+    }
 
     if draws.is_empty() {
         bail!("在此 WWMI Mod 的 .ini 內找不到任何有效的 drawindexed 繪製區段");
