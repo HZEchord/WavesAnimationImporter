@@ -4,12 +4,9 @@
 //! sidecar keeps every toggle branch, dye texture and shapekey slider so the stage mod
 //! can switch them with the original hotkeys and without another bake.
 
-use crate::fmodel_char::CharactersFile;
 use crate::skeleton::{SectionDef, SectionDye, Skeleton};
 use crate::wwmi_base::PakSource;
-use crate::wwmi_mod_import::{
-    import_wwmi_mod, open_mod, parse_wwmi_mod_folder_ex, with_wardrobe_collect_all,
-};
+use crate::wwmi_mod_import::{f16_to_f32, import_wwmi_mod, open_mod, with_wardrobe_collect_all};
 use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -95,13 +92,16 @@ pub fn write_wardrobe_sidecar(
     progress: &dyn Fn(&str),
 ) -> Result<()> {
     progress("正在保存可在遊戲內切換的服裝、染色與滑桿…");
-    let dummy = format!("{char_id}__wd");
+    let dest = wardrobe_dir(skeleton_dir, char_id);
+    if dest.exists() {
+        let _ = fs::remove_dir_all(&dest);
+    }
     with_wardrobe_collect_all(|| {
         import_wwmi_mod(
             mod_source,
             base_character,
             skeleton_dir,
-            Some(&dummy),
+            Some(char_id),
             Some("wardrobe"),
             host_id,
             pak,
@@ -110,16 +110,8 @@ pub fn write_wardrobe_sidecar(
         )
     })?;
 
-    let dummy_mesh = skeleton_dir.join("meshes").join(&dummy);
-    let dest = wardrobe_dir(skeleton_dir, char_id);
-    if dest.exists() {
-        let _ = fs::remove_dir_all(&dest);
-    }
-    fs::create_dir_all(dest.parent().unwrap_or(skeleton_dir))?;
-    copy_dir(&dummy_mesh, &dest)?;
-
-    let dummy_map = skeleton_dir.join(format!("{dummy}_bone_map.json"));
-    let mut bone: serde_json::Value = serde_json::from_str(&fs::read_to_string(&dummy_map)?)?;
+    let map_path = skeleton_dir.join(format!("{char_id}_wardrobe_bone_map.json"));
+    let mut bone: serde_json::Value = serde_json::from_str(&fs::read_to_string(&map_path)?)?;
     if let Some(obj) = bone.as_object_mut() {
         obj.insert(
             "mesh_dir".into(),
@@ -129,18 +121,18 @@ pub fn write_wardrobe_sidecar(
     let mut sections: Vec<SectionDef> = serde_json::from_value(
         bone.get("sections").cloned().unwrap_or(serde_json::json!([])),
     )?;
-    annotate_sections(&dummy_mesh, &dest, &mut sections)?;
+    annotate_sections(&dest, &dest, &mut sections)?;
     if let Some(obj) = bone.as_object_mut() {
         obj.insert("sections".into(), serde_json::to_value(&sections)?);
     }
     crate::bake::write_atomic(
-        &skeleton_dir.join(format!("{char_id}_wardrobe_bone_map.json")),
+        &map_path,
         serde_json::to_string_pretty(&bone)?.as_bytes(),
     )?;
 
     let (mod_root, _guard) = open_mod(mod_source)?;
     let spec = collect_runtime_spec(&mod_root, var_overrides)?;
-    write_shapekey_deltas(&mod_root, &dummy_mesh, &dest, &spec.sliders)?;
+    write_shapekey_deltas(&mod_root, &dest, &dest, &spec.sliders)?;
 
     let file = WardrobeFile {
         char_id: char_id.to_string(),
@@ -154,33 +146,6 @@ pub fn write_wardrobe_sidecar(
         &wardrobe_meta_path(skeleton_dir, char_id),
         serde_json::to_string_pretty(&file)?.as_bytes(),
     )?;
-
-    unregister_dummy(skeleton_dir, &dummy)?;
-    let _ = fs::remove_dir_all(&dummy_mesh);
-    let _ = fs::remove_file(dummy_map);
-    let _ = fs::remove_file(skeleton_dir.join(format!("{dummy}.wwmi_import.json")));
-    Ok(())
-}
-
-fn unregister_dummy(skeleton_dir: &Path, dummy: &str) -> Result<()> {
-    let path = skeleton_dir.join("characters.json");
-    let mut chars: CharactersFile = serde_json::from_str(&fs::read_to_string(&path)?)?;
-    chars.characters.retain(|c| c.id != dummy);
-    crate::bake::write_atomic(&path, serde_json::to_string_pretty(&chars)?.as_bytes())?;
-    Ok(())
-}
-
-fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
-    fs::create_dir_all(dst)?;
-    for ent in fs::read_dir(src)? {
-        let ent = ent?;
-        let to = dst.join(ent.file_name());
-        if ent.path().is_dir() {
-            copy_dir(&ent.path(), &to)?;
-        } else {
-            fs::copy(ent.path(), to)?;
-        }
-    }
     Ok(())
 }
 
@@ -259,8 +224,6 @@ fn collect_runtime_spec(
     mod_root: &Path,
     var_overrides: Option<&HashMap<String, f64>>,
 ) -> Result<RuntimeSpec> {
-    let parsed = parse_wwmi_mod_folder_ex(mod_root, var_overrides, true)?;
-    let _ = parsed;
     let mut vars = BTreeMap::new();
     let mut keys = Vec::new();
     let mut sliders = Vec::new();
@@ -452,7 +415,7 @@ fn read_shapekey_buffers(mod_root: &Path) -> Option<(Vec<u32>, Vec<u32>, Vec<f32
     let mut deltas = Vec::new();
     for chunk in delta.chunks_exact(2) {
         let bits = u16::from_le_bytes([chunk[0], chunk[1]]);
-        deltas.push(half_to_f32(bits));
+        deltas.push(f16_to_f32(bits));
     }
     Some((offsets, ids, deltas))
 }
@@ -464,30 +427,6 @@ fn shapekey_entries(offsets: &[u32], shapekey_id: u32) -> Option<std::ops::Range
     let start = *offsets.get(base + local)? as usize;
     let end = *offsets.get(base + local + 1)? as usize;
     (end >= start).then_some(start..end)
-}
-
-fn half_to_f32(bits: u16) -> f32 {
-    let sign = ((bits >> 15) & 1) as u32;
-    let exp = ((bits >> 10) & 0x1f) as u32;
-    let frac = (bits & 0x3ff) as u32;
-    let f = if exp == 0 {
-        if frac == 0 {
-            sign << 31
-        } else {
-            let mut e = 127 - 15;
-            let mut f = frac;
-            while f & 0x400 == 0 {
-                f <<= 1;
-                e -= 1;
-            }
-            (sign << 31) | ((e as u32) << 23) | ((f & 0x3ff) << 13)
-        }
-    } else if exp == 31 {
-        (sign << 31) | 0x7f80_0000 | (frac << 13)
-    } else {
-        (sign << 31) | ((exp + 127 - 15) << 23) | (frac << 13)
-    };
-    f32::from_bits(f)
 }
 
 /// Swap a library skeleton onto the wardrobe mesh used by the stage.

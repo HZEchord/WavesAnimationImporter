@@ -52,10 +52,7 @@ fn embed_windows_icon(out_dir: &Path) {
     fs::write(&rc_path, format!("1 ICON \"{ico_escaped}\"\n"))
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", rc_path.display()));
 
-    let Some(rc_exe) = find_windows_rc_exe() else {
-        println!("cargo:warning=Windows SDK rc.exe not found; skipping icon embed");
-        return;
-    };
+    let rc_exe = find_windows_rc_exe().expect("Windows SDK rc.exe not found");
     let status = Command::new(&rc_exe)
         .args(["/nologo", "/fo"])
         .arg(&res_path)

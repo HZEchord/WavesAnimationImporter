@@ -1,7 +1,7 @@
 use crate::archive::{extract, is_archive, is_zip};
 use crate::fmodel_char::{
     classify_primitive, compact_primitive_bones, compute_rgba_dhash, decode_dds_rgba8,
-    write_character_bundle, write_dds_bc3, write_dds_rgba8, BundleSummary, CharacterEntry, CharactersFile, PrimCloud,
+    write_character_bundle_at, write_dds_bc3, write_dds_rgba8, BundleSummary, CharacterEntry, CharactersFile, PrimCloud,
     KNOWN_FMODEL_NAMES,
 };
 use crate::pak_reader::{
@@ -3657,7 +3657,7 @@ fn build_vg_to_skeleton_map(
     (vg_map, matched_pak_secs)
 }
 
-fn f16_to_f32(bits: u16) -> f32 {
+pub(crate) fn f16_to_f32(bits: u16) -> f32 {
     let sign = ((bits >> 15) & 1) as u32;
     let exp = ((bits >> 10) & 0x1F) as i32;
     let mant = (bits & 0x3FF) as u32;
@@ -4404,12 +4404,16 @@ pub fn import_wwmi_mod(
         .map(|d| d.custom_mesh_scale)
         .unwrap_or(1.0);
     let prev_bmap_path = skeleton_dir.join(format!("{char_id}_bone_map.json"));
-    let old_mesh_scale: f64 = fs::read_to_string(&prev_bmap_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v.get("mesh_scale").and_then(|x| x.as_f64()))
-        .filter(|&s| (0.1..=5.0).contains(&s))
-        .unwrap_or(1.0);
+    let old_mesh_scale: f64 = if wardrobe_collect_all() {
+        1.0
+    } else {
+        fs::read_to_string(&prev_bmap_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get("mesh_scale").and_then(|x| x.as_f64()))
+            .filter(|&s| (0.1..=5.0).contains(&s))
+            .unwrap_or(1.0)
+    };
     if (char_scale - 1.0).abs() > 1e-4 {
         for b in &mut bones {
             for row in &mut b.bind_matrix_cm {
@@ -4615,7 +4619,12 @@ pub fn import_wwmi_mod(
         base_sec_by_comp.insert(sec_num, bs.clone());
     }
 
-    let tex_dir = skeleton_dir.join("meshes").join(&char_id).join("Textures");
+    let mesh_dir = if wardrobe_collect_all() {
+        skeleton_dir.join("meshes").join(&char_id).join("wardrobe")
+    } else {
+        skeleton_dir.join("meshes").join(&char_id)
+    };
+    let tex_dir = mesh_dir.join("Textures");
     fs::create_dir_all(&tex_dir)?;
     if char_id != base_char_id {
         if let Some(m_dir) = tex_dir.parent() {
@@ -5702,7 +5711,18 @@ pub fn import_wwmi_mod(
         extra.insert("mesh_scale".into(), serde_json::json!(char_scale));
     }
 
-    let mut summary = write_character_bundle(
+    let wardrobe = wardrobe_collect_all();
+    let mesh_rel = if wardrobe {
+        format!("meshes/{char_id}/wardrobe")
+    } else {
+        format!("meshes/{char_id}")
+    };
+    let bone_map_name = if wardrobe {
+        format!("{char_id}_wardrobe_bone_map.json")
+    } else {
+        format!("{char_id}_bone_map.json")
+    };
+    let mut summary = write_character_bundle_at(
         &char_id,
         &display_name,
         skeleton_dir,
@@ -5722,13 +5742,19 @@ pub fn import_wwmi_mod(
         Some("wwmi_mod"),
         Some(&base_char_id),
         copied_dds.borrow().len(),
+        &mesh_dir,
+        &mesh_rel,
+        &bone_map_name,
+        !wardrobe,
     )?;
 
-    let bmap_path = skeleton_dir.join(format!("{char_id}_bone_map.json"));
+    let bmap_path = skeleton_dir.join(&bone_map_name);
     let _ = ensure_ryu_phallus_rig_at_map(&bmap_path);
-    rescale_existing_clips_for_character(skeleton_dir, &char_id, old_mesh_scale, char_scale);
+    if !wardrobe {
+        rescale_existing_clips_for_character(skeleton_dir, &char_id, old_mesh_scale, char_scale);
+    }
     if let Some(pak_src) = pak {
-        let m_dir = skeleton_dir.join("meshes").join(&char_id);
+        let m_dir = mesh_dir.clone();
         let m_cnt = crate::pak_reader::ensure_character_morph_buffers(
             &char_id,
             Some(&m_dir),
@@ -5745,7 +5771,6 @@ pub fn import_wwmi_mod(
     }
 
     if wardrobe_collect_all() {
-        let mesh_dir = skeleton_dir.join("meshes").join(&char_id);
         let _ = fs::write(
             mesh_dir.join("wwmi_vmap.json"),
             serde_json::to_vec(&wardrobe_vmap).unwrap_or_default(),
