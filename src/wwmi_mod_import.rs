@@ -1252,6 +1252,40 @@ pub struct VgMerge {
     pub vg_count: usize,
 }
 
+/// Variables that `[Present]` recomputes from the runtime clock, such as a frame index.
+/// Those values are not outfit switches: the game overwrites them every frame.
+fn present_clock_vars_from_ini(text: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let re_time = Regex::new(r"(?i)\btime\b").unwrap();
+    let re_var = Regex::new(r"\$[A-Za-z0-9_]+").unwrap();
+    let mut in_present = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            in_present = line[1..line.len() - 1].trim().eq_ignore_ascii_case("present");
+            continue;
+        }
+        if !in_present || line.starts_with(';') || !re_time.is_match(line) {
+            continue;
+        }
+        let Some((lhs, rhs)) = line.split_once('=') else {
+            continue;
+        };
+        let lhs = lhs
+            .trim()
+            .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+            .trim()
+            .to_ascii_lowercase();
+        if lhs.starts_with('$') {
+            out.insert(lhs);
+        }
+        for m in re_var.find_iter(rhs) {
+            out.insert(m.as_str().to_ascii_lowercase());
+        }
+    }
+    out
+}
+
 fn is_internal_wwmi_var(name_low: &str) -> bool {
     matches!(
         name_low,
@@ -1325,6 +1359,7 @@ fn parse_toggles_from_ini_text(raw_text: &str, out: &mut Vec<ToggleEntry>) {
     let mut const_vars: Vec<(String, f64, bool)> = Vec::new();
     let mut key_cycles: HashMap<String, Vec<f64>> = HashMap::new();
     let mut present_derived: HashSet<String> = HashSet::new();
+    let clock_vars = present_clock_vars_from_ini(raw_text);
     let mut shapekey_vars: HashSet<String> = HashSet::new();
     let mut cond_states: HashMap<String, Vec<f64>> = HashMap::new();
     let mut section_kind = 0u8; // 1 = constants, 2 = key*, 3 = present
@@ -1396,6 +1431,7 @@ fn parse_toggles_from_ini_text(raw_text: &str, out: &mut Vec<ToggleEntry>) {
         let low = name.to_ascii_lowercase();
         if is_internal_wwmi_var(&low)
             || shapekey_vars.contains(&low)
+            || clock_vars.contains(&low)
             || (present_derived.contains(&low) && !key_cycles.contains_key(&low))
         {
             continue;
@@ -1786,6 +1822,14 @@ pub fn mod_options(mod_root: &Path) -> Result<ModOptions> {
     for (name, default) in globals {
         let low = name.to_lowercase();
         if is_internal_wwmi_var(&low) || default.fract() != 0.0 {
+            continue;
+        }
+        if inis.iter().any(|ini| {
+            fs::read(ini)
+                .ok()
+                .map(|raw| present_clock_vars_from_ini(&String::from_utf8_lossy(&raw)).contains(&low))
+                .unwrap_or(false)
+        }) {
             continue;
         }
         let switch = switches.iter().find(|t| t.name.to_lowercase() == low);
@@ -2677,6 +2721,7 @@ pub fn parse_wwmi_mod_folder(
     // WWMI Mods start disabled at init until RegisterMod runs in-game; simulate active runtime state.
     constants.insert("$mod_enabled".to_string(), 1.0);
     constants.insert("$object_detected".to_string(), 1.0);
+    constants.insert("time".to_string(), 0.0);
     constants.insert("$state_id".to_string(), 1.0);
     constants.insert("$enable_ib_callbacks".to_string(), 1.0);
     constants.insert("vs-cb4".to_string(), bone_cb_filter);
@@ -3177,6 +3222,101 @@ pub fn parse_wwmi_mod_folder(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Vertex-animation mods often draw a 3-index placeholder while `$animation` is 0, then the
+    // real mesh on later frames. If a part only kept those placeholders, take its first real draw.
+    {
+        let mut present_text = String::from("[Present]\n");
+        for (_, name, lines) in &sections_raw {
+            if name.eq_ignore_ascii_case("present") {
+                for ln in lines {
+                    present_text.push_str(ln);
+                    present_text.push('\n');
+                }
+            }
+        }
+        let clock_vars = present_clock_vars_from_ini(&present_text);
+        if !clock_vars.is_empty() {
+            let mut active: HashMap<String, Vec<usize>> = HashMap::new();
+            for (i, d) in draws.iter().enumerate() {
+                active
+                    .entry(d.section_name.to_ascii_lowercase())
+                    .or_default()
+                    .push(i);
+            }
+            let mut replacements = Vec::new();
+            let mut stub_sections = HashSet::new();
+            for (_, sname, lines) in &sections_raw {
+                if !sname.to_ascii_lowercase().starts_with("textureoverride") {
+                    continue;
+                }
+                let key = sname.to_ascii_lowercase();
+                let Some(idxs) = active.get(&key) else {
+                    continue;
+                };
+                if idxs.iter().any(|&i| draws[i].index_count > 3) {
+                    continue;
+                }
+                let mut full = None;
+                for frame in 1..=8 {
+                    let mut env = constants.clone();
+                    for name in &clock_vars {
+                        env.insert(name.clone(), frame as f64);
+                    }
+                    let mut trial = Vec::new();
+                    let mut st = WalkState {
+                        section_name: sname.clone(),
+                        mesh_label: String::new(),
+                        match_first_index: -1,
+                        env,
+                        textures: BTreeMap::new(),
+                        blend_enabled: false,
+                        draw_opacity: None,
+                    };
+                    walk_lines(
+                        lines,
+                        &mut st,
+                        &section_map,
+                        &resources,
+                        &remap_buf_to_id,
+                        &mut Vec::new(),
+                        &mut trial,
+                        &mut HashSet::new(),
+                        &re_mesh,
+                        &re_draw_comment,
+                        &re_ref_prefix,
+                        0,
+                    );
+                    if let Some(found) = trial.into_iter().find(|d| d.index_count > 3) {
+                        full = Some(found);
+                        break;
+                    }
+                }
+                let Some(mut full) = full else {
+                    continue;
+                };
+                if let Some(&i) = idxs.first() {
+                    full.match_first_index = draws[i].match_first_index;
+                    full.custom_mesh_scale = draws[i].custom_mesh_scale;
+                    full.blend_remap_id = draws[i].blend_remap_id;
+                    full.opacity = draws[i].opacity;
+                    full.textures = draws[i].textures.clone();
+                    if full.mesh_label.is_empty() {
+                        full.mesh_label = draws[i].mesh_label.clone();
+                    }
+                }
+                replacements.push(full);
+                stub_sections.insert(key);
+            }
+            if !stub_sections.is_empty() {
+                draws.retain(|d| {
+                    !(stub_sections.contains(&d.section_name.to_ascii_lowercase())
+                        && d.index_count <= 3)
+                });
+                draws.extend(replacements);
             }
         }
     }
@@ -7294,5 +7434,146 @@ drawindexed = 3, 3, 0
             .sum();
         assert!(w_twist_knee < 1.0, "expected ThighTwist removed from knee, got {w_twist_knee}");
         assert!(w_kneef > 150.0, "expected Knee_F volume weight on patella, got {w_kneef}");
+    }
+
+    #[test]
+    fn placeholder_animation_draws_keep_the_body_mesh() {
+        let tmp = std::env::temp_dir().join(format!("wai_wwmi_anim_placeholder_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let meshes = tmp.join("Meshes");
+        fs::create_dir_all(&meshes).unwrap();
+
+        fs::write(meshes.join("Position.buf"), vec![0u8; 9 * 12]).unwrap();
+        fs::write(meshes.join("Blend.buf"), vec![0u8; 9 * 8]).unwrap();
+        fs::write(meshes.join("Vector.buf"), vec![0u8; 9 * 8]).unwrap();
+        fs::write(meshes.join("TexCoord.buf"), vec![0u8; 9 * 8]).unwrap();
+        fs::write(meshes.join("Index.buf"), vec![0u8; 9 * 2]).unwrap();
+
+        let ini = r#"
+[Constants]
+global $fps = 30
+global $frameStart = 1
+global $frameEnd = 61
+global $animation = 0
+global $mod_enabled = 0
+global persist $dress = 1
+
+[Present]
+$animation = (time * $fps % ($frameEnd - $frameStart + 1) + $frameStart) // 1
+
+[ResourcePositionBuffer]
+type = Buffer
+stride = 12
+filename = Meshes\Position.buf
+
+[ResourceBlendBuffer]
+type = Buffer
+stride = 8
+filename = Meshes\Blend.buf
+
+[ResourceVectorBuffer]
+type = Buffer
+stride = 8
+filename = Meshes\Vector.buf
+
+[ResourceTexCoordBuffer]
+type = Buffer
+stride = 8
+filename = Meshes\TexCoord.buf
+
+[ResourceIndexBuffer]
+type = Buffer
+format = DXGI_FORMAT_R16_UINT
+filename = Meshes\Index.buf
+
+[TextureOverrideComponent1]
+hash = 11111111
+match_first_index = 0
+if $mod_enabled
+    ; Draw Component 1
+    drawindexed = 6, 0, 0
+endif
+
+[TextureOverrideComponent2]
+hash = 11111111
+match_first_index = 6
+if $mod_enabled
+    ; Draw Component 2
+    drawindexed = 3, 6, 0
+    if $animation == 1
+        ; Draw Component 2 rest
+        drawindexed = 6, 9, 0
+    elif $animation == 2
+        ; Draw Component 2 next
+        drawindexed = 6, 15, 0
+    endif
+endif
+
+[TextureOverrideComponent3]
+hash = 11111111
+match_first_index = 12
+if $mod_enabled
+    if $dress == 1
+        ; Draw Component 3 clothes
+        drawindexed = 6, 21, 0
+    endif
+endif
+"#;
+        fs::write(tmp.join("mod.ini"), ini).unwrap();
+
+        let parsed = parse_wwmi_mod_folder(&tmp, None).expect("animation placeholder ini should parse");
+        let body: Vec<_> = parsed
+            .draws
+            .iter()
+            .filter(|d| d.section_name.eq_ignore_ascii_case("TextureOverrideComponent2"))
+            .collect();
+        assert!(
+            body.iter().any(|d| d.index_count == 6),
+            "body should keep a real animation frame, got {:?}",
+            body.iter().map(|d| d.index_count).collect::<Vec<_>>()
+        );
+        assert!(
+            parsed.draws.iter().any(|d| d.section_name.eq_ignore_ascii_case("TextureOverrideComponent1")
+                && d.index_count == 6),
+            "unrelated parts stay drawn"
+        );
+        assert!(
+            parsed.draws.iter().any(|d| d.section_name.eq_ignore_ascii_case("TextureOverrideComponent3")
+                && d.index_count == 6),
+            "outfit draws stay on the default switch"
+        );
+
+        let parked = HashMap::from([("$frameStart".to_string(), 0.0)]);
+        let parked_parsed =
+            parse_wwmi_mod_folder(&tmp, Some(&parked)).expect("parked animation frame should still parse");
+        assert!(
+            parked_parsed.draws.iter().any(|d| {
+                d.section_name.eq_ignore_ascii_case("TextureOverrideComponent2") && d.index_count == 6
+            }),
+            "a parked clock value must not collapse the body to a 3-index stub"
+        );
+
+        let opts = mod_options(&tmp).expect("options");
+        assert!(
+            !opts.options.iter().any(|o| o.name.eq_ignore_ascii_case("$frameStart")
+                || o.name.eq_ignore_ascii_case("$animation")
+                || o.name.eq_ignore_ascii_case("$fps")
+                || o.name.eq_ignore_ascii_case("$frameEnd")),
+            "clock variables are not outfit toggles: {:?}",
+            opts.options.iter().map(|o| o.name.as_str()).collect::<Vec<_>>()
+        );
+        assert!(opts.options.iter().any(|o| o.name.eq_ignore_ascii_case("$dress")));
+
+        let hidden = HashMap::from([("$dress".to_string(), 0.0)]);
+        let hidden_parsed = parse_wwmi_mod_folder(&tmp, Some(&hidden)).expect("dress off");
+        assert!(
+            !hidden_parsed
+                .draws
+                .iter()
+                .any(|d| d.section_name.eq_ignore_ascii_case("TextureOverrideComponent3")),
+            "turning an outfit switch off must not pull a skipped part back in"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
